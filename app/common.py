@@ -275,6 +275,7 @@ CREATE TABLE IF NOT EXISTS money_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, party TEXT, basis TEXT, type TEXT, amount REAL, owed REAL, contract TEXT,
   plan TEXT, approval TEXT, priority TEXT, updated_by TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS money_expect (rec_id TEXT PRIMARY KEY, expected TEXT);
+CREATE TABLE IF NOT EXISTS money_hidden_debtor_orders (order_id TEXT PRIMARY KEY NOT NULL);
 -- загрузка из 1С: остатки по счетам и кассам, плановые платежи (kind out — выплаты, in — авансы клиентов); правки руководителя — override
 CREATE TABLE IF NOT EXISTS money_cash (account TEXT, currency TEXT, amount REAL, last TEXT);
 CREATE TABLE IF NOT EXISTS money_plan (

@@ -172,6 +172,16 @@ class MoneyTest(unittest.TestCase):
         self.assertEqual((d["owe"], d["owe_advance"], d["owe_total"]), ([], 0, 0))
         self.assertEqual(d["calendar"][4]["in"], 2000000)
 
+    def test_hidden_debtor_orders_exclude_all_stages_only_from_debtor_table(self):
+        self.con.execute("INSERT INTO money_hidden_debtor_orders VALUES ('1c-receivables-order-a')")
+        self.con.executemany("INSERT INTO receivables (id,client,doc,amount,due_date) VALUES (?, 'X', 'З-1', ?, '2026-10-20')", [
+            ("1c-receivables-order-a-1", 100), ("1c-receivables-order-a-2", 200), ("1c-receivables-order-b-1", 300)])
+        self.plan("cp:order-a", kind="in", source="customer_plan", basis="З-1", amount=450, plan="2026-10-27")
+        result = money.build(self.con)
+        self.assertEqual([row["id"] for row in result["owe"]], ["1c-receivables-order-b-1"])
+        self.assertEqual((result["owe_total"], result["owe_late"]), (300, 300))
+        self.assertEqual(result["calendar"][4]["in"], 450)
+
     def test_debtors_only_include_unpaid_positive_balances_without_duplicate_plans(self):
         self.con.executemany("INSERT INTO receivables (id,client,doc,amount,due_date,paid_date) VALUES (?,?,?,?,?,?)", [
             ("partial", "Частичная оплата", "З-1", 300, "2026-10-20", None),

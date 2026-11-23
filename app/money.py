@@ -130,8 +130,12 @@ def build(con, today=None, date_from=None, date_to=None):
     rub = lambda c: (c or "руб.") == "руб."
 
     owe = []  # кто должен: долги за отгрузки из 1С, авансы клиентов, ручные строки
+    hidden_orders = {row[0] for row in con.execute("SELECT order_id FROM money_hidden_debtor_orders")}
     for r in con.execute("SELECT id, client, doc, amount, due_date FROM receivables WHERE (paid_date IS NULL OR paid_date = '') "
                          "AND amount > 0 ORDER BY due_date, client"):
+        # У каждого этапа оплаты идентификатор заказа общий, отличается последний суффикс — номер этапа.
+        if r["id"].rpartition("-")[0] in hidden_orders:
+            continue
         due = _date(r["due_date"])
         exp = promises.get(r["id"]) or (r["due_date"] if due else None)  # «Ожидаем» — обещание клиента, иначе «Дата платежа» из правил оплаты заказа
         owe.append({"id": r["id"], "src": "1c", "party": r["client"], "basis": r["doc"], "type": "Отгрузка", "amount": r["amount"],
