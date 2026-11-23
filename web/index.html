@@ -632,6 +632,11 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .op-items { margin: 12px 0; padding: 12px; background: var(--surface-2); border-radius: 6px; }
 .op-amber { border-left: 4px solid #c58b18; padding-left: 10px; background: #c58b1812; }
 .kpi-review-controls { display:inline-flex; align-items:center; gap:2px; white-space:nowrap; }
+.kpi-review-table { max-height: min(60vh, 32rem); }
+.kpi-review-table th { position: sticky; top: 0; background: var(--surface); }
+.kpi-review-table td { white-space: normal; }
+.kpi-review-table td:first-child { overflow-wrap: anywhere; }
+.kpi-review-table th:last-child { width: 1%; }
 .kpi-review-controls .kpi-decision { font:inherit; font-size:12px; padding:1px 3px; min-height:24px; width:auto; }
 .kpi-remove { background:transparent; color:var(--bad); border:0; cursor:pointer; padding:0; width:24px; height:24px; font:bold 14px/1 sans-serif; }
 .op-price-badge { --price-purple:#60419c; }
@@ -2057,6 +2062,13 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${summary ? `<aside class="cf-side">${followupSummary(summary)}</aside>` : ""}</div></div>`;
   }
 
+  function kpiReviewList(position, item) {
+    const reviewedInCriteria = (position === "pm" && item.code === "operational_activity")
+      || (position === "tender" && item.code === "base_development");
+    if (reviewedInCriteria || !item.review_rows?.length) return "";
+    return `<details class="more" data-review-list><summary>Согласование записей · ${nf(item.review_rows.length)}</summary><div class="more-b"><input type="search" placeholder="Найти запись" aria-label="Поиск по записям KPI"><div data-review-page></div></div></details>`;
+  }
+
   function kpiDecisionControl(row, isMgr) {
     const auto = row.auto == null ? "?" : row.auto ? "✓" : "×";
     const autoText = row.auto == null ? "результат не определён" : row.auto ? "засчитано" : "не засчитано";
@@ -2353,7 +2365,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${i.penalties ? penaltyBlock(d, i) : ""}
             ${kpiExtra(i)}
           </div>
-          ${i.review_rows?.length ? `<details class="more" data-review-list><summary>Согласование записей · ${nf(i.review_rows.length)}</summary><div class="more-b"><input type="search" placeholder="Найти запись" aria-label="Поиск по записям KPI"><div data-review-page></div></div></details>` : ""}
+          ${kpiReviewList(d.position, i)}
           <details class="more"><summary>${hasAudits ? "Общие правила KPI" : `Как считается и из чего${i.details && i.details.rows.length ? ` · ${i.details.rows.length} записей` : ""}`}</summary><div class="more-b">
             <div class="desc">${esc(i.description)}</div>
             ${i.funnel ? `<div><div class="eyebrow" style="margin-bottom:6px">${esc(i.funnel.title)}</div><div class="funnel">${(() => { const mx = Math.max(1, ...i.funnel.steps.map((s) => s[1])); return i.funnel.steps.map((s) => `<div class="row"><span>${esc(s[0])}</span><div class="fb" style="width:${Math.max(1, (s[1] / mx) * 100)}%"></div><b>${nf(s[1])}</b></div>`).join(""); })()}</div></div>` : ""}
@@ -2392,8 +2404,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           const query = search.value.trim().toLocaleLowerCase("ru");
           const matches = query ? rows.filter(row => (row.label + " " + row.ref).toLocaleLowerCase("ru").includes(query)) : rows;
           const page = pgInfo(pager, matches.length);
-          body.innerHTML = pgHtml(pager, matches.length, "записей") + `<table class="dt"><thead><tr><th>Запись</th><th>Согласовано</th></tr></thead><tbody>${matches.slice(page.from, page.to).map(row =>
-            `<tr><td>${({calls:"Звонок", meetings:"Встреча", touch_calls:"Касание · звонок", touch_meetings:"Касание · встреча", clients:"Клиент", leads:"Лид"})[row.kind] || ""} ${esc(row.label)}</td><td>${kpiDecisionControl(row, isMgr)}</td></tr>`).join("")}</tbody></table>`;
+          body.innerHTML = pgHtml(pager, matches.length, "записей") + `<div class="dt-wrap kpi-review-table" role="region" aria-label="Записи KPI для согласования" tabindex="0"><table class="dt"><thead><tr><th>Запись</th><th>Согласовано</th></tr></thead><tbody>${matches.slice(page.from, page.to).map(row =>
+            `<tr><td>${({calls:"Звонок", meetings:"Встреча", touch_calls:"Касание · звонок", touch_meetings:"Касание · встреча", clients:"Клиент", leads:"Лид"})[row.kind] || ""} ${esc(row.label)}</td><td>${kpiDecisionControl(row, isMgr)}</td></tr>`).join("")}</tbody></table></div>`;
           pgBind(body, pager, draw);
         };
         list.ontoggle = draw;
