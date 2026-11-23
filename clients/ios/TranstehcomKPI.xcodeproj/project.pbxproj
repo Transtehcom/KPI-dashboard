@@ -1,0 +1,150 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		BA0000000000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0000000000000000000001 /* AppDelegate.swift */; };
+		BA0000000000000000000002 /* DashboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0000000000000000000002 /* DashboardViewController.swift */; };
+		BA0000000000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FA0000000000000000000003 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		FA0000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		FA0000000000000000000002 /* DashboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardViewController.swift; sourceTree = "<group>"; };
+		FA0000000000000000000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		FA0000000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		FA0000000000000000000005 /* TranstehcomKPI.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TranstehcomKPI.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FA0000000000000000000006 /* Dashboard.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Dashboard.xcconfig; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		E00000000000000000000001 = {
+			isa = PBXGroup;
+			children = (E00000000000000000000002 /* TranstehcomKPI */, FA0000000000000000000006 /* Dashboard.xcconfig */, E00000000000000000000003 /* Products */);
+			sourceTree = "<group>";
+		};
+		E00000000000000000000002 /* TranstehcomKPI */ = {
+			isa = PBXGroup;
+			children = (
+				FA0000000000000000000001 /* AppDelegate.swift */,
+				FA0000000000000000000002 /* DashboardViewController.swift */,
+				FA0000000000000000000003 /* Assets.xcassets */,
+				FA0000000000000000000004 /* Info.plist */,
+			);
+			path = TranstehcomKPI;
+			sourceTree = "<group>";
+		};
+		E00000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (FA0000000000000000000005 /* TranstehcomKPI.app */);
+			name = Products; sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A00000000000000000000001 /* TranstehcomKPI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C10000000000000000000002 /* Target configurations */;
+			buildPhases = (B10000000000000000000001 /* Sources */, B10000000000000000000002 /* Frameworks */, B10000000000000000000003 /* Resources */);
+			buildRules = ();
+			dependencies = ();
+			name = TranstehcomKPI;
+			productName = TranstehcomKPI;
+			productReference = FA0000000000000000000005 /* TranstehcomKPI.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A00000000000000000000002 /* Project object */ = {
+			isa = PBXProject;
+			attributes = { LastSwiftUpdateCheck = 2600; LastUpgradeCheck = 2600; };
+			buildConfigurationList = C10000000000000000000001 /* Project configurations */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = (ru, Base);
+			mainGroup = E00000000000000000000001;
+			productRefGroup = E00000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A00000000000000000000001 /* TranstehcomKPI */);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B10000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase; buildActionMask = 2147483647;
+			files = (BA0000000000000000000001 /* AppDelegate.swift in Sources */, BA0000000000000000000002 /* DashboardViewController.swift in Sources */);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+/* Begin PBXFrameworksBuildPhase section */
+		B10000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+/* Begin PBXResourcesBuildPhase section */
+		B10000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase; buildActionMask = 2147483647;
+			files = (BA0000000000000000000003 /* Assets.xcassets in Resources */);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		C20000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration; name = Debug;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+		};
+		C20000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration; name = Release;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+		};
+		C20000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration; name = Debug;
+			baseConfigurationReference = FA0000000000000000000006 /* Dashboard.xcconfig */;
+			buildSettings = {};
+		};
+		C20000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration; name = Release;
+			baseConfigurationReference = FA0000000000000000000006 /* Dashboard.xcconfig */;
+			buildSettings = {};
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C10000000000000000000001 /* Project configurations */ = {
+			isa = XCConfigurationList; buildConfigurations = (C20000000000000000000001 /* Debug */, C20000000000000000000002 /* Release */);
+			defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
+		};
+		C10000000000000000000002 /* Target configurations */ = {
+			isa = XCConfigurationList; buildConfigurations = (C20000000000000000000003 /* Debug */, C20000000000000000000004 /* Release */);
+			defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A00000000000000000000002 /* Project object */;
+}
