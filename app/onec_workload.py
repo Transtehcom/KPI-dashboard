@@ -247,7 +247,7 @@ def _navigation_url(onec, entity, ref):
 
 
 TENDER_ENTITY = "Document_ТТК_Тендер"
-TENDER_OPEN_STATUSES = {"Черновик", "Подготавливается", "Действует"}
+TENDER_OPEN_STATUSES = {"Черновик", "Подготавливается"}
 QUOTE_ENTITY = "Document_КоммерческоеПредложениеКлиенту"
 QUOTE_CLOSED_STATUSES = {"Действует", "Отменено"}
 SUPPLIER_ORDER_ENTITY = "Document_ЗаказПоставщику"
