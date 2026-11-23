@@ -77,15 +77,19 @@ def delivery_costs(onec, suppliers, customer_keys):
     return costs
 
 
+def shipment_filter(date_to):
+    return ("Active eq true and Сумма ne 0 and ХозяйственнаяОперация eq 'РеализацияКлиенту' "
+            "and ПродажаПоЗаказу_Type eq 'StandardODATA.Document_ЗаказКлиента' "
+            f"and Period le datetime'{date_to}T23:59:59'")
+
+
 def shipment_percentages(onec, customers, date_to):
     """Order-linked realization amounts divided by the gross customer-order amount."""
     totals = {key: Decimal(0) for key in customers}
     invalid = set()
     try:
         rows = onec._odata("AccumulationRegister_РасчетыСКлиентами_RecordType", {"$format": "json",
-            "$filter": "Active eq true and Сумма ne 0 and ХозяйственнаяОперация eq 'РеализацияКлиенту' "
-                       "and ПродажаПоЗаказу_Type eq 'StandardODATA.Document_ЗаказКлиента' "
-                       f"and Period le datetime'{date_to.isoformat()}T23:59:59'",
+            "$filter": shipment_filter(date_to.isoformat()),
             "$select": "RecordType,Сумма,ПродажаПоЗаказу,ПродажаПоЗаказу_Type,ХозяйственнаяОперация"})
     except (OSError, ValueError):
         return dict.fromkeys(customers)

@@ -11,6 +11,10 @@
 """
 import datetime as dt
 import json
+from decimal import Decimal
+
+from .onec_logistics_delivery import shipment_filter
+from .onec_workload import _pages
 
 # регистр движений → поле счёта или кассы
 CASH_REGISTERS = {"ДенежныеСредстваБезналичные": "БанковскийСчет_Key", "ДенежныеСредстваНаличные": "Касса_Key",
@@ -107,13 +111,29 @@ def actual_rows(requests, payments, currencies):
     return out
 
 
-def customer_payment_rows(orders, currencies):
-    """Все датированные этапы «Безналичные платежи: к поступлению» из графиков оплаты заказов клиентов.
+def shipped_order_keys(movements):
+    """Заказы с положительной суммой отгрузки после сторно."""
+    totals = {}
+    for row in movements:
+        key = row["ПродажаПоЗаказу"]
+        amount = Decimal(str(row["Сумма"]))
+        if row["RecordType"] == "Expense":
+            amount = -amount
+        elif row["RecordType"] != "Receipt":
+            raise ValueError("Неизвестный тип движения отгрузки")
+        totals[key] = totals.get(key, 0) + amount
+    return {key for key, amount in totals.items() if amount > 0}
+
+
+def customer_payment_rows(orders, currencies, shipped):
+    """Датированные этапы оплаты заказов с начавшейся отгрузкой.
 
     Прошедшие даты сохраняются: пользователь может выбрать в платёжном календаре прошлый период.
     """
     out = []
     for o in orders:
+        if o["Ref_Key"] not in shipped or (o.get("СуммаДокумента") or 0) <= 0:
+            continue
         num = (o.get("Number") or "").strip()
         party = (o.get("Контрагент") or {}).get("Description") or "Клиент"
         for i, stage in enumerate(o.get("ЭтапыГрафикаОплаты") or []):
@@ -196,9 +216,13 @@ def fetch(onec, today=None):
                    "Организация_Key,ХозяйственнаяОперация,СуммаДокумента,Валюта_Key"})
     actual.extend(customer_receipt_rows(receipts, organization_key, currencies))
     cust_orders = {o["Ref_Key"]: o for o in q("Document_ЗаказКлиента", {"$filter": "DeletionMark eq false",
-        "$expand": "Контрагент", "$select": "Ref_Key,Number,Date,Статус,ОбъектРасчетов_Key,Валюта_Key,ЭтапыГрафикаОплаты,Контрагент/Description"})}
+        "$expand": "Контрагент", "$select": "Ref_Key,Number,Date,Статус,СуммаДокумента,ОбъектРасчетов_Key,Валюта_Key,ЭтапыГрафикаОплаты,Контрагент/Description"})}
     debt = client_debt(cust_orders.values(), q("AccumulationRegister_РасчетыСКлиентами/Balance()"))
-    plan.extend(customer_payment_rows(cust_orders.values(), currencies))
+    movements = _pages(onec, "AccumulationRegister_РасчетыСКлиентами_RecordType", {
+        "$filter": shipment_filter(today),
+        "$select": "Recorder,LineNumber,RecordType,ПродажаПоЗаказу,Сумма",
+    }, 500, key_fields=("Recorder", "LineNumber"))
+    plan.extend(customer_payment_rows(cust_orders.values(), currencies, shipped_order_keys(movements)))
     return {"cash": cash, "plan": plan, "actual": actual, "debt": debt}
 
 

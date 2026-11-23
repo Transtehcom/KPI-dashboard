@@ -62,19 +62,35 @@ class MoneyTest(unittest.TestCase):
         self.assertEqual(d["tiles"]["in"], 0)
 
     def test_past_customer_schedule_survives_november_sync_and_counts_october_only(self):
-        orders = [{"Ref_Key": "old-order", "Number": "З-1", "Date": "2026-01-19T00:00:00", "Валюта_Key": "r",
+        orders = [{"Ref_Key": "old-order", "СуммаДокумента": 10000, "Number": "З-1", "Date": "2026-01-19T00:00:00", "Валюта_Key": "r",
                    "ЭтапыГрафикаОплаты": [
                        {"ДатаПлатежа": "2026-09-30T00:00:00", "СуммаПлатежа": 9000},
                        {"ДатаПлатежа": "2026-10-01T00:00:00", "СуммаПлатежа": 100.01},
                        {"ДатаПлатежа": "2026-10-31T00:00:00", "СуммаПлатежа": 200.02},
                        {"ДатаПлатежа": "2026-11-01T00:00:00", "СуммаПлатежа": 8000}]}]
-        data = {"cash": [], "plan": onec_money.customer_payment_rows(orders, {"r": "руб."})}
+        data = {"cash": [], "plan": onec_money.customer_payment_rows(orders, {"r": "руб."}, {"old-order"})}
         onec_money.store(self.con, data, now=dt.datetime(2026, 11, 2))
         self.con.execute("INSERT INTO receivables (id, doc, amount, due_date) VALUES ('debt', 'З-1', 300.03, '2026-10-31')")
         d = money.build(self.con, today=dt.date(2026, 11, 2), date_from="2026-10-01", date_to="2026-10-31")
         self.assertEqual((d["tiles"]["in"], d["tiles"]["in_count"]), (0, 0))
         self.assertEqual((d["calendar"][0]["in"], d["calendar"][-1]["in"]), (100.01, 200.02))
         self.assertEqual(round(sum(day["in"] for day in d["calendar"]), 2), 300.03)
+
+    def test_order_enters_calendar_only_while_shipment_is_positive(self):
+        def order(key):
+            return {"Ref_Key": key, "Number": key, "СуммаДокумента": 19520000, "Валюта_Key": "r",
+                    "ЭтапыГрафикаОплаты": [{"ДатаПлатежа": "2026-11-19", "СуммаПлатежа": 200}]}
+
+        orders = [order("not-shipped"), order("partial"), order("reversed")]
+        movements = [{"ПродажаПоЗаказу": "partial", "RecordType": "Receipt", "Сумма": 1},
+                     {"ПродажаПоЗаказу": "reversed", "RecordType": "Receipt", "Сумма": 10},
+                     {"ПродажаПоЗаказу": "reversed", "RecordType": "Expense", "Сумма": 10}]
+        keys = onec_money.shipped_order_keys(movements)
+        plans = onec_money.customer_payment_rows(orders, {"r": "руб."}, keys)
+        onec_money.store(self.con, {"cash": [], "plan": plans})
+        report = money.build(self.con, date_from="2026-11-19", date_to="2026-11-19")
+        self.assertEqual(report["calendar"][0]["in"], 200)
+        self.assertEqual([row["basis"] for row in report["sources"]["calendar"]["2026-11-19"]["in"]], ["partial"])
 
     def test_calendar_rejects_period_over_one_year(self):
         with self.assertRaisesRegex(ValueError, "367"):
@@ -268,17 +284,17 @@ class OneCMoneyTest(unittest.TestCase):
         self.assertEqual(next(r for r in rows if r["doc"] == "00ЦБ-000001")["dt"], "2026-11-02")
 
     def test_customer_payment_rows_use_cashless_receipts_schedule(self):
-        orders = [{"Ref_Key": "o", "Number": "00ЦБ-000139", "Date": "2026-11-01T00:00:00", "Валюта_Key": "r",
+        orders = [{"Ref_Key": "o", "СуммаДокумента": 1000, "Number": "00ЦБ-000139", "Date": "2026-11-01T00:00:00", "Валюта_Key": "r",
                    "Контрагент": {"Description": "Клиент"},
                    "ЭтапыГрафикаОплаты": [{"ДатаПлатежа": "2027-01-10T00:00:00", "СуммаПлатежа": 257020.16}]}]
-        row = onec_money.customer_payment_rows(orders, {"r": "руб."})[0]
+        row = onec_money.customer_payment_rows(orders, {"r": "руб."}, {"o"})[0]
         self.assertEqual((row["doc"], row["plan"], row["amount"], row["purpose"]),
                          ("00ЦБ-000139", "2027-01-10", 257020.16, "Безналичные платежи: к поступлению"))
 
     def test_customer_payment_rows_keep_past_periods(self):
-        orders = [{"Ref_Key": "o", "Number": "З-1", "Валюта_Key": "r",
+        orders = [{"Ref_Key": "o", "СуммаДокумента": 1000, "Number": "З-1", "Валюта_Key": "r",
                    "ЭтапыГрафикаОплаты": [{"ДатаПлатежа": "2026-10-15T00:00:00", "СуммаПлатежа": 1000}]}]
-        rows = onec_money.customer_payment_rows(orders, {"r": "руб."})
+        rows = onec_money.customer_payment_rows(orders, {"r": "руб."}, {"o"})
         self.assertEqual((rows[0]["plan"], rows[0]["amount"]), ("2026-10-15", 1000))
 
     def test_error_keeps_previous_amounts_and_shows_reason(self):
