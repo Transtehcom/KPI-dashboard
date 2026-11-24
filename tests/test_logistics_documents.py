@@ -46,7 +46,9 @@ class LogisticsDocumentsTest(unittest.TestCase):
         self.assertEqual(len(item['details']['rows']), 100)
         self.assertIn('Договор-заявка.pdf', item['details']['rows'][0])
         self.con.execute('UPDATE forwarder_contracts SET has_contract=1')
-        self.assertEqual(self.item()['payout'], 1500)
+        item = self.item()
+        self.assertEqual((item['pct'], item['payout']), (1, 1500))
+        self.assertEqual((item['components'][0]['fact'], item['components'][0]['target']), (1, .98))
 
     def test_unloaded_and_empty_period_never_pay(self):
         self.assertIsNone(self.item()['pct'])

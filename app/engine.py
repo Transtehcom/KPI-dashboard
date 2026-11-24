@@ -1724,7 +1724,7 @@ class Engine:
                 zero_all.append(r["zero_all"])
             warnings += r.get("warnings", [])
             items.append({**{k: it[k] for k in ("code", "n", "title", "weight", "period", "target_text", "description")},
-                          "amount": amount, "pct": pct, "status": status, "payout": round(payout),
+                          "amount": amount, "pct": min(pct, 1.0) if pct is not None else None, "status": status, "payout": round(payout),
                           **{k: v for k, v in r.items() if k not in ("zero_all", "warnings")}})
         total = sum(i["payout"] for i in items)
         if zero_all:

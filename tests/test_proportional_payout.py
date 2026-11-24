@@ -33,7 +33,7 @@ class ProportionalPayoutTest(unittest.TestCase):
                 with self.subTest(login=login, fact=fact):
                     result = self.calculate(login, {"components": [comp("Выполнение", fact, 100)], "payout_share": 0})
                     for item in result["items"]:
-                        self.assertAlmostEqual(item["pct"], fact / 100)
+                        self.assertAlmostEqual(item["pct"], min(fact / 100, 1))
                         self.assertEqual(item["payout"], round(item["amount"] * paid))
                     self.assertLessEqual(result["payout"], result["kpi_bonus"])
 
