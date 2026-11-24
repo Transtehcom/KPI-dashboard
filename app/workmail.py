@@ -11,7 +11,7 @@ import statistics
 import threading
 
 from . import call_analysis, mail_credentials, workmail_imap
-from .common import DB_PATH
+from .common import DB_PATH, db_lock
 from .mail_pilot import ZONE
 
 
@@ -27,10 +27,14 @@ MODEL_SCHEMA = {'type':'object', 'properties':{k:{'type':'string'} for k in FIEL
                 'required':list(FIELDS), 'additionalProperties':False}
 
 
-def connect(config, owner):
+def archive_path(config, owner):
     path = Path(config.get('database_path') or DB_PATH).resolve()
     key = workmail_imap.digest(owner['login'] + '/' + owner['mailbox'])[:20]
-    con = sqlite3.connect(path.with_name(f'{path.stem}-workmail-{key}.sqlite'), timeout=15)
+    return path.with_name(f'{path.stem}-workmail-{key}.sqlite')
+
+
+def connect(config, owner):
+    con = sqlite3.connect(archive_path(config,owner), timeout=15)
     con.execute('PRAGMA journal_mode=WAL')
     con.executescript(SCHEMA)
     return con
@@ -201,14 +205,42 @@ def run(config, owner, stop, analysis_slot):
                 status(con,analysis_status=f'Разбор отложен ({type(exc).__name__}). Повтор через 15 минут.')
 
 
+def purge_archives(config, con, active):
+    with db_lock():
+        pending = con.execute('SELECT login,mailbox FROM workmail_purge_queue').fetchall()
+    for owner in pending:
+        key = (owner['login'],owner['mailbox'])
+        if key in active:
+            continue
+        path = archive_path(config, owner)
+        try:
+            try:
+                path.stat()
+            except FileNotFoundError:
+                pass  # A binding can be removed before its first import.
+            else:
+                with closing(sqlite3.connect(path.as_uri()+'?mode=rw', uri=True, timeout=1)) as archive:
+                    archive.execute('PRAGMA secure_delete=ON')
+                    with archive:
+                        for table in ('messages','results','state'):
+                            archive.execute('DELETE FROM '+table)
+                    if archive.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+                        continue
+        except (OSError,sqlite3.Error):
+            # Keep the durable request, e.g. while a report still holds a read transaction.
+            continue
+        with db_lock(), con:
+            con.execute('DELETE FROM workmail_purge_queue WHERE login=? AND mailbox=?',key)
+
+
 def supervise(config, con, stop):
     workers = {}
     analysis_slot = threading.Semaphore(1)
     try:
         while not stop.is_set():
             desired = {o['login']:o for o in mail_credentials.accounts(con)}
-            for login,(revision, signal, worker) in list(workers.items()):
-                if revision != desired.get(login,{}).get('revision'):
+            for login,(owner, signal, worker) in list(workers.items()):
+                if owner['revision'] != desired.get(login,{}).get('revision'):
                     signal.set()
                 if not worker.is_alive():
                     del workers[login]
@@ -217,8 +249,9 @@ def supervise(config, con, stop):
                     continue
                 signal = threading.Event()
                 worker = threading.Thread(target=run,args=(config,owner,signal,analysis_slot),daemon=True)
-                workers[login] = (owner['revision'],signal,worker)
+                workers[login] = (owner,signal,worker)
                 worker.start()
+            purge_archives(config, con, {(login, owner['mailbox']) for login,(owner,_,_) in workers.items()})
             stop.wait(5)
     finally:
         for _,signal,_ in workers.values():

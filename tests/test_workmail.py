@@ -123,7 +123,9 @@ class WorkmailTests(unittest.TestCase):
             self.assertEqual(post().code,403)
             validate.assert_not_called()
             handler.app.session_user.return_value={'login':'debug','role':'employee'}
-            self.assertEqual(post().data,{'ok':True})
+            saved = post().data
+            self.assertTrue(saved['ok'])
+            self.assertEqual(saved['revision'],mail_credentials.binding_for(con,'owner')['revision'])
             vault.assert_called_once_with({'login':'owner','mailbox':'user@example.com'},'secret')
             before=mail_credentials.accounts(con)
             self.assertNotIn('secret',str(before))
@@ -133,6 +135,37 @@ class WorkmailTests(unittest.TestCase):
             validate.side_effect=lambda *_: help_requests.configure(con,'other')
             self.assertEqual(post().code,403)
             self.assertEqual(vault.call_count,1)
+
+    def test_disconnect_requires_current_debugger_and_matching_binding(self):
+        handler=self.handler()
+        con=handler.app.con
+        help_requests.configure(con,'debug')
+        with patch.object(mail_credentials,'credential'):
+            rev=mail_credentials.save(con,'owner','a@example.com','test')
+            mail_credentials.save(con,'other','b@example.com','test')
+        body={'action':'disconnect','login':'owner','revision':rev}
+        handler.body=lambda:dict(body)
+        def post():
+            return handler.api_response('POST','/api/staff/workmail',{})
+        with patch.object(mail_credentials,'forget_credential') as forget, patch.object(mail_credentials,'validate') as validate:
+            handler.app.session_user.return_value={'login':'other','role':'manager'}
+            self.assertEqual(post().code,403)
+            handler.app.session_user.return_value={'login':'debug'}
+            body['revision']='stale'
+            self.assertEqual(post().code,409)
+            forget.assert_not_called()
+            body['revision']=rev
+            forget.side_effect=OSError()
+            self.assertEqual(post().code,400)
+            self.assertIsNotNone(mail_credentials.binding_for(con,'owner'))
+            forget.side_effect=None
+            self.assertEqual(post().code,200)
+            self.assertEqual(forget.call_args.args[0]['mailbox'],'a@example.com')
+            self.assertEqual(post().code,200)
+            self.assertEqual([o['login'] for o in mail_credentials.accounts(con)],['other'])
+            handler.app.session_user.return_value={'login':'owner'}
+            self.assertEqual(handler.api_response('GET','/api/mail',{}).code,403)
+            validate.assert_not_called()
 
     def test_windows_failure_preserves_previous_binding_and_pilot_migrates_once(self):
         con=self.handler().app.con
@@ -146,6 +179,30 @@ class WorkmailTests(unittest.TestCase):
             con.execute('DELETE FROM workmail_accounts')
             mail_credentials.migrate_pilot(con)
             self.assertEqual(mail_credentials.accounts(con),[])
+
+    def test_purge_waits_for_worker_and_erases_only_removed_archive(self):
+        con=self.handler().app.con
+        other=dict(self.owner,login='other',mailbox='b@example.com')
+        for owner in (self.owner,other):
+            with closing(workmail.connect(self.cfg,owner)) as archive:
+                for table in ('messages','results','state'):
+                    archive.execute('INSERT INTO '+table+' VALUES(?,?)',('test','private'))
+                archive.commit()
+        key=(self.owner['login'],self.owner['mailbox'])
+        with patch.object(mail_credentials,'credential'), patch.object(mail_credentials,'forget_credential'):
+            mail_credentials.save(con,*key,'test')
+            mail_credentials.disconnect(con,mail_credentials.binding_for(con,key[0]))
+            workmail.purge_archives(self.cfg,con,{key})
+            with self.assertRaises(ValueError):
+                mail_credentials.save(con,*key,'test')
+            with closing(workmail.connect(self.cfg,self.owner)) as archive:
+                self.assertEqual(archive.execute('SELECT count(*) FROM results').fetchone()[0],1)
+            workmail.purge_archives(self.cfg,con,set())
+            mail_credentials.save(con,*key,'new')
+        for owner,expected in ((self.owner,0),(other,1)):
+            with closing(workmail.connect(self.cfg,owner)) as archive:
+                for table in ('messages','results','state'):
+                    self.assertEqual(archive.execute('SELECT count(*) FROM '+table).fetchone()[0],expected)
 
     def test_new_bindings_start_without_restart_and_replacement_stops_old_worker(self):
         owner = dict(self.owner,revision='first')
@@ -171,4 +228,4 @@ class WorkmailTests(unittest.TestCase):
                 workers[('owner','first')].join(3)
         stop.wait.side_effect = wait
         with patch.object(mail_credentials,'accounts',side_effect=[[owner],[owner,other],[refreshed,other],[refreshed,other]]), patch.object(workmail,'run',side_effect=run):
-            workmail.supervise(self.cfg,None,stop)
+            workmail.supervise(self.cfg,self.handler().app.con,stop)

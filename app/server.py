@@ -779,10 +779,26 @@ class Handler(BaseHTTPRequestHandler):
                 def assigned():
                     recipient = help_requests.recipient(app.con)
                     return recipient and recipient["login"] == me["login"] and app.config.get("mode") != "demo"
+                login = str(b.get("login") or "")
+                action = b.get("action","connect")
                 with app.lock:
                     if not assigned():
                         return JsonResponse({"error":"Доступно назначенному отладчику ttkGPT"},403)
-                login = str(b.get("login") or "")
+                    binding = mail_credentials.binding_for(app.con,login)
+                    revision = binding["revision"] if binding else None
+                    if "revision" in b and b["revision"] != revision and (binding or action != "disconnect"):
+                        return JsonResponse({"error":"Подключение изменилось. Откройте карточку заново."},409)
+                    if action == "disconnect":
+                        if not b.get("revision"):
+                            raise BadRequest("Откройте карточку сотрудника заново.")
+                        if binding:
+                            try:
+                                mail_credentials.disconnect(app.con,binding)
+                            except OSError:
+                                raise BadRequest("Не удалось удалить сохранённый пароль в Windows. Повторите попытку.") from None
+                        return JsonResponse({"ok":True})
+                    if action != "connect":
+                        raise BadRequest("Неизвестная операция с ящиком.")
                 mailbox = str(b.get("mailbox") or "").strip().lower()
                 password = b.pop("password",None)
                 try:
@@ -790,12 +806,15 @@ class Handler(BaseHTTPRequestHandler):
                     with app.lock:
                         if not assigned():
                             return JsonResponse({"error":"Назначение отладчика изменилось"},403)
-                        mail_credentials.save(app.con,login,mailbox,password)
+                        current = mail_credentials.binding_for(app.con,login)
+                        if (current["revision"] if current else None) != revision:
+                            return JsonResponse({"error":"Подключение изменилось. Откройте карточку заново."},409)
+                        revision = mail_credentials.save(app.con,login,mailbox,password)
                 except ValueError as exc:
                     raise BadRequest(str(exc)) from None
                 except OSError:
                     raise BadRequest("Не удалось сохранить подключение в Windows.") from None
-                return JsonResponse({"ok":True})
+                return JsonResponse({"ok":True,"revision":revision})
             if path == "/api/mail" and method == "GET":
                 if app.config.get("mode") == "demo":
                     return JsonResponse({"error":"Почта доступна в рабочем дашборде"},403)
@@ -1077,7 +1096,9 @@ class Handler(BaseHTTPRequestHandler):
                         recipient = help_requests.recipient(app.con)
                         if app.config.get("mode") != "demo" and recipient and recipient["login"] == me["login"]:
                             data["mail_setup"] = [dict(r) for r in app.con.execute("""
-                                SELECT e.login,e.name,a.mailbox,a.revision='pilot' AS pilot FROM employees e
+                                SELECT e.login,e.name,a.mailbox,a.revision,a.revision='pilot' AS pilot,
+                                       EXISTS(SELECT 1 FROM workmail_purge_queue p WHERE p.login=e.login) AS purging
+                                FROM employees e
                                 LEFT JOIN workmail_accounts a ON a.login=e.login ORDER BY e.name,e.login""")]
                         return data
                     if not is_mgr:

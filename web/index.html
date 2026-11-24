@@ -5618,25 +5618,46 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     if (!window.isSecureContext) return '<p>Для ввода пароля откройте дашборд по HTTPS или на localhost.</p>';
     return `<label>Рабочая почта VK Workspace<input form="workmailSetup" type="email" name="mailbox" value="${esc(person.mailbox || "")}" autocomplete="off" required maxlength="254"></label>
       <label>Пароль приложения VK Workspace<input form="workmailSetup" type="password" name="appPassword" autocomplete="new-password" maxlength="256" required></label>
-      <div><button form="workmailSetup" type="submit" class="btn">Проверить и подключить</button><p id="workmailStatus" role="status" class="small">${person.mailbox ? (person.pilot ? "Адрес указан" : "Ящик подключён") : ""}</p></div>`;
+      <div><button form="workmailSetup" type="submit" class="btn">Проверить и подключить</button>
+        <button form="workmailSetup" type="button" class="btn danger" name="disconnect" ${person.mailbox ? "" : "hidden"}>Удалить почту</button>
+        <p id="workmailStatus" role="status" class="small">${person.mailbox ? (person.pilot ? "Адрес указан" : "Ящик подключён") : person.purging ? "Удаляется история отключённого ящика." : ""}</p></div>`;
   }
   function bindMailSetup(form, person) {
-    const {mailbox,appPassword} = form.elements;
+    const {mailbox,appPassword,disconnect} = form.elements;
     const status = document.getElementById("workmailStatus");
+    const setBusy = busy => Array.from(form.elements).forEach(el=>el.disabled=busy);
+    disconnect.onclick = async () => {
+      if (!person.mailbox || !window.confirm(`Удалить почту ${person.mailbox} сотрудника «${person.name}» из дашборда? Загрузка остановится. Все загруженные письма и разборы этого ящика будут удалены из дашборда. Оригиналы в VK Workspace сохранятся.`)) return;
+      setBusy(true);
+      status.textContent = "Удаляю подключение…";
+      try {
+        await api("/api/staff/workmail",{action:"disconnect",login:person.login,revision:person.revision});
+        person.mailbox = null;
+        person.revision = null;
+        person.pilot = false;
+        person.purging = true;
+        mailbox.value = appPassword.value = "";
+        disconnect.hidden = true;
+        status.textContent = "Ящик отключён. История поставлена на удаление.";
+        refreshBoot();
+      } catch(error) { status.textContent = error.message; }
+      finally { setBusy(false); }
+    };
     form.onsubmit = async event => {
       event.preventDefault();
-      const data = {login:person.login,mailbox:mailbox.value.trim(),password:appPassword.value};
+      const data = {login:person.login,mailbox:mailbox.value.trim(),password:appPassword.value,revision:person.revision};
       appPassword.value = "";
-      const controls = Array.from(form.elements);
-      controls.forEach(el=>el.disabled=true);
+      setBusy(true);
       status.textContent = "Проверяю доступ к ящику…";
       try {
-        await api("/api/staff/workmail",data);
+        const result = await api("/api/staff/workmail",data);
         person.mailbox = data.mailbox;
         person.pilot = false;
+        person.revision = result.revision;
+        disconnect.hidden = false;
         status.textContent = "Ящик подключён. Загрузка почты запустится автоматически.";
       } catch(error) { status.textContent = error.message; }
-      finally { delete data.password; controls.forEach(el=>el.disabled=false); }
+      finally { delete data.password; setBusy(false); }
     };
   }
   function renderStaff(d, editLogin) {

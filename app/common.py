@@ -370,6 +370,9 @@ CREATE TABLE IF NOT EXISTS workmail_accounts (
     login TEXT PRIMARY KEY, mailbox TEXT UNIQUE COLLATE NOCASE NOT NULL, revision TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS workmail_migrations (name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS workmail_purge_queue (
+    login TEXT NOT NULL, mailbox TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(login,mailbox)
+);
 CREATE TABLE IF NOT EXISTS department_section_access (department TEXT PRIMARY KEY, sections TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS help_deliveries (
   sender TEXT, request_id TEXT, digest TEXT NOT NULL, recipient INTEGER NOT NULL,

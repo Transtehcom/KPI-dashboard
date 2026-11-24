@@ -46,3 +46,31 @@ assert.ok(main.innerHTML.includes('>56</a>'));
 assert.ok(html.includes('${crmLink(b.me.name, b.me.url)}'));
 assert.ok(html.includes('${!PREVIEW ? `<a href="#staff"'));
 console.log('Staff directory permissions, profile links and admin columns verified');
+
+async function checkMailRemoval() {
+  const owner={login:'test',mailbox:'current@example.org',name:'Сотрудник',revision:'v1'};
+  const elements=[{value:'unsaved@example.org'},{value:'unsent'},{hidden:false}];
+  [elements.mailbox,elements.appPassword,elements.disconnect]=elements;
+  const notice={};
+  context.document.getElementById=()=>notice;
+  let requests=0;
+  context.api=async (url,body)=>{
+    requests++;
+    assert.equal(url,'/api/staff/workmail');
+    assert.deepEqual({...body},{action:'disconnect',login:'test',revision:'v1'});
+    return {ok:true};
+  };
+  context.refreshBoot=()=>{};
+  context.bindMailSetup({elements},owner);
+  context.window.confirm=()=>false;
+  await elements.disconnect.onclick();
+  assert.equal(requests,0);
+  context.window.confirm=message=>message.includes('current@example.org');
+  await elements.disconnect.onclick();
+  assert.equal(requests,1);
+  assert.equal(owner.mailbox,null);
+  assert.equal(elements.mailbox.value,'');
+  assert.equal(elements.appPassword.value,'');
+  assert.ok(elements.disconnect.hidden);
+}
+checkMailRemoval().catch(err=>{console.error(err);process.exitCode=1;});

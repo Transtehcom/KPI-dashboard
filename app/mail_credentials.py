@@ -66,11 +66,26 @@ def save(con, login, mailbox, password):
         raise ValueError("Сотрудник не найден.")
     if con.execute("SELECT 1 FROM workmail_accounts WHERE mailbox=? AND login<>?", (mailbox,login)).fetchone():
         raise ValueError("Этот ящик уже привязан к другому сотруднику.")
+    if con.execute("SELECT 1 FROM workmail_purge_queue WHERE login=? AND mailbox=?", (login,mailbox)).fetchone():
+        raise ValueError("Ещё удаляется история этого ящика. Повторите подключение после удаления.")
+    revision = uuid.uuid4().hex
     with con:
         con.execute("""INSERT INTO workmail_accounts VALUES(?,?,?)
                        ON CONFLICT(login) DO UPDATE SET mailbox=excluded.mailbox,revision=excluded.revision""",
-                    (login,mailbox,uuid.uuid4().hex))
+                    (login,mailbox,revision))
         credential({"login":login,"mailbox":mailbox},password)
+    return revision
+
+
+def binding_for(con, login):
+    return con.execute("SELECT login,mailbox,revision FROM workmail_accounts WHERE login=?", (login,)).fetchone()
+
+
+def disconnect(con, binding):
+    with con:
+        con.execute("DELETE FROM workmail_accounts WHERE login=? AND revision=?", (binding["login"],binding["revision"]))
+        con.execute("INSERT INTO workmail_purge_queue(login,mailbox) VALUES(?,?)", (binding["login"],binding["mailbox"]))
+        forget_credential(binding)
 
 
 class Credential(ctypes.Structure):
@@ -83,11 +98,22 @@ class Credential(ctypes.Structure):
     ]
 
 
-def credential(binding, password=None):
+def credential_target(binding):
     if os.name != "nt":
         raise RuntimeError("Для этого подключения требуется диспетчер учётных данных Windows.")
     scope = hashlib.sha256(str(BINDING.resolve()).casefold().encode()).hexdigest()[:16]
-    name = f"TTK-Dashboard/WorkMail/{scope}/{binding['login']}/{binding['mailbox']}"
+    return f"TTK-Dashboard/WorkMail/{scope}/{binding['login']}/{binding['mailbox']}"
+
+
+def forget_credential(binding):
+    name = credential_target(binding)
+    api = ctypes.WinDLL("Advapi32", use_last_error=True)
+    if not api.CredDeleteW(name, 1, 0) and ctypes.get_last_error() != 1168:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def credential(binding, password=None):
+    name = credential_target(binding)
     api = ctypes.WinDLL("Advapi32", use_last_error=True)
     if password is None:
         pointer = ctypes.POINTER(Credential)()
