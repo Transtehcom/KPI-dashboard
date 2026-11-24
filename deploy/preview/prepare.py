@@ -52,7 +52,8 @@ def main():
                                     "fields", "secretary_posts", "kp_email_keywords", "min_call_seconds",
                                     "deal_failures", "legacy_tenders") if k in bitrix})
     (PREVIEW / "config.json").write_text(json.dumps(preview_config, ensure_ascii=False), encoding="utf-8")
-    snapshot(ROOT / "data" / "kpi.sqlite", PREVIEW / "data" / "kpi.sqlite")
+    source = ROOT / (config.get("database_path") or "data/kpi.sqlite")
+    snapshot(source.resolve(), PREVIEW / "data" / "kpi.sqlite")
     print(PREVIEW)
 
 

@@ -3,6 +3,7 @@ import calendar
 import datetime as dt
 import json
 import os
+from pathlib import Path
 import sqlite3
 import threading
 import time
@@ -485,10 +486,17 @@ def migrate(con):
 
 
 def connect(path=None):
+    uri = False
     if path is None:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        path = DB_PATH
-    con = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        configured = load_config().get("database_path")
+        if configured:
+            # A missing production volume must not silently create an empty dashboard.
+            path = (Path(ROOT) / configured).resolve().as_uri() + "?mode=rw"
+            uri = True
+        else:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            path = DB_PATH
+    con = sqlite3.connect(path, uri=uri, check_same_thread=False, timeout=30)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     migrate(con)
