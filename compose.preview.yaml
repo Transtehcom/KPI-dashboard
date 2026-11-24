@@ -1,0 +1,28 @@
+name: ttk-dashboard-preview
+services:
+  dashboard:
+    build:
+      context: ./data/compose-preview
+    ports:
+      - "127.0.0.1:18767:8080"
+    volumes:
+      - type: bind
+        source: ./data/compose-preview/data
+        target: /srv/dashboard/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/compose-preview/config.json
+        target: /srv/dashboard/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [preview]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+networks:
+  preview:
+    internal: true

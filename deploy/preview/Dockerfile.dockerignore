@@ -1,0 +1,11 @@
+**
+!app/
+!app/**
+!web/
+!web/assets/
+!web/assets/**
+!web/index.html
+!kpi_rules.json
+!preview_server.py
+**/__pycache__/
+**/*.pyc
