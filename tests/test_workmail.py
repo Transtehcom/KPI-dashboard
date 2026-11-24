@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from app import workmail, workmail_imap
+from app import common, help_requests, mail_credentials
 from app.server import Handler
 
 
@@ -72,15 +73,102 @@ class WorkmailTests(unittest.TestCase):
             self.assertEqual(len(updated),2)
             self.assertIsNone(next(t for t in updated if len(t['messages'])==2)['analysis'])
 
-    def test_denies_other_accounts_even_if_admin(self):
+    def handler(self):
         handler=Handler.__new__(Handler)
         handler.app=Mock()
         handler.app.config=self.cfg
-        handler.app.lock=threading.Lock()
+        handler.app.con = common.connect(self.cfg['database_path'])
+        self.addCleanup(handler.app.con.close)
+        handler.app.lock=common.db_lock()
         handler.token=lambda:'test'
-        handler.app.session_user.return_value={'login':'other','role':'manager'}
-        with patch.object(workmail.mail_credentials,'account',return_value=self.owner):
-            self.assertEqual(handler.api_response('GET','/api/mail',{'login':'owner'}).code,403)
-            handler.app.session_user.return_value={'login':'owner','role':'manager'}
-            self.assertEqual(handler.api_response('GET','/api/mail',{}).code,200)
-            self.assertEqual(handler.api_response('GET','/api/mail',{'thread':'stale'}).code,404)
+        handler.app.con.executemany('INSERT INTO employees(login,name,b24_user_id) VALUES(?,?,?)',
+                                    [('owner','Первый',1),('other','Второй',2),('debug','Отладчик',3)])
+        handler.app.con.commit()
+        return handler
+
+    def test_manager_all_employee_self_and_debugger_is_not_reader(self):
+        handler=self.handler()
+        with patch.object(mail_credentials,'credential'):
+            for login in ('owner','other'):
+                mail_credentials.save(handler.app.con, login,login+'@example.com','test')
+        for owner in mail_credentials.accounts(handler.app.con):
+            with closing(workmail.connect(self.cfg,owner)) as db:
+                msg=dict(id='same',parent='',refs=[],stamp='',direction='in',subject=owner['login'],body='masked',note='')
+                db.execute('INSERT INTO messages VALUES(?,?)',('same',json.dumps(msg)))
+                db.commit()
+        def get(login,role='employee',**query):
+            handler.app.session_user.return_value={'login':login,'role':role}
+            return handler.api_response('GET','/api/mail',query)
+        all_rows=get('debug','manager').data
+        self.assertEqual(all_rows['inbound'],2)
+        self.assertEqual({r['login'] for r in all_rows['rows']},{'owner','other'})
+        thread=all_rows['rows'][0]['version']
+        self.assertEqual(get('debug','manager',**{'thread':thread}).code,400)
+        self.assertEqual(get('owner').data['inbound'],1)
+        handler.app.session_user.return_value={'login':'owner'}
+        self.assertEqual(handler.api_response('GET','/api/mail',{'login':'other','thread':thread}).code,403)
+        self.assertEqual(get('debug').code,403)
+        handler.app.session_user.return_value={'login':'debug','role':'manager'}
+        self.assertEqual(handler.api_response('GET','/api/mail',{'login':'other','thread':thread}).data['subject'],'other')
+
+    def test_only_current_debugger_can_save_and_no_password_is_returned(self):
+        handler=self.handler()
+        con=handler.app.con
+        help_requests.configure(con,'debug')
+        handler.body=lambda:{'login':'owner','mailbox':'USER@example.COM','password':'secret'}
+        def post():
+            return handler.api_response('POST','/api/staff/workmail',{})
+        with patch.object(mail_credentials,'validate') as validate, patch.object(mail_credentials,'credential') as vault:
+            handler.app.session_user.return_value={'login':'other','role':'manager'}
+            self.assertEqual(post().code,403)
+            validate.assert_not_called()
+            handler.app.session_user.return_value={'login':'debug','role':'employee'}
+            self.assertEqual(post().data,{'ok':True})
+            vault.assert_called_once_with({'login':'owner','mailbox':'user@example.com'},'secret')
+            before=mail_credentials.accounts(con)
+            self.assertNotIn('secret',str(before))
+            handler.body=lambda:{'login':'other','mailbox':'user@example.com','password':'test'}
+            self.assertEqual(post().code,400)
+            self.assertEqual(mail_credentials.accounts(con),before)
+            validate.side_effect=lambda *_: help_requests.configure(con,'other')
+            self.assertEqual(post().code,403)
+            self.assertEqual(vault.call_count,1)
+
+    def test_windows_failure_preserves_previous_binding_and_pilot_migrates_once(self):
+        con=self.handler().app.con
+        with patch.object(mail_credentials,'account',return_value=self.owner):
+            mail_credentials.migrate_pilot(con)
+            before=mail_credentials.accounts(con)
+            self.assertEqual(len(before),1)
+            with patch.object(mail_credentials,'credential',side_effect=OSError), self.assertRaises(OSError):
+                mail_credentials.save(con,'owner','new@example.com','test')
+            self.assertEqual(mail_credentials.accounts(con),before)
+            con.execute('DELETE FROM workmail_accounts')
+            mail_credentials.migrate_pilot(con)
+            self.assertEqual(mail_credentials.accounts(con),[])
+
+    def test_new_bindings_start_without_restart_and_replacement_stops_old_worker(self):
+        owner = dict(self.owner,revision='first')
+        other = dict(owner,login='other')
+        refreshed = dict(owner,revision='updated')
+        started = {key:threading.Event() for key in [('owner','first'),('other','first'),('owner','updated')]}
+        old_exited = threading.Event()
+        workers = {}
+        def run(config, binding, signal, slot):
+            key = (binding['login'],binding['revision'])
+            workers[key] = threading.current_thread()
+            started[key].set()
+            signal.wait(5)
+            if key == ('owner','first'):
+                old_exited.set()
+        stop = Mock()
+        stop.is_set.side_effect = [False,False,False,False,True]
+        waits = iter([started[('owner','first')],started[('other','first')],old_exited,started[('owner','updated')]])
+        def wait(_):
+            event = next(waits)
+            self.assertTrue(event.wait(3))
+            if event is old_exited:
+                workers[('owner','first')].join(3)
+        stop.wait.side_effect = wait
+        with patch.object(mail_credentials,'accounts',side_effect=[[owner],[owner,other],[refreshed,other],[refreshed,other]]), patch.object(workmail,'run',side_effect=run):
+            workmail.supervise(self.cfg,None,stop)

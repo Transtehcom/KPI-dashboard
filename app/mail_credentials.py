@@ -1,16 +1,18 @@
 """Локальная привязка почты и пароль приложения в диспетчере учётных данных Windows."""
 import ctypes
 from ctypes import wintypes
-import getpass
 import hashlib
 import imaplib
 import json
 import os
+import re
 from pathlib import Path
 import ssl
-import sys
+import uuid
+import webbrowser
 
 from .common import DATA_DIR, load_config
+from .common import db_lock
 
 
 BINDING = Path(DATA_DIR) / "vk-workmail.json"
@@ -20,6 +22,55 @@ def account():
     if BINDING.is_file():
         return json.loads(BINDING.read_text(encoding="utf-8"))
     return {}
+
+
+def migrate_pilot(con):
+    """Import the original desktop binding once, keeping the same credential and archive."""
+    with db_lock(), con:
+        if con.execute("SELECT 1 FROM workmail_migrations WHERE name='pilot'").fetchone():
+            return
+        binding = account()
+        if binding:
+            con.execute("""INSERT OR IGNORE INTO workmail_accounts
+                           SELECT login, ?, 'pilot' FROM employees WHERE login=?""",
+                        (binding["mailbox"], binding["login"]))
+        con.execute("INSERT INTO workmail_migrations VALUES ('pilot')")
+
+
+def accounts(con):
+    with db_lock():
+        return [dict(r) for r in con.execute("""
+            SELECT e.login,e.name,a.mailbox,a.revision FROM workmail_accounts a
+            JOIN employees e ON e.login=a.login ORDER BY e.name,e.login""")]
+
+
+def validate(mailbox, password):
+    if not isinstance(mailbox, str) or len(mailbox)>254 or not re.fullmatch(r"[\w.+%-]+@[\w.-]+\.[a-zA-Z]{2,}", mailbox, re.ASCII):
+        raise ValueError("Укажите рабочий адрес электронной почты.")
+    if not isinstance(password, str) or not 1 <= len(password) <= 256 or not password.isascii() or not password.isprintable():
+        raise ValueError("Введите пароль приложения VK Workspace.")
+    try:
+        with imaplib.IMAP4_SSL("imap.mail.ru", 993, ssl_context=ssl.create_default_context(), timeout=20) as client:
+            client.login(mailbox, password)
+            if client.select("INBOX", readonly=True)[0] != "OK":
+                raise ValueError("Нет доступа к папке входящих писем.")
+    except imaplib.IMAP4.error:
+        raise ValueError("VK Workspace отклонил подключение. Проверьте адрес, пароль приложения и доступ по IMAP.") from None
+    except OSError:
+        raise ValueError("Почтовый сервер недоступен. Повторите попытку позже.") from None
+
+
+def save(con, login, mailbox, password):
+    # Caller holds db_lock and has rechecked the debugger assignment after IMAP validation.
+    if not con.execute("SELECT 1 FROM employees WHERE login=?", (login,)).fetchone():
+        raise ValueError("Сотрудник не найден.")
+    if con.execute("SELECT 1 FROM workmail_accounts WHERE mailbox=? AND login<>?", (mailbox,login)).fetchone():
+        raise ValueError("Этот ящик уже привязан к другому сотруднику.")
+    with con:
+        con.execute("""INSERT INTO workmail_accounts VALUES(?,?,?)
+                       ON CONFLICT(login) DO UPDATE SET mailbox=excluded.mailbox,revision=excluded.revision""",
+                    (login,mailbox,uuid.uuid4().hex))
+        credential({"login":login,"mailbox":mailbox},password)
 
 
 class Credential(ctypes.Structure):
@@ -57,29 +108,9 @@ def credential(binding, password=None):
 
 
 def main():
-    if not sys.stdin.isatty():
-        sys.exit("Запустите подключение в локальном окне терминала.")
-    binding = account()
-    first_setup = not binding
-    if first_setup:
-        binding = {"login": input("Логин сотрудника в дашборде: ").strip(),
-                   "mailbox": input("Адрес рабочего ящика VK Workspace: ").strip().lower()}
-    if binding.get("login") not in {e["login"] for e in load_config()["employees"]} or "@" not in binding.get("mailbox", ""):
-        sys.exit("Проверьте логин сотрудника и адрес рабочего ящика.")
-    print("Автозагрузка почты:", binding["mailbox"])
-    password = getpass.getpass("Пароль внешнего приложения VK Workspace (ввод скрыт): ")
-    try:
-        with imaplib.IMAP4_SSL("imap.mail.ru", 993, ssl_context=ssl.create_default_context(), timeout=30) as client:
-            client.login(binding["mailbox"], password)
-        credential(binding, password)
-        if first_setup:
-            BINDING.parent.mkdir(parents=True, exist_ok=True)
-            with BINDING.open("x", encoding="utf-8") as output:
-                json.dump(binding, output, ensure_ascii=False)
-    except (imaplib.IMAP4.error, OSError):
-        sys.exit("Подключение не сохранено. Проверьте сеть, пароль приложения и доступ к IMAP.")
-    print("Подключение сохранено в Windows.")
-    print("Перезапустите дашборд для первой загрузки." if first_setup else "Дашборд начнёт загрузку автоматически.")
+    port = int(load_config().get("server", {}).get("port",8080))
+    print("Войдите как назначенный отладчик ttkGPT и откройте «Сотрудники» → «Рабочая почта сотрудников».")
+    webbrowser.open(f"http://localhost:{port}/#staff")
 
 
 if __name__ == "__main__":

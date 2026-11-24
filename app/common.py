@@ -366,6 +366,10 @@ CREATE TABLE IF NOT EXISTS baselines (
 
 -- сотрудники дашборда (раздел «Сотрудники»); при первом запуске переносятся из config.json (app/employees.py)
 CREATE TABLE IF NOT EXISTS help_recipient (id INTEGER PRIMARY KEY CHECK(id=1), login TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workmail_accounts (
+    login TEXT PRIMARY KEY, mailbox TEXT UNIQUE COLLATE NOCASE NOT NULL, revision TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workmail_migrations (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS department_section_access (department TEXT PRIMARY KEY, sections TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS help_deliveries (
   sender TEXT, request_id TEXT, digest TEXT NOT NULL, recipient INTEGER NOT NULL,

@@ -220,7 +220,8 @@ class App:
 
     def bootstrap(self, me):
         is_mgr = me.get("role") == "manager"
-        own_mail = self.config.get("mode") != "demo" and mail_credentials.account().get("login") == me["login"]
+        own_mail = self.config.get("mode") != "demo" and (is_mgr or any(
+            o["login"] == me["login"] for o in mail_credentials.accounts(self.con)))
         # руководителю — все открытые сотрудники, в том числе без KPI (в меню они помечены «KPI не назначен»)
         emps = [e for e in self.config["employees"] if e.get("visible", e.get("role") != "manager")] if is_mgr else [me]
         cm = current_month()
@@ -495,6 +496,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def body(self):
         n = int(self.headers.get("Content-Length", 0) or 0)
+        if self.path.split("?", 1)[0] == "/api/staff/workmail" and not 0 < n <= 4096:
+            raise BadRequest("Неверный размер запроса подключения почты.")
         if self.path.split("?", 1)[0] == "/api/help" and not 0 < n <= 14000000:
             raise BadRequest("Общий размер скриншотов — до 10 МБ.")
         if self.path.split("?", 1)[0] == "/api/gpt-voice" and not 0 < n <= 14000000:
@@ -772,11 +775,42 @@ class Handler(BaseHTTPRequestHandler):
             if not me:
                 return JsonResponse({"error": "Требуется вход"}, 401)
             is_mgr = me.get("role") == "manager"
+            if path == "/api/staff/workmail" and method == "POST":
+                def assigned():
+                    recipient = help_requests.recipient(app.con)
+                    return recipient and recipient["login"] == me["login"] and app.config.get("mode") != "demo"
+                with app.lock:
+                    if not assigned():
+                        return JsonResponse({"error":"Доступно назначенному отладчику ttkGPT"},403)
+                login = str(b.get("login") or "")
+                mailbox = str(b.get("mailbox") or "").strip().lower()
+                password = b.pop("password",None)
+                try:
+                    mail_credentials.validate(mailbox,password)
+                    with app.lock:
+                        if not assigned():
+                            return JsonResponse({"error":"Назначение отладчика изменилось"},403)
+                        mail_credentials.save(app.con,login,mailbox,password)
+                except ValueError as exc:
+                    raise BadRequest(str(exc)) from None
+                except OSError:
+                    raise BadRequest("Не удалось сохранить подключение в Windows.") from None
+                return JsonResponse({"ok":True})
             if path == "/api/mail" and method == "GET":
-                owner = mail_credentials.account()
-                if app.config.get("mode") == "demo" or not owner or owner["login"] != me["login"]:
-                    return JsonResponse({"error":"Почтовый ящик не подключён к вашей учётной записи"}, 403)
-                result = workmail.report(app.config, owner, q.get("thread"))
+                if app.config.get("mode") == "demo":
+                    return JsonResponse({"error":"Почта доступна в рабочем дашборде"},403)
+                owners = [o for o in mail_credentials.accounts(app.con) if is_mgr or o["login"] == me["login"]]
+                selected = q.get("login") or ("" if is_mgr else me["login"])
+                visible = [o for o in owners if not selected or o["login"] == selected]
+                if (selected or not is_mgr) and not visible:
+                    return JsonResponse({"error":"Нет доступа к ящику"},403)
+                if q.get("thread"):
+                    if len(visible) != 1:
+                        raise BadRequest("Выберите ящик сотрудника.")
+                    result = workmail.report(app.config, visible[0], q["thread"])
+                else:
+                    result = workmail.overview(app.config,visible)
+                    result["employees"] = [{"login":o["login"],"name":o["name"]} for o in owners]
                 if result is None:
                     return JsonResponse({"error":"Состав переписки изменился. Обновите список."}, 404)
                 return JsonResponse(result)
@@ -1039,10 +1073,17 @@ class Handler(BaseHTTPRequestHandler):
                         r["name"], r["emp_name"] = names.get(r["login"], r["login"]), names.get(r["emp"], r["emp"])
                     return JsonResponse({"date_from": date_from, "date_to": date_to, "rows": rows})
                 if path == "/api/staff":
+                    def add_mail_setup(data):
+                        recipient = help_requests.recipient(app.con)
+                        if app.config.get("mode") != "demo" and recipient and recipient["login"] == me["login"]:
+                            data["mail_setup"] = [dict(r) for r in app.con.execute("""
+                                SELECT e.login,e.name,a.mailbox,a.revision='pilot' AS pilot FROM employees e
+                                LEFT JOIN workmail_accounts a ON a.login=e.login ORDER BY e.name,e.login""")]
+                        return data
                     if not is_mgr:
                         if method != "GET":
                             return JsonResponse({"error": "Доступно только администратору"}, 403)
-                        return JsonResponse(employees.directory(app.con, app.rules, app.config))
+                        return JsonResponse(add_mail_setup(employees.directory(app.con, app.rules, app.config)))
                     if method == "POST":
                         try:
                             if b.get("action") == "department-sections":
@@ -1074,7 +1115,7 @@ class Handler(BaseHTTPRequestHandler):
                     listing["help_recipient"] = recipient["login"] if recipient else ""
                     for employee in listing["employees"]:
                         employee["url"] = employee_url(app.config, employee["login"])
-                    return JsonResponse(listing)
+                    return JsonResponse(add_mail_setup(listing))
                 if path == "/api/call-feedback" and method == "POST":
                     row = call_records.get(app.con, str(b.get("id") or ""))
                     if not row:
@@ -1511,7 +1552,7 @@ def serve():
     threading.Thread(target=bot.telegram.run, daemon=True, name="telegram-ttkgpt").start()
     bot.start()
     sync.start_scheduler(app.con, cfg)  # только процесс, успешно занявший порт, запускает автообновления
-    mail_stop = workmail.start(cfg)
+    mail_stop = workmail.start(cfg, app.con)
     url = f"http://localhost:{port}"
     print(f"Дашборд KPI работает: {url}  (Ctrl+C или закрытие окна — остановить)")
     if cfg.get("server", {}).get("open_browser", True):

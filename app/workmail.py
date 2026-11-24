@@ -103,7 +103,7 @@ def analyze(thread, config):
     return {k:out[k] for k in FIELDS}
 
 
-def report(config, owner, version=None):
+def report(config, owner, version=None, *, include_latencies=False):
     with closing(connect(config,owner)) as con:
         con.execute('BEGIN')
         state = dict(con.execute('SELECT key,value FROM state'))
@@ -118,16 +118,33 @@ def report(config, owner, version=None):
               'ready':bool(t['analysis']),'replies':t['replies']} for t in rows]
     return {'state':state,'rows':items,'inbound':inbound,'outbound':total-inbound,
             'answered':sum(t['replies'] for t in rows),'median_seconds':statistics.median(lags) if lags else None,
+            **({'latencies':lags} if include_latencies else {}),
             'fields':FIELDS}
 
 
-def import_mail(con, config, owner, password, now):
+def overview(config, owners):
+    items, latencies, states = [], [], []
+    totals = dict.fromkeys(('inbound','outbound','answered'),0)
+    for owner in owners:
+        data = report(config,owner,include_latencies=True)
+        states.append({'name':owner['name'], **data['state']})
+        for key in totals:
+            totals[key] += data[key]
+        latencies.extend(data['latencies'])
+        items.extend(dict(row,login=owner['login'],name=owner['name']) for row in data['rows'])
+    return {**totals,'rows':sorted(items,key=lambda r:r['stamp'],reverse=True),
+            'fields':FIELDS,'states':states,'median_seconds':statistics.median(latencies) if latencies else None}
+
+
+def import_mail(con, config, owner, password, now, stop):
     last = con.execute("SELECT value FROM state WHERE key='last_sync'").fetchone()
     since = datetime.fromisoformat(last[0]).date()-timedelta(days=2) if last else now.date()-timedelta(days=29)
     known = {k for k, in con.execute('SELECT id FROM messages')}
     with imaplib.IMAP4_SSL('imap.mail.ru',993,ssl_context=ssl.create_default_context(),timeout=45) as client:
         client.login(owner['mailbox'],password)
         for msg in workmail_imap.messages(client,owner['mailbox'],since,known,config):
+            if stop.is_set():
+                return
             with con:
                 con.execute('INSERT OR IGNORE INTO messages VALUES(?,?)',(msg['id'],json.dumps(msg,ensure_ascii=False)))
     if not last:
@@ -135,7 +152,7 @@ def import_mail(con, config, owner, password, now):
     status(con,last_sync=now.isoformat(timespec='seconds'),sync_status='Загружено')
 
 
-def run(config, owner, stop):
+def run(config, owner, stop, analysis_slot):
     next_import = 0
     retry = {}
     with closing(connect(config,owner)) as con:
@@ -145,11 +162,11 @@ def run(config, owner, stop):
                 try:
                     password = mail_credentials.credential(owner)
                     if not password:
-                        status(con,sync_status='Ожидает подключения на офисном ПК')
+                        status(con,sync_status='Ожидает пароль приложения в разделе «Сотрудники»')
                         stop.wait(15)
                         continue
                     status(con,sync_status='Загрузка почты')
-                    import_mail(con,config,owner,password,now)
+                    import_mail(con,config,owner,password,now,stop)
                     next_import = now.timestamp()+3600
                 except Exception as exc:
                     # Exceptions from IMAP or the CLI can contain sensitive data.
@@ -165,8 +182,15 @@ def run(config, owner, stop):
                 stop.wait(max(1,nearest-now.timestamp()))
                 continue
             try:
-                status(con,analysis_status='Анализ переписки')
-                result = analyze(pending,config)
+                if not analysis_slot.acquire(timeout=2):
+                    continue
+                try:
+                    if stop.is_set():
+                        return
+                    status(con,analysis_status='Анализ переписки')
+                    result = analyze(pending,config)
+                finally:
+                    analysis_slot.release()
                 with con:
                     con.execute('INSERT OR REPLACE INTO results VALUES(?,?)',
                                 (pending['version'],json.dumps(result,ensure_ascii=False)))
@@ -177,9 +201,33 @@ def run(config, owner, stop):
                 status(con,analysis_status=f'Разбор отложен ({type(exc).__name__}). Повтор через 15 минут.')
 
 
-def start(config):
-    owner = mail_credentials.account()
+def supervise(config, con, stop):
+    workers = {}
+    analysis_slot = threading.Semaphore(1)
+    try:
+        while not stop.is_set():
+            desired = {o['login']:o for o in mail_credentials.accounts(con)}
+            for login,(revision, signal, worker) in list(workers.items()):
+                if revision != desired.get(login,{}).get('revision'):
+                    signal.set()
+                if not worker.is_alive():
+                    del workers[login]
+            for login,owner in desired.items():
+                if login in workers:
+                    continue
+                signal = threading.Event()
+                worker = threading.Thread(target=run,args=(config,owner,signal,analysis_slot),daemon=True)
+                workers[login] = (owner['revision'],signal,worker)
+                worker.start()
+            stop.wait(5)
+    finally:
+        for _,signal,_ in workers.values():
+            signal.set()
+
+
+def start(config, con):
     stop = threading.Event()
-    if os.name=='nt' and config.get('mode')!='demo' and owner and any(e['login']==owner['login'] for e in config['employees']):
-        threading.Thread(target=run,args=(config,owner,stop),name='vk-workmail',daemon=True).start()
+    if os.name=='nt' and config.get('mode')!='demo':
+        mail_credentials.migrate_pilot(con)
+        threading.Thread(target=supervise,args=(config,con,stop),name='vk-workmail',daemon=True).start()
     return stop

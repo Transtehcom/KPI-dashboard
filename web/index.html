@@ -4151,25 +4151,29 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     }
   }
 
-  async function loadMail() {
+  let mailRequest = 0;
+  async function loadMail(login = "") {
+    const request = ++mailRequest;
     const main = document.getElementById("main");
-    const current = () => main.isConnected && state.view === "mail";
+    const current = () => main.isConnected && state.view === "mail" && request === mailRequest;
     main.innerHTML = '<div class="empty">Загружаю переписку…</div>';
     try {
-      const d = await api("/api/mail");
+      const d = await api("/api/mail" + (login ? "?login="+encodeURIComponent(login) : ""));
       if (!current()) return;
       const fmt = value => value ? esc(value.slice(0,16).replace("T"," ").replace(/^(\d{4})-(\d{2})-(\d{2})/, "$3.$2.$1")) : "—";
       const duration = n => n == null ? "—" : n < 60 ? Math.round(n) + " с" : n < 3600 ? Math.round(n/60) + " мин" : Math.floor(n/3600) + " ч " + Math.floor(n%3600/60) + " мин";
       const cards = [["in","Входящие",d.inbound],["out","Исходящие",d.outbound],["answered","С подтверждённым ответом",d.answered],["waiting","Без найденного ответа",d.inbound-d.answered]];
       main.innerHTML = `<div class="head"><div><h1>Почта</h1><p class="sub">VK Workspace</p></div><button class="btn" id="reloadMail">Обновить вид</button></div>
+        ${state.boot.me.role === "manager" ? `<label>Сотрудник <select id="mailEmployee"><option value="">Все подключённые</option>${d.employees.map(e=>`<option value="${esc(e.login)}" ${e.login === login ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select></label>` : ""}
         <section class="stats mail-stats" aria-label="Переписка">${cards.map(([key,label,value])=>`<button type="button" class="panel stat" aria-pressed="false" data-mail-filter="${key}"><span class="eyebrow">${label}</span><div class="v">${value}</div></button>`).join("")}</section>
         <section class="panel"><div class="panel-h"><h2>Время ответа</h2><b>${duration(d.median_seconds)}</b></div>
-        <div class="panel-b"><p>${esc(d.state.sync_status || "Ожидает запуска")} · Последняя загрузка: ${fmt(d.state.last_sync)} (Екатеринбург)</p>
+        <div class="panel-b">
         <p class="small muted">Медиана от входящего до первого связанного ответа, в календарном времени. Связь определяется по почтовым заголовкам.</p>
-        ${d.state.coverage_start ? '<p class="small muted">Письма с '+esc(d.state.coverage_start.split("-").reverse().join("."))+'</p>' : ''}
+        ${d.states.length ? `<details${d.states.length===1?" open":""}><summary>Загрузка ящиков · ${d.states.length}</summary>${d.states.map(s=>`<p class="small"><b>${esc(s.name)}</b> · ${esc(s.sync_status || "Ожидает первой загрузки")}${s.last_sync ? " · "+fmt(s.last_sync)+" (Екатеринбург)" : ""}${s.analysis_status ? " · "+esc(s.analysis_status) : ""}${s.coverage_start ? " · Письма с "+esc(s.coverage_start.split("-").reverse().join(".")) : ""}</p>`).join("")}</details>` : "<p>Подключённых ящиков пока нет.</p>"}
         <label>Найти переписку <input type="search" id="mailSearch" placeholder="Тема"></label></div></section>
-        <section class="panel"><div class="panel-h"><h2>Переписки</h2><span class="small muted">${esc(d.state.analysis_status || "")}</span></div><div class="panel-b" id="mailRows"></div></section>`;
-      main.querySelector("#reloadMail").onclick = loadMail;
+        <section class="panel"><div class="panel-h"><h2>Переписки</h2></div><div class="panel-b" id="mailRows"></div></section>`;
+      main.querySelector("#reloadMail").onclick = () => loadMail(login);
+      main.querySelector("#mailEmployee")?.addEventListener("change",e=>loadMail(e.target.value));
       const list = main.querySelector("#mailRows"), input = main.querySelector("#mailSearch");
       const page = {page:0,size:20};
       let filter = "";
@@ -4179,7 +4183,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
            (filter==="waiting" && r.inbound>r.replies) || (filter==="answered" && r.replies)));
         const pg = pgInfo(page,rows.length);
         list.innerHTML = rows.length ? pgHtml(page,rows.length,"переписок") + rows.slice(pg.from,pg.to).map(r =>
-          `<details class="mail-thread"><summary><b>${esc(r.subject || "Без темы")}</b> · ${fmt(r.stamp)} · Писем: ${r.count} · ${r.ready ? "Разбор готов" : "Ожидает разбора"}</summary><div data-mail-id="${esc(r.version)}"></div></details>`).join("") : '<p class="muted">Переписок для показа нет.</p>';
+          `<details class="mail-thread"><summary><b>${esc(r.subject || "Без темы")}</b> · ${esc(r.name)} · ${fmt(r.stamp)} · Писем: ${r.count} · ${r.ready ? "Разбор готов" : "Ожидает разбора"}</summary><div data-mail-id="${esc(r.version)}" data-login="${esc(r.login)}"></div></details>`).join("") : '<p class="muted">Переписок для показа нет.</p>';
         pgBind(list,page,draw);
         list.querySelectorAll("details").forEach(item => item.ontoggle = async () => {
           const slot = item.querySelector("[data-mail-id]");
@@ -4187,7 +4191,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           slot.dataset.loaded = "1";
           slot.textContent = "Загружаю письма…";
           try {
-            const t = await api("/api/mail?thread="+encodeURIComponent(slot.dataset.mailId));
+            const t = await api("/api/mail?thread="+encodeURIComponent(slot.dataset.mailId)+"&login="+encodeURIComponent(slot.dataset.login));
             if (!current() || !slot.isConnected) return;
             slot.innerHTML = (t.analysis ? Object.entries(d.fields).filter(([k]) => t.analysis[k]).map(([k,label]) =>
               `<p><b>${esc(label)}</b><br>${esc(t.analysis[k])}</p>`).join("") : "<p>Ожидает автоматического разбора.</p>") +
@@ -5609,6 +5613,42 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     };
     loadDepartment();
   }
+  function mailSetupForm(people) {
+    if (!window.isSecureContext) return '<p>Для ввода пароля откройте дашборд по HTTPS или на localhost.</p>';
+    return `<form id="workmailSetup" class="staff-form" autocomplete="off">
+      <label>Сотрудник<select name="employee" required><option value="">Выберите сотрудника</option>
+      ${people.map(e=>`<option value="${esc(e.login)}">${esc(e.name)}${e.mailbox ? (e.pilot ? " · ранее настроен" : " · подключён") : ""}</option>`).join("")}</select></label>
+      <label>Рабочая почта VK Workspace<input type="email" name="mailbox" required maxlength="254"></label>
+      <label>Пароль приложения<input type="password" name="appPassword" autocomplete="new-password" maxlength="256" required></label>
+      <div><button type="submit" class="btn primary">Проверить и подключить</button><p role="status" class="small"></p></div></form>`;
+  }
+  function bindMailSetup(form, people) {
+    const {employee,mailbox,appPassword} = form.elements;
+    const status = form.querySelector('[role="status"]');
+    employee.onchange = () => {
+      const person = people.find(e=>e.login===employee.value);
+      mailbox.value = person?.mailbox || "";
+      appPassword.value = "";
+      status.textContent = person?.mailbox ? "Можно обновить адрес или пароль приложения." : "";
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const data = {login:employee.value,mailbox:mailbox.value.trim(),password:appPassword.value};
+      appPassword.value = "";
+      const controls = Array.from(form.elements);
+      controls.forEach(el=>el.disabled=true);
+      status.textContent = "Проверяю доступ к ящику…";
+      try {
+        await api("/api/staff/workmail",data);
+        const person = people.find(e=>e.login===data.login);
+        person.mailbox = data.mailbox;
+        person.pilot = false;
+        employee.selectedOptions[0].textContent = person.name+" · подключён";
+        status.textContent = "Ящик подключён. Загрузка почты запустится автоматически.";
+      } catch(error) { status.textContent = error.message; }
+      finally { delete data.password; controls.forEach(el=>el.disabled=false); }
+    };
+  }
   function renderStaff(d, editLogin) {
     const main = document.getElementById("main");
     const isMgr = state.boot.me.role === "manager";
@@ -5621,6 +5661,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         <div class="sub">${isMgr ? "Кто входит в дашборд, чей KPI считается и кто видит всю команду" : "Отделы, должности и профили сотрудников в Битрикс24"}</div></div>
         ${isMgr ? `<button class="btn primary" type="button" id="addEmp">+ Добавить сотрудника</button>` : ""}</div>
       ${isMgr && !PREVIEW ? `<label class="small">Отладчик для обращений в ТТКGPT <select id="helpRecipient"><option value="">Не назначен</option>${d.employees.filter(e => Number(e.b24_user_id)>0).map(e => `<option value="${esc(e.login)}" ${e.login===d.help_recipient ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select></label>` : ""}
+      ${d.mail_setup && !PREVIEW ? `<details class="panel"><summary class="panel-h">Рабочая почта сотрудников</summary><div class="panel-b">${mailSetupForm(d.mail_setup)}</div></details>` : ""}
       ${isMgr && d.section_labels ? '<details class="panel"><summary class="panel-h">Доступ отделов к разделам</summary><div class="panel-b" id="sectionEditor"></div></details>' : ""}
       ${editing ? `<section class="panel" id="empFormPanel"><div class="panel-h"><h2>${editing.login ? esc(editing.name) : "Новый сотрудник"}</h2></div>
         <div class="panel-b">${staffForm(d, editing)}</div></section>` : ""}
@@ -5638,12 +5679,14 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         ${isMgr ? `<div class="panel-b muted small">Открытый — сотрудник виден в «KPI сотрудников», и его KPI считается, если KPI выбран. Закрытый — не виден (например, руководитель без своего KPI). Администратор видит всю команду, ставит оценки, слушает все звонки и управляет этим списком. «Слушает звонки своего отдела» — доступ к записям звонков коллег по отделу (без доступа к их KPI). Нажмите на строку, чтобы изменить сотрудника.</div>` : ""}</section>`;
     document.getElementById("addEmp")?.addEventListener("click", () => { renderStaff(d, ""); document.getElementById("f_name").focus(); });
     if (isMgr && d.section_labels) bindSectionEditor(d);
+    const mailForm = document.getElementById("workmailSetup");
+    if (mailForm) bindMailSetup(mailForm,d.mail_setup);
     document.getElementById("helpRecipient")?.addEventListener("change", async event => {
       const select = event.target;
       select.disabled = true;
       try {
         await api("/api/staff", {action:"help-recipient", login:select.value});
-        d.help_recipient = select.value;
+        renderStaff(await api("/api/staff"), editLogin);
         toast("Получатель обращений сохранён");
       } catch (err) { select.value = d.help_recipient || ""; toast(err.message); }
       finally { select.disabled = false; }

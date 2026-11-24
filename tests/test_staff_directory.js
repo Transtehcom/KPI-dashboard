@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync('web/index.html', 'utf8');
-const source = html.slice(html.indexOf('  function renderStaff('), html.indexOf('  function staffForm('));
+const source = html.slice(html.indexOf('  function mailSetupForm('), html.indexOf('  function staffForm('));
 const main = {innerHTML:'', querySelectorAll:()=>[]};
 const state = {boot:{me:{role:'employee'}}};
 const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
@@ -24,6 +24,13 @@ for (const forbidden of ['data-edit=', 'addEmp', '<form', '<th>KPI', '<th>Б24 I
 }
 state.boot.me.role='manager';
 assert.ok(!main.innerHTML.includes('id="helpRecipient"'));
+state.boot.me.role='employee';
+context.window.isSecureContext=true;
+context.renderStaff({...publicData,mail_setup:[{login:'test',name:'Сотрудник'}]});
+assert.ok(main.innerHTML.includes('id="workmailSetup"'));
+assert.ok(main.innerHTML.includes('type="password"'));
+assert.ok(!main.innerHTML.includes('data-edit='));
+state.boot.me.role='manager';
 context.renderStaff({...publicData, positions:[], departments:[], employees:[{...publicData.employees[0],login:'test',b24_user_id:56}]});
 assert.equal((main.innerHTML.match(/<th>/g)||[]).length, 9);
 assert.ok(main.innerHTML.includes('id="addEmp"'));
