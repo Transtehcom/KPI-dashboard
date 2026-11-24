@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 from .crm_links import employee_url, portal_origin
 from . import call_feedback, call_recheck, operations, operations_views
 from . import tender_followups, daily_calls
+from . import mail_credentials, workmail
 from . import supplier_directory
 from . import supplier_export, gpt_voice, help_requests
 from . import section_access
@@ -219,6 +220,7 @@ class App:
 
     def bootstrap(self, me):
         is_mgr = me.get("role") == "manager"
+        own_mail = self.config.get("mode") != "demo" and mail_credentials.account().get("login") == me["login"]
         # руководителю — все открытые сотрудники, в том числе без KPI (в меню они помечены «KPI не назначен»)
         emps = [e for e in self.config["employees"] if e.get("visible", e.get("role") != "manager")] if is_mgr else [me]
         cm = current_month()
@@ -237,7 +239,7 @@ class App:
                           for k, v in self.rules["positions"].items()},
             "months": [month_add(cm, -k) for k in range(0, 12)],
             "current_month": cm,
-            "visible_sections": list(section_access.SECTIONS) if is_mgr else section_access.visible(self.con, me.get("department")),
+            "visible_sections": (list(section_access.SECTIONS) if is_mgr else section_access.visible(self.con, me.get("department"))) + (["mail"] if own_mail else []),
             "mode": self.config.get("mode", "demo"),
             "payout_mode": self.rules.get("payout", {}).get("mode", "binary"),
             "criteria_titles": CRITERIA_TITLES,
@@ -770,6 +772,14 @@ class Handler(BaseHTTPRequestHandler):
             if not me:
                 return JsonResponse({"error": "Требуется вход"}, 401)
             is_mgr = me.get("role") == "manager"
+            if path == "/api/mail" and method == "GET":
+                owner = mail_credentials.account()
+                if app.config.get("mode") == "demo" or not owner or owner["login"] != me["login"]:
+                    return JsonResponse({"error":"Почтовый ящик не подключён к вашей учётной записи"}, 403)
+                result = workmail.report(app.config, owner, q.get("thread"))
+                if result is None:
+                    return JsonResponse({"error":"Состав переписки изменился. Обновите список."}, 404)
+                return JsonResponse(result)
             section = section_access.section_for(path)
             if section and not is_mgr:
                 with app.lock:
@@ -1501,6 +1511,7 @@ def serve():
     threading.Thread(target=bot.telegram.run, daemon=True, name="telegram-ttkgpt").start()
     bot.start()
     sync.start_scheduler(app.con, cfg)  # только процесс, успешно занявший порт, запускает автообновления
+    mail_stop = workmail.start(cfg)
     url = f"http://localhost:{port}"
     print(f"Дашборд KPI работает: {url}  (Ctrl+C или закрытие окна — остановить)")
     if cfg.get("server", {}).get("open_browser", True):
@@ -1510,5 +1521,6 @@ def serve():
         httpd.serve_forever()
     finally:
         bot.telegram.stop.set()
+        mail_stop.set()
         bot.stop()
         httpd.server_close()

@@ -201,6 +201,11 @@ select, input[type=text], input[type=password], input[type=number], input[type=d
 .stat .v { font: 600 26px/1.15 var(--mono); letter-spacing: -.02em; margin-top: 6px; font-variant-numeric: tabular-nums; }
 .stat .v small { font-size: 14px; color: var(--fg-3); font-weight: 500; }
 .stat .h { font-size: 12px; color: var(--fg-3); margin-top: 4px; }
+.mail-stats button { text-align:left; cursor:pointer; font:inherit; color:inherit; }
+.mail-stats button[aria-pressed="true"] { outline:2px solid var(--accent, #42b9b7); }
+.mail-thread { border-bottom:1px solid var(--line); padding:9px 0; overflow-wrap:anywhere; }
+.mail-thread summary { cursor:pointer; }
+.mail-thread details { margin:8px 0; }
 
 /* --- статусы */
 .chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 2px 9px 2px 7px; font-size: 12px; font-weight: 500; white-space: nowrap; }
@@ -1346,6 +1351,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       {key:"kpi",href:isMgr ? "#team" : "#kpi",title:isMgr ? "KPI сотрудников" : "Мой KPI",description:isMgr ? "Показатели, планы и премии команды" : "Мои показатели, планы и премия"},
       {key:"funnel",href:"#funnel",title:"Воронки",description:"По дате и фактическим изменениям",
         pages:PREVIEW ? null : [{title:"По дате",href:"#funnel"},{title:"Факт",href:"#funnel-fact"}]},
+      ...(state.boot?.visible_sections?.includes("mail") && !PREVIEW ? [{key:"mail",href:"#mail",title:"Почта",description:"Переписка, сроки ответов и договорённости"}] : []),
       {key:"calls",href:"#calls",title:"Звонки",description:"Записи, расшифровки и оценки"},
       {key:"gpt",href:"#gpt",title:"ttkGPT",description:"Ассистент по рабочим данным"},
       {key:"workload",href:"#workload",title:"Загрузка",description:"Задачи и занятость сотрудников",admin:true},
@@ -1605,6 +1611,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     else if (h === "gpt" && !PREVIEW) { state.view = "gpt"; }
     else if (h === "workload" && isMgr && !PREVIEW) { state.view = "workload"; }
     else if (h === "staff" && !PREVIEW) { state.view = "staff"; }
+    else if (h === "mail" && !PREVIEW && state.boot?.visible_sections?.includes("mail")) { state.view = "mail"; }
     else if (h === "carriers" && !PREVIEW) { state.view = "carriers"; }
     else if (h === "money" && !PREVIEW) { state.view = "money"; }
     else if (h.split("?")[0] === "suppliers" && !PREVIEW) { state.view = "suppliers"; supFromHash(h); }
@@ -1693,14 +1700,14 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     syncRefreshPending = false;
     const b = state.boot, isMgr = b.me.role === "manager";
     const months = [...new Set([...(PREVIEW ? PREVIEW.months : b.months), state.month])].sort().reverse();
-    const noSide = ["home", "funnel", "staff", "calls", "workload", "money", "suppliers", "carriers", "gpt"].includes(state.view) || !!METRICS[state.view], noMonth = noSide;
+    const noSide = ["home", "funnel", "staff", "calls", "mail", "workload", "money", "suppliers", "carriers", "gpt"].includes(state.view) || !!METRICS[state.view], noMonth = noSide;
     const pv = PREVIEW ? `<div class="preview-bar"><b>Превью на демо-данных.</b>
       <span>Это интерфейс дашборда; рабочая версия запускается на вашем сервере и берёт данные из Битрикс24 и 1С.</span>
       <label for="pvRole">Смотреть как:</label><select id="pvRole"><option value="manager">Руководитель (вся команда)</option>
       ${PREVIEW.bootstrap.employees.map((e) => `<option value="${e.login}" ${state.previewRole === e.login ? "selected" : ""}>Сотрудник: ${esc(e.name)}</option>`).join("")}</select></div>` : "";
     root.innerHTML = `${pv}<header class="top">
         <a class="brand brand-home" href="#home" aria-label="На главную"><span class="brand-logo-wrap"><svg class="brand-logo" viewBox="0 0 1306 875" aria-hidden="true"><path fill="#3A4185" d="M1118,464 L1006,623 L1114,776 L1129,794 L1153,818 L1183,840 L1221,858 L1266,870 L1305,874 L1305,690 L1289,688 L1278,683 L1269,676 L1255,660Z M0,0 L1,24 L7,57 L18,90 L33,120 L53,149 L82,179 L99,193 L124,209 L149,221 L178,231 L226,238 L325,240 L707,239 L727,242 L740,250 L756,266 L893,460 L912,436 L1004,304 L1004,301 L909,166 L880,130 L857,108 L835,92 L812,80 L773,65 L727,57 L244,57 L222,53 L206,44 L191,27 L185,13 L184,0Z"/><path fill="#4BBBB8" d="M1304,57 L1285,57 L1256,61 L1232,67 L1210,75 L1189,85 L1166,99 L1142,118 L1126,134 L1109,155 L1008,298 L995,320 L894,461 L847,531 L769,641 L739,678 L731,684 L713,691 L659,692 L639,686 L626,679 L614,667 L605,646 L603,632 L603,240 L420,241 L420,641 L422,666 L429,701 L438,726 L456,760 L483,796 L508,819 L552,848 L577,859 L599,866 L648,873 L726,873 L769,865 L797,855 L816,846 L842,830 L868,809 L892,783 L1255,266 L1267,253 L1278,245 L1291,240 L1304,239Z"/></svg></span><span class="brand-word">транстех<b>ком</b></span><span class="brand-sep"></span><span class="brand-app">Дашборд</span></a>
-        <nav class="tabs" aria-label="Разделы"><a href="#${isMgr ? "team" : "kpi"}" data-tab="kpi" class="${noSide ? "" : "on"}">${isMgr ? "KPI сотрудников" : "Мой KPI"}</a>${PREVIEW ? `<a href="#funnel" data-tab="funnel" class="${state.view === "funnel" ? "on" : ""}">Воронки</a>` : `<details class="tab-menu${state.view === "funnel" ? " on" : ""}" id="fMenu"><summary>Воронки</summary><div class="tab-menu-pop"><a href="#funnel" data-tab="funnel" data-fmode="date" class="${state.view === "funnel" && state.fMode !== "fact" ? "on" : ""}">По дате</a><a href="#funnel-fact" data-tab="funnel" data-fmode="fact" class="${state.view === "funnel" && state.fMode === "fact" ? "on" : ""}">Факт</a></div></details>`}${PREVIEW ? "" : `<a href="#calls" data-tab="calls" class="${state.view === "calls" ? "on" : ""}">Звонки</a>`}${!PREVIEW ? `<a href="#gpt" data-tab="gpt" class="${state.view === "gpt" ? "on" : ""}">ttkGPT</a>` : ""}${(isMgr || b.visible_sections?.includes("workload")) && !PREVIEW ? `<a href="#workload" data-tab="workload" class="${state.view === "workload" ? "on" : ""}">Загрузка</a>` : ""}${(isMgr || b.visible_sections?.includes("metrics")) && !PREVIEW ? `<details class="tab-menu${METRICS[state.view] ? " on" : ""}" id="mMenu"><summary>Метрики</summary><div class="tab-menu-pop">${Object.entries(METRICS).map(([v, m]) => `<a href="#${m.hash}" data-tab="${v}" class="${state.view === v ? "on" : ""}">${m.title}</a>`).join("")}</div></details>` : ""}${(isMgr || b.visible_sections?.includes("money")) && !PREVIEW ? `<a href="#money" data-tab="money" class="${state.view === "money" ? "on" : ""}">Деньги</a>` : ""}${(isMgr || b.visible_sections?.includes("suppliers")) && !PREVIEW ? `<details class="tab-menu${state.view === "suppliers" ? " on" : ""}" id="sMenu"><summary>Поставщики</summary><div class="tab-menu-pop"><a href="#suppliers" data-tab="suppliers" data-mode="" class="${state.view === "suppliers" && !["requests", "directory"].includes((state.sup || {}).mode) ? "on" : ""}">Закупки у поставщиков</a><a href="#suppliers?mode=requests" data-tab="suppliers" data-mode="requests" class="${state.view === "suppliers" && (state.sup || {}).mode === "requests" ? "on" : ""}">Заявки поставщикам</a><a href="#suppliers?mode=directory" data-tab="suppliers" data-mode="directory" class="${state.view === "suppliers" && (state.sup || {}).mode === "directory" ? "on" : ""}">База поставщиков</a></div></details>` : ""}${(isMgr || b.visible_sections?.includes("carriers")) && !PREVIEW ? `<a href="#carriers" data-tab="carriers" class="${state.view === "carriers" ? "on" : ""}">Перевозчики</a>` : ""}${!PREVIEW ? `<a href="#staff" data-tab="staff" class="${state.view === "staff" ? "on" : ""}">Сотрудники</a>` : ""}</nav>
+        <nav class="tabs" aria-label="Разделы"><a href="#${isMgr ? "team" : "kpi"}" data-tab="kpi" class="${noSide ? "" : "on"}">${isMgr ? "KPI сотрудников" : "Мой KPI"}</a>${PREVIEW ? `<a href="#funnel" data-tab="funnel" class="${state.view === "funnel" ? "on" : ""}">Воронки</a>` : `<details class="tab-menu${state.view === "funnel" ? " on" : ""}" id="fMenu"><summary>Воронки</summary><div class="tab-menu-pop"><a href="#funnel" data-tab="funnel" data-fmode="date" class="${state.view === "funnel" && state.fMode !== "fact" ? "on" : ""}">По дате</a><a href="#funnel-fact" data-tab="funnel" data-fmode="fact" class="${state.view === "funnel" && state.fMode === "fact" ? "on" : ""}">Факт</a></div></details>`}${PREVIEW ? "" : `<a href="#calls" data-tab="calls" class="${state.view === "calls" ? "on" : ""}">Звонки</a>`}${!PREVIEW && b.visible_sections?.includes("mail") ? `<a href="#mail" data-tab="mail" class="${state.view === "mail" ? "on" : ""}">Почта</a>` : ""}${!PREVIEW ? `<a href="#gpt" data-tab="gpt" class="${state.view === "gpt" ? "on" : ""}">ttkGPT</a>` : ""}${(isMgr || b.visible_sections?.includes("workload")) && !PREVIEW ? `<a href="#workload" data-tab="workload" class="${state.view === "workload" ? "on" : ""}">Загрузка</a>` : ""}${(isMgr || b.visible_sections?.includes("metrics")) && !PREVIEW ? `<details class="tab-menu${METRICS[state.view] ? " on" : ""}" id="mMenu"><summary>Метрики</summary><div class="tab-menu-pop">${Object.entries(METRICS).map(([v, m]) => `<a href="#${m.hash}" data-tab="${v}" class="${state.view === v ? "on" : ""}">${m.title}</a>`).join("")}</div></details>` : ""}${(isMgr || b.visible_sections?.includes("money")) && !PREVIEW ? `<a href="#money" data-tab="money" class="${state.view === "money" ? "on" : ""}">Деньги</a>` : ""}${(isMgr || b.visible_sections?.includes("suppliers")) && !PREVIEW ? `<details class="tab-menu${state.view === "suppliers" ? " on" : ""}" id="sMenu"><summary>Поставщики</summary><div class="tab-menu-pop"><a href="#suppliers" data-tab="suppliers" data-mode="" class="${state.view === "suppliers" && !["requests", "directory"].includes((state.sup || {}).mode) ? "on" : ""}">Закупки у поставщиков</a><a href="#suppliers?mode=requests" data-tab="suppliers" data-mode="requests" class="${state.view === "suppliers" && (state.sup || {}).mode === "requests" ? "on" : ""}">Заявки поставщикам</a><a href="#suppliers?mode=directory" data-tab="suppliers" data-mode="directory" class="${state.view === "suppliers" && (state.sup || {}).mode === "directory" ? "on" : ""}">База поставщиков</a></div></details>` : ""}${(isMgr || b.visible_sections?.includes("carriers")) && !PREVIEW ? `<a href="#carriers" data-tab="carriers" class="${state.view === "carriers" ? "on" : ""}">Перевозчики</a>` : ""}${!PREVIEW ? `<a href="#staff" data-tab="staff" class="${state.view === "staff" ? "on" : ""}">Сотрудники</a>` : ""}</nav>
         <div class="ctrl">
           ${syncInfo()}
           <label class="muted small" for="month" ${noMonth ? "hidden" : ""}>Период</label>
@@ -1729,6 +1736,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       else if (a.dataset.tab === "gpt") { state.view = "gpt"; location.hash = "gpt"; }
       else if (a.dataset.tab === "workload") { state.view = "workload"; location.hash = "workload"; }
       else if (a.dataset.tab === "money") { state.view = "money"; location.hash = "money"; }
+      else if (a.dataset.tab === "mail") { state.view = "mail"; location.hash = "mail"; }
       else if (a.dataset.tab === "carriers") { state.view = "carriers"; location.hash = "carriers"; }
       else if (a.dataset.tab === "suppliers") {
         const mode = ["requests", "directory"].includes(a.dataset.mode) ? a.dataset.mode : "", h = mode ? "suppliers?mode=" + mode : "suppliers";
@@ -1807,6 +1815,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     if (state.view === "gpt") { loadGPT(); return; }
     if (state.view === "workload") { loadWorkload(); return; }
     if (state.view === "money") { loadMoney(); return; }
+    if (state.view === "mail") { loadMail(); return; }
     if (state.view === "carriers") { loadCarriers(); return; }
     if (state.view === "suppliers") { loadSuppliers(); return; }
     if (METRICS[state.view]) { loadMetrics(); return; }
@@ -4141,6 +4150,62 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       }
     }
   }
+
+  async function loadMail() {
+    const main = document.getElementById("main");
+    const current = () => main.isConnected && state.view === "mail";
+    main.innerHTML = '<div class="empty">Загружаю переписку…</div>';
+    try {
+      const d = await api("/api/mail");
+      if (!current()) return;
+      const fmt = value => value ? esc(value.slice(0,16).replace("T"," ").replace(/^(\d{4})-(\d{2})-(\d{2})/, "$3.$2.$1")) : "—";
+      const duration = n => n == null ? "—" : n < 60 ? Math.round(n) + " с" : n < 3600 ? Math.round(n/60) + " мин" : Math.floor(n/3600) + " ч " + Math.floor(n%3600/60) + " мин";
+      const cards = [["in","Входящие",d.inbound],["out","Исходящие",d.outbound],["answered","С подтверждённым ответом",d.answered],["waiting","Без найденного ответа",d.inbound-d.answered]];
+      main.innerHTML = `<div class="head"><div><h1>Почта</h1><p class="sub">VK Workspace</p></div><button class="btn" id="reloadMail">Обновить вид</button></div>
+        <section class="stats mail-stats" aria-label="Переписка">${cards.map(([key,label,value])=>`<button type="button" class="panel stat" aria-pressed="false" data-mail-filter="${key}"><span class="eyebrow">${label}</span><div class="v">${value}</div></button>`).join("")}</section>
+        <section class="panel"><div class="panel-h"><h2>Время ответа</h2><b>${duration(d.median_seconds)}</b></div>
+        <div class="panel-b"><p>${esc(d.state.sync_status || "Ожидает запуска")} · Последняя загрузка: ${fmt(d.state.last_sync)} (Екатеринбург)</p>
+        <p class="small muted">Медиана от входящего до первого связанного ответа, в календарном времени. Связь определяется по почтовым заголовкам.</p>
+        ${d.state.coverage_start ? '<p class="small muted">Письма с '+esc(d.state.coverage_start.split("-").reverse().join("."))+'</p>' : ''}
+        <label>Найти переписку <input type="search" id="mailSearch" placeholder="Тема"></label></div></section>
+        <section class="panel"><div class="panel-h"><h2>Переписки</h2><span class="small muted">${esc(d.state.analysis_status || "")}</span></div><div class="panel-b" id="mailRows"></div></section>`;
+      main.querySelector("#reloadMail").onclick = loadMail;
+      const list = main.querySelector("#mailRows"), input = main.querySelector("#mailSearch");
+      const page = {page:0,size:20};
+      let filter = "";
+      function draw() {
+        const rows = d.rows.filter(r => r.subject.toLowerCase().includes(input.value.trim().toLowerCase()) &&
+          (!filter || (filter==="in" && r.inbound) || (filter==="out" && r.count>r.inbound) ||
+           (filter==="waiting" && r.inbound>r.replies) || (filter==="answered" && r.replies)));
+        const pg = pgInfo(page,rows.length);
+        list.innerHTML = rows.length ? pgHtml(page,rows.length,"переписок") + rows.slice(pg.from,pg.to).map(r =>
+          `<details class="mail-thread"><summary><b>${esc(r.subject || "Без темы")}</b> · ${fmt(r.stamp)} · Писем: ${r.count} · ${r.ready ? "Разбор готов" : "Ожидает разбора"}</summary><div data-mail-id="${esc(r.version)}"></div></details>`).join("") : '<p class="muted">Переписок для показа нет.</p>';
+        pgBind(list,page,draw);
+        list.querySelectorAll("details").forEach(item => item.ontoggle = async () => {
+          const slot = item.querySelector("[data-mail-id]");
+          if (!item.open || slot.dataset.loaded) return;
+          slot.dataset.loaded = "1";
+          slot.textContent = "Загружаю письма…";
+          try {
+            const t = await api("/api/mail?thread="+encodeURIComponent(slot.dataset.mailId));
+            if (!current() || !slot.isConnected) return;
+            slot.innerHTML = (t.analysis ? Object.entries(d.fields).filter(([k]) => t.analysis[k]).map(([k,label]) =>
+              `<p><b>${esc(label)}</b><br>${esc(t.analysis[k])}</p>`).join("") : "<p>Ожидает автоматического разбора.</p>") +
+              t.messages.map((m,i) => `<details><summary>Письмо ${i+1} · ${m.direction==="in" ? "Входящее" : "Исходящее"} · ${fmt(m.stamp)}${m.direction==="in" ? (m.id in t.reply_seconds ? (t.reply_seconds[m.id]==null ? " · Есть ответ" : " · Ответ через "+duration(t.reply_seconds[m.id])) : " · Ответ в цепочке не найден") : ""}</summary>
+                <p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(m.body || "Нет текста")}</p>${m.note ? "<small>"+esc(m.note)+"</small>" : ""}</details>`).join("");
+          } catch (e) { slot.textContent=e.message; delete slot.dataset.loaded; }
+        });
+      }
+      input.oninput = () => {page.page=0;draw();};
+      main.querySelectorAll("[data-mail-filter]").forEach(button => button.onclick = () => {
+        filter = filter===button.dataset.mailFilter ? "" : button.dataset.mailFilter;
+        main.querySelectorAll("[data-mail-filter]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.mailFilter===filter)));
+        page.page=0; draw(); list.scrollIntoView({block:"start",behavior:"smooth"});
+      });
+      draw();
+    } catch(e) { if(current()) main.innerHTML=loadError(e); }
+  }
+
   async function loadCarriers() {
     const main = document.getElementById("main");
     const s = state.carriers ||= {search:"", page:0};
@@ -5729,6 +5794,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     else if (h === "calls" && !PREVIEW && state.view !== "calls") { state.view = "calls"; renderShell(); load(); }
     else if (h === "gpt" && !PREVIEW && state.view !== "gpt") { state.view = "gpt"; renderShell(); load(); }
     else if (h === "workload" && state.view !== "workload") { state.view = "workload"; renderShell(); load(); }
+    else if (h === "mail" && !PREVIEW && state.boot?.visible_sections?.includes("mail") && state.view !== "mail") { state.view = "mail"; renderShell(); load(); }
     else if (h === "carriers" && !PREVIEW && state.view !== "carriers") { state.view = "carriers"; renderShell(); load(); }
     else if (h === "money" && state.view !== "money") { state.view = "money"; renderShell(); load(); }
     else if (h.split("?")[0] === "suppliers" && (state.view !== "suppliers" || (state.sup && state.sup.hq !== h))) { state.view = "suppliers"; supFromHash(h); renderShell(); load(); }
