@@ -7,7 +7,7 @@ services:
       - "127.0.0.1:18767:8080"
     volumes:
       - type: bind
-        source: ./data/compose-preview/data
+        source: ${TTK_PREVIEW_DATA_DIR:-./data/compose-preview/data}
         target: /srv/dashboard/data
         bind:
           create_host_path: false
