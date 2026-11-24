@@ -5613,37 +5613,27 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     };
     loadDepartment();
   }
-  function mailSetupForm(people) {
+  function mailSetupFields(person) {
+    if (!person) return "";
     if (!window.isSecureContext) return '<p>Для ввода пароля откройте дашборд по HTTPS или на localhost.</p>';
-    return `<form id="workmailSetup" class="staff-form" autocomplete="off">
-      <label>Сотрудник<select name="employee" required><option value="">Выберите сотрудника</option>
-      ${people.map(e=>`<option value="${esc(e.login)}">${esc(e.name)}${e.mailbox ? (e.pilot ? " · ранее настроен" : " · подключён") : ""}</option>`).join("")}</select></label>
-      <label>Рабочая почта VK Workspace<input type="email" name="mailbox" required maxlength="254"></label>
-      <label>Пароль приложения<input type="password" name="appPassword" autocomplete="new-password" maxlength="256" required></label>
-      <div><button type="submit" class="btn primary">Проверить и подключить</button><p role="status" class="small"></p></div></form>`;
+    return `<label>Рабочая почта VK Workspace<input form="workmailSetup" type="email" name="mailbox" value="${esc(person.mailbox || "")}" autocomplete="off" required maxlength="254"></label>
+      <label>Пароль приложения VK Workspace<input form="workmailSetup" type="password" name="appPassword" autocomplete="new-password" maxlength="256" required></label>
+      <div><button form="workmailSetup" type="submit" class="btn">Проверить и подключить</button><p id="workmailStatus" role="status" class="small">${person.mailbox ? (person.pilot ? "Адрес указан" : "Ящик подключён") : ""}</p></div>`;
   }
-  function bindMailSetup(form, people) {
-    const {employee,mailbox,appPassword} = form.elements;
-    const status = form.querySelector('[role="status"]');
-    employee.onchange = () => {
-      const person = people.find(e=>e.login===employee.value);
-      mailbox.value = person?.mailbox || "";
-      appPassword.value = "";
-      status.textContent = person?.mailbox ? "Можно обновить адрес или пароль приложения." : "";
-    };
+  function bindMailSetup(form, person) {
+    const {mailbox,appPassword} = form.elements;
+    const status = document.getElementById("workmailStatus");
     form.onsubmit = async event => {
       event.preventDefault();
-      const data = {login:employee.value,mailbox:mailbox.value.trim(),password:appPassword.value};
+      const data = {login:person.login,mailbox:mailbox.value.trim(),password:appPassword.value};
       appPassword.value = "";
       const controls = Array.from(form.elements);
       controls.forEach(el=>el.disabled=true);
       status.textContent = "Проверяю доступ к ящику…";
       try {
         await api("/api/staff/workmail",data);
-        const person = people.find(e=>e.login===data.login);
         person.mailbox = data.mailbox;
         person.pilot = false;
-        employee.selectedOptions[0].textContent = person.name+" · подключён";
         status.textContent = "Ящик подключён. Загрузка почты запустится автоматически.";
       } catch(error) { status.textContent = error.message; }
       finally { delete data.password; controls.forEach(el=>el.disabled=false); }
@@ -5655,20 +5645,20 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const posTitle = (k) => (d.positions.find((p) => p.key === k) || {}).title || "—";
     const depTitle = (k) => (d.departments.find((x) => x.key === k) || {}).title || k || "—";
     const editing = isMgr ? (editLogin === "" ? {} : d.employees.find((e) => e.login === editLogin)) : null;
+    const mailboxOwner = !PREVIEW && d.mail_setup?.find(e => e.login === editLogin);
     const surname = (s) => (s || "").trim().split(/\s+/);
     main.innerHTML = `
       <div class="head"><div><div class="eyebrow">${isMgr ? "Администрирование" : "Команда"}</div><h1>Сотрудники</h1>
         <div class="sub">${isMgr ? "Кто входит в дашборд, чей KPI считается и кто видит всю команду" : "Отделы, должности и профили сотрудников в Битрикс24"}</div></div>
         ${isMgr ? `<button class="btn primary" type="button" id="addEmp">+ Добавить сотрудника</button>` : ""}</div>
       ${isMgr && !PREVIEW ? `<label class="small">Отладчик для обращений в ТТКGPT <select id="helpRecipient"><option value="">Не назначен</option>${d.employees.filter(e => Number(e.b24_user_id)>0).map(e => `<option value="${esc(e.login)}" ${e.login===d.help_recipient ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select></label>` : ""}
-      ${d.mail_setup && !PREVIEW ? `<details class="panel"><summary class="panel-h">Рабочая почта сотрудников</summary><div class="panel-b">${mailSetupForm(d.mail_setup)}</div></details>` : ""}
       ${isMgr && d.section_labels ? '<details class="panel"><summary class="panel-h">Доступ отделов к разделам</summary><div class="panel-b" id="sectionEditor"></div></details>' : ""}
-      ${editing ? `<section class="panel" id="empFormPanel"><div class="panel-h"><h2>${editing.login ? esc(editing.name) : "Новый сотрудник"}</h2></div>
-        <div class="panel-b">${staffForm(d, editing)}</div></section>` : ""}
+      ${editing || mailboxOwner ? `<section class="panel" id="empFormPanel"><div class="panel-h"><h2>${esc(editing?.name || mailboxOwner?.name || "Новый сотрудник")}</h2></div>
+        <div class="panel-b">${mailboxOwner && window.isSecureContext ? '<form id="workmailSetup" autocomplete="off"></form>' : ""}${editing ? staffForm(d, editing, mailboxOwner) : `<div class="staff-form">${mailSetupFields(mailboxOwner)}</div>`}</div></section>` : ""}
       <section class="panel"><div class="panel-h"><h2>Все пользователи</h2><span class="muted small">${d.employees.length}</span></div>
         <div class="scroll"><table class="staff-list"><thead><tr><th>Имя и фамилия</th><th>Отдел</th><th>Должность</th>${isMgr ? `<th>KPI</th>
           <th>Б24 ID</th><th>Видимость</th><th>Администратор</th><th>Логин</th><th>Пароль</th>` : ""}</tr></thead><tbody>
-          ${d.employees.map((e) => `<tr ${isMgr ? `tabindex="0" data-edit="${esc(e.login)}"` : ""} class="${editing && editing.login === e.login ? "sel" : ""}">
+          ${d.employees.map((e) => `<tr ${isMgr || (d.mail_setup && !PREVIEW && e.login) ? `tabindex="0" data-edit="${esc(e.login)}"` : ""} class="${e.login && editLogin === e.login ? "sel" : ""}">
             <td>${crmLink(e.name, e.url)}${isMgr ? `${e.onec_manager && surname(e.onec_manager)[0] !== surname(e.name).slice(-1)[0] ? `<div class="muted small">в 1С: ${esc(e.onec_manager)}</div>` : ""}${awayNow(d, e)}` : ""}</td>
             <td>${esc(isMgr ? depTitle(e.department) : e.department || "—")}</td><td>${esc(e.title || "—")}</td>${isMgr ? `<td>${esc(e.position ? posTitle(e.position) : "—")}</td>
             <td class="nw">${crmLink(e.b24_user_id || "—", e.url)}</td>
@@ -5680,7 +5670,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     document.getElementById("addEmp")?.addEventListener("click", () => { renderStaff(d, ""); document.getElementById("f_name").focus(); });
     if (isMgr && d.section_labels) bindSectionEditor(d);
     const mailForm = document.getElementById("workmailSetup");
-    if (mailForm) bindMailSetup(mailForm,d.mail_setup);
+    if (mailForm) bindMailSetup(mailForm,mailboxOwner);
     document.getElementById("helpRecipient")?.addEventListener("change", async event => {
       const select = event.target;
       select.disabled = true;
@@ -5699,7 +5689,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     if (editing) bindStaffForm(d, editing);
   }
 
-  function staffForm(d, e) {
+  function staffForm(d, e, mailboxOwner) {
     const isNew = !e.login;
     const deps = d.departments.map((x) => `<option value="${esc(x.key)}" ${x.key === e.department ? "selected" : ""}>${esc(x.title)}</option>`).join("");
     return `<form id="empForm" novalidate><div class="staff-form">
@@ -5723,6 +5713,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       <label for="f_login">Логин<input id="f_login" type="text" maxlength="32" autocomplete="off" value="${esc(e.login || "")}" ${isNew ? "" : "readonly"}>
         <span class="hint">${isNew ? "Латинские буквы, цифры, точка, дефис" : "Логин после создания не меняется"}</span></label>
       <label for="f_pwd">Пароль<input id="f_pwd" type="password" autocomplete="new-password" placeholder="${isNew ? "не короче 6 символов" : "оставьте пустым, чтобы не менять"}"></label>
+      ${mailSetupFields(mailboxOwner)}
     </div>
     <fieldset class="absences"><legend>Отсутствия</legend>
       <div class="hint">Больничный, отпуск, декрет и «отпросился(-лась)» освобождают от норм на эти дни; месяц, где сотрудник не работал ни дня, не оценивается. Прогул от норм не освобождает.</div>

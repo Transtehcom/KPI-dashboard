@@ -2,13 +2,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync('web/index.html', 'utf8');
-const source = html.slice(html.indexOf('  function mailSetupForm('), html.indexOf('  function staffForm('));
+const source = html.slice(html.indexOf('  function mailSetupFields('), html.indexOf('  function awayNow('));
 const main = {innerHTML:'', querySelectorAll:()=>[]};
 const state = {boot:{me:{role:'employee'}}};
 const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 const link = html.slice(html.indexOf('  function crmLink('), html.indexOf('  function approvalControl('));
 const context = {state, esc, PREVIEW:false, document:{getElementById:id=>id==='main'?main:null},
-  staffForm:()=>{throw Error('Employee must not receive edit form');},
   awayNow:()=>'', bindStaffForm:()=>{}, window:{}};
 vm.createContext(context);
 vm.runInContext(link + source, context);
@@ -22,16 +21,23 @@ assert.ok(main.innerHTML.includes('rel="noopener noreferrer"'));
 for (const forbidden of ['data-edit=', 'addEmp', '<form', '<th>KPI', '<th>Б24 ID', '<th>Видимость', '<th>Администратор', '<th>Логин', '<th>Пароль']) {
   assert.ok(!main.innerHTML.includes(forbidden), forbidden);
 }
-state.boot.me.role='manager';
 assert.ok(!main.innerHTML.includes('id="helpRecipient"'));
-state.boot.me.role='employee';
 context.window.isSecureContext=true;
-context.renderStaff({...publicData,mail_setup:[{login:'test',name:'Сотрудник'}]});
+const staffData = {positions:[], departments:[], employees:[{...publicData.employees[0],login:'test',b24_user_id:56}]};
+const debuggerData = {...staffData,mail_setup:[{login:'test',name:'Сотрудник',mailbox:'work@example.org'}]};
+context.renderStaff(debuggerData);
+assert.ok(main.innerHTML.includes('data-edit="test"'));
+assert.ok(!main.innerHTML.includes('id="workmailSetup"'));
+context.renderStaff(debuggerData, 'test');
 assert.ok(main.innerHTML.includes('id="workmailSetup"'));
-assert.ok(main.innerHTML.includes('type="password"'));
-assert.ok(!main.innerHTML.includes('data-edit='));
+assert.ok(main.innerHTML.includes('value="work@example.org"'));
+assert.ok(!main.innerHTML.includes('id="empForm"'));
+assert.ok(!main.innerHTML.includes('name="employee"'));
 state.boot.me.role='manager';
-context.renderStaff({...publicData, positions:[], departments:[], employees:[{...publicData.employees[0],login:'test',b24_user_id:56}]});
+context.renderStaff(staffData, 'test');
+assert.ok(!main.innerHTML.includes('id="workmailSetup"'));
+context.renderStaff(debuggerData, 'test');
+assert.match(main.innerHTML, /id="f_pwd"[\s\S]+?form="workmailSetup" type="email"[\s\S]+?form="workmailSetup" type="password"[\s\S]+?class="absences"/);
 assert.equal((main.innerHTML.match(/<th>/g)||[]).length, 9);
 assert.ok(main.innerHTML.includes('id="addEmp"'));
 assert.ok(main.innerHTML.includes('id="helpRecipient"'));

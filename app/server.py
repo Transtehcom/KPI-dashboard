@@ -1083,7 +1083,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not is_mgr:
                         if method != "GET":
                             return JsonResponse({"error": "Доступно только администратору"}, 403)
-                        return JsonResponse(add_mail_setup(employees.directory(app.con, app.rules, app.config)))
+                        setup = add_mail_setup({})
+                        directory = employees.directory(app.con, app.rules, app.config, include_login="mail_setup" in setup)
+                        return JsonResponse({**directory, **setup})
                     if method == "POST":
                         try:
                             if b.get("action") == "department-sections":

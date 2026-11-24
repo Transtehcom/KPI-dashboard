@@ -109,7 +109,7 @@ def credential(binding, password=None):
 
 def main():
     port = int(load_config().get("server", {}).get("port",8080))
-    print("Войдите как назначенный отладчик ttkGPT и откройте «Сотрудники» → «Рабочая почта сотрудников».")
+    print("Войдите как отладчик ttkGPT, откройте «Сотрудники» и выберите строку сотрудника для подключения почты.")
     webbrowser.open(f"http://localhost:{port}/#staff")
 
 

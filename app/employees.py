@@ -129,12 +129,13 @@ def listing(con, rules):
     }
 
 
-def directory(con, rules, config):
+def directory(con, rules, config, *, include_login=False):
     """Read-only employee directory with an explicit public field allowlist."""
     with db_lock():
-        rows = con.execute("SELECT name, department, title, b24_user_id FROM employees ORDER BY sort, name").fetchall()
+        rows = con.execute("SELECT login, name, department, title, b24_user_id FROM employees ORDER BY sort, name").fetchall()
     departments = rules.get("departments", {})
-    return {"employees": [{"name": r["name"], "department": departments.get(r["department"], r["department"]),
+    return {"employees": [{**({"login": r["login"]} if include_login else {}),
+                           "name": r["name"], "department": departments.get(r["department"], r["department"]),
                            "title": r["title"], "url": object_url(config, "user", r["b24_user_id"])} for r in rows]}
 
 
