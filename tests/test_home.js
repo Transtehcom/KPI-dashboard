@@ -24,6 +24,19 @@ assert.deepEqual(Array.from(sections.find(section=>section.key==='funnel').pages
 assert.deepEqual(Array.from(sections.find(section=>section.key==='metrics').pages,page=>page.href),['#metrics-sales','#metrics-supply','#metrics-logistics']);
 assert.deepEqual(Array.from(sections.find(section=>section.key==='suppliers').pages,page=>page.href),['#suppliers','#suppliers?mode=requests','#suppliers?mode=directory']);
 const panel={};
+{
+  const previous=context.state.boot;
+  const me={login:'admin',name:'Admin',role:'manager'};
+  const visible={login:'visible',name:'Visible'};
+  const hidden={login:'hidden',name:'Hidden'};
+  const selector={addEventListener:()=>{}}, body={children:[]};
+  const stats={querySelector:s=>s==='select'?selector:body};
+  context.state.boot={me,employees:[visible],home_employees:[visible,hidden,me]};
+  context.bindHomeStats(stats,[]);
+  assert.deepEqual([...stats.innerHTML.matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]),['visible','hidden','admin']);
+  assert.equal(selector.value,'admin');
+  context.state.boot=previous;
+}
 const main={innerHTML:'',querySelector:()=>panel,querySelectorAll:()=>[],addEventListener:()=>{}};context.document.getElementById=id=>id==='main'?main:null;
 context.bindHomeStats=(element,visible)=>{assert.equal(element,panel);assert.ok(visible.some(s=>s.key==='kpi'));};
 context.workloadTimingApplicable=()=>true;

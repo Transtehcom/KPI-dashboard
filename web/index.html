@@ -1510,7 +1510,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   function bindHomeStats(panel, sections) {
     const {me, employees, current_month:month} = state.boot;
     const manager = me.role === "manager";
-    const choices = employees.some(p => p.login === me.login) ? employees : [me, ...employees];
+    const roster = manager ? (state.boot.home_employees || employees) : employees;
+    const choices = roster.some(p => p.login === me.login) ? roster : [me, ...roster];
     panel.innerHTML = `<h2>Статистика сотрудника</h2>${manager ? `<label>Сотрудник<select>${choices.map(p => `<option value="${esc(p.login)}">${esc(p.name)}</option>`).join("")}</select></label>` : ""}<div data-stats-body></div>`;
     const select = panel.querySelector("select");
     if (select) select.value = me.login;
@@ -1557,7 +1558,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
               button.setAttribute("aria-pressed",String(team === (button.dataset.scope === "team")));
               button.onclick = () => draw(button.dataset.scope === "team");
             }
-            drawHomeEfficiency(efficiency.querySelector(".home-efficiency"),data,selected || {name:person.name},team);
+            const chart = efficiency.querySelector(".home-efficiency");
+            if (!team && !selected) chart.textContent = "Нет данных о задачах этого сотрудника";
+            else drawHomeEfficiency(chart,data,selected,team);
           };
           draw(false);
           const member = data.people.find(p => p.uid === uid && p.included && p.group);
@@ -1615,7 +1618,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     else if (h === "carriers" && !PREVIEW) { state.view = "carriers"; }
     else if (h === "money" && !PREVIEW) { state.view = "money"; }
     else if (h.split("?")[0] === "suppliers" && !PREVIEW) { state.view = "suppliers"; supFromHash(h); }
-    else if (h.startsWith("emp-") && b.employees.some((e) => e.login === h.slice(4))) { state.view = "emp"; state.login = h.slice(4); }
+    else if (h.startsWith("emp-") && (b.home_employees || b.employees).some((e) => e.login === h.slice(4))) { state.view = "emp"; state.login = h.slice(4); }
     else if (isFunnelHash(h)) { state.view = "funnel"; }
     else if (metricsView(h) && !PREVIEW) { state.view = metricsView(h); }
     else { state.view = "team"; }

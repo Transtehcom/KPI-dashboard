@@ -87,7 +87,11 @@ class EmployeesTest(unittest.TestCase):
         from app.server import App
         app = App.__new__(App)  # без подключения к рабочей базе: нужны только config и rules
         app.config, app.rules, app.con, app.engine = self.config, self.rules, self.con, engine
-        boot = {e["login"]: e for e in app.bootstrap(next(e for e in self.config["employees"] if e["login"] == "boss"))["employees"]}
+        manager_boot = app.bootstrap(app.user("boss"))
+        boot = {e["login"]: e for e in manager_boot["employees"]}
+        self.assertEqual([e["login"] for e in manager_boot["home_employees"]],
+                         [e["login"] for e in employees.listing(self.con,self.rules)["employees"]])
+        self.assertNotIn("home_employees", app.bootstrap(app.user("pm")))
         self.assertIsNone(boot["new"]["position"])
         self.assertEqual(boot["new"]["position_title"], "Стажёр")
         self.assertEqual(boot["new"]["department_title"], self.rules["departments"]["ОС"])

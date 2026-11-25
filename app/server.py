@@ -228,6 +228,8 @@ class App:
         last = sync.last_sync(self.con)
         return {
             "me": {"login": me["login"], "name": me["name"], "url": employee_url(self.config,me["login"]), "role": me.get("role", "employee")},
+            **({"home_employees": [{"login": e["login"], "name": e["name"], "position": e.get("position")}
+                                  for e in self.config["employees"]]} if is_mgr else {}),
             "employees": [{"login": e["login"], "name": e["name"], "position": e.get("position"),
                            "position_title": e.get("title") or self.rules["positions"].get(e.get("position"), {}).get("title"),
                            "department_title": self.department_title(e), "url": employee_url(self.config,e["login"])}
