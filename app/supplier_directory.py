@@ -6,6 +6,7 @@ from pathlib import Path
 import threading
 
 from .common import db_lock
+from .onec import ResponseTooLarge
 from .supplier_categories import CATEGORIES, classify
 from .supplier_format import company_name, region
 
@@ -13,6 +14,10 @@ HEADERS = json.loads(Path(__file__).with_name('supplier_directory_columns.json')
 DISPLAY = ['Название', 'Реквизит: ИНН', 'Рабочий телефон', 'Мобильный телефон',
            'Рабочий e-mail', 'Корпоративный сайт', 'Регион', 'Теги отдела снабжения']
 _running = threading.Lock()
+
+
+class DirectoryReadError(ValueError):
+    """Safe diagnostic for the sync log, without raw data from 1C."""
 
 
 def read_all(onec, entity, select, condition='DeletionMark eq false', page_size=500):
@@ -24,14 +29,38 @@ def read_all(onec, entity, select, condition='DeletionMark eq false', page_size=
             params['$filter'] = condition
         batch = onec._odata(entity, params)
         if not isinstance(batch, list):
-            raise ValueError('Некорректный ответ ' + entity)
+            raise DirectoryReadError('Некорректный ответ ' + entity)
         if not batch:
             return rows
         for row in batch:
             if row['Ref_Key'] in seen:
-                raise ValueError('Повтор страницы ' + entity)
+                raise DirectoryReadError(f'Повтор ключа в {entity}, смещение {len(rows)}')
             seen.add(row['Ref_Key'])
         rows.extend(batch)
+
+
+def read_items(onec):
+    entity = 'Catalog_Номенклатура'
+    select = 'Ref_Key,Description,НаименованиеПолное,Parent_Key,IsFolder'
+    condition = 'DeletionMark eq false'
+    try:
+        snapshot = onec.odata_snapshot(entity, {'$select': select, '$filter': condition}, 96 * 1024 * 1024)
+    except ResponseTooLarge:
+        # Keep individual responses within the configured limit on larger installations.
+        snapshot = onec.odata_snapshot(entity, {'$select': 'Ref_Key', '$filter': condition, '$top': 0}, 1024 * 1024)
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get('value'), list):
+        raise DirectoryReadError('Некорректный ответ ' + entity)
+    try:
+        expected = int(snapshot['odata.count'])
+    except (KeyError, TypeError, ValueError):
+        raise DirectoryReadError('1С не вернула количество записей ' + entity) from None
+    rows = snapshot['value']
+    if len(rows) < expected:
+        rows = read_all(onec, entity, select, condition)
+    items = {row['Ref_Key']: row for row in rows}
+    if len(items) != expected or len(rows) != expected:
+        raise DirectoryReadError(f'{entity}: ожидалось {expected} записей, получено уникальных {len(items)} из {len(rows)}')
+    return items
 
 
 def item_categories(name, group='', full_name=''):
@@ -94,8 +123,8 @@ def fetch(onec, log=lambda message: None):
     legal = read('Catalog_Контрагенты', 'Ref_Key,Description,Партнер_Key,ИНН,КонтактнаяИнформация')
     kinds = {row['Ref_Key']: row['Description'] for row in
              read('Catalog_ВидыКонтактнойИнформации', 'Ref_Key,Description')}
-    items = {row['Ref_Key']: row for row in
-             read('Catalog_Номенклатура', 'Ref_Key,Description,НаименованиеПолное,Parent_Key,IsFolder')}
+    log('1С: база поставщиков — Catalog_Номенклатура')
+    items = read_items(onec)
     owners = {row['Ref_Key']: row.get('Партнер_Key') for row in legal}
     partner_keys = {row['Ref_Key'] for row in partners}
     links = {}
@@ -183,7 +212,7 @@ def refresh(con, onec, log=lambda message: None):
         with db_lock(), con:
             con.execute('INSERT OR REPLACE INTO supplier_meta VALUES (?,?)',
                         ('directory_error', f'{type(exc).__name__}: {exc}'[:500]))
-        log('Ошибка базы поставщиков из 1С: ' + type(exc).__name__)
+        log('Ошибка базы поставщиков из 1С: ' + (str(exc) if isinstance(exc, DirectoryReadError) else type(exc).__name__))
         return 'error'
     finally:
         _running.release()

@@ -101,6 +101,9 @@ class DirectoryTest(unittest.TestCase):
         }
 
         class Source:
+            def odata_snapshot(self, entity, params, limit):
+                return {'value': datasets[entity], 'odata.count': len(datasets[entity])}
+
             def _odata(self, entity, params):
                 return datasets[entity][params['$skip']:params['$skip'] + params['$top']]
 
@@ -108,6 +111,20 @@ class DirectoryTest(unittest.TestCase):
         self.assertEqual({row['id'] for row in data}, {'legal', 'from-doc'})
         linked = next(row for row in data if row['id'] == 'from-doc')
         self.assertEqual(linked['fields']['Теги отдела снабжения'], 'Проволока')
+
+    def test_item_snapshot_checks_count_unique_keys_and_paged_fallback(self):
+        from unittest.mock import Mock
+        source = Mock()
+        a, b = {'Ref_Key':'a'}, {'Ref_Key':'b'}
+        source.odata_snapshot.return_value = {'value':[a, b], 'odata.count':'2'}
+        self.assertEqual(directory.read_items(source), {'a':a, 'b':b})
+        source._odata.assert_not_called()
+        source.odata_snapshot.return_value = {'value':[a, a], 'odata.count':'2'}
+        with self.assertRaises(directory.DirectoryReadError):
+            directory.read_items(source)
+        source.odata_snapshot.side_effect = [directory.ResponseTooLarge(), {'value':[], 'odata.count':2}]
+        source._odata.side_effect = [[a,b], []]
+        self.assertEqual(directory.read_items(source), {'a':a, 'b':b})
 
     def test_failed_store_rolls_back_and_empty_snapshot_is_exportable(self):
         original = [{'id': 'old', 'fields': {'Название': 'Старый поставщик'}}]

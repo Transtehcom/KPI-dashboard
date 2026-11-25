@@ -80,6 +80,10 @@ def supplier_date_from(con, date_from):
     return min(date_from, dt.date.fromisoformat(first[:10])) if first else date_from
 
 
+class ResponseTooLarge(ValueError):
+    pass
+
+
 class OneC:
     def __init__(self, cfg, log=print):
         self.cfg = cfg
@@ -95,7 +99,7 @@ class OneC:
         with urllib.request.urlopen(req, timeout=self.cfg.get("request_timeout_seconds",120), context=self.ctx) as r:
             data = r.read(limit + 1) if limit is not None else r.read()
         if limit is not None and len(data) > limit:
-            raise ValueError("Ответ 1С превышает допустимый размер")
+            raise ResponseTooLarge("Ответ 1С превышает допустимый размер")
         return data
 
     def _get(self, url):
@@ -104,10 +108,19 @@ class OneC:
     def metadata(self):
         return self._read(self.base + "odata/standard.odata/$metadata", "application/xml", 24 * 1024 * 1024)
 
-    def _odata(self, entity, params):
-        url = self.base + "odata/standard.odata/" + urllib.parse.quote(entity) + "?" + \
+    def _odata_url(self, entity, params):
+        return self.base + "odata/standard.odata/" + urllib.parse.quote(entity) + "?" + \
             urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
-        return self._get(url).get("value", [])
+
+    def _odata(self, entity, params):
+        return self._get(self._odata_url(entity, params)).get("value", [])
+
+    def odata_snapshot(self, entity, params, limit):
+        configured = self.cfg.get("response_limit_bytes")
+        if configured is not None:
+            limit = min(limit, configured)
+        url = self._odata_url(entity, {**params, "$inlinecount": "allpages", "$format": "json"})
+        return json.loads(self._read(url, limit=limit).decode("utf-8-sig"))
 
     def _sum_from(self, rows, cfg, date_from, date_to):
         """Суммы из другого объекта OData (обычно регистра) по ссылке на документ: например, выручка без НДС
