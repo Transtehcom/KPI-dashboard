@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from .bitrix24 import Bitrix24
 from .common import load_config
+from .crm_exchange_links import read_links
 from .onec import OneC
 from .onec_operations import DOCUMENTS, TYPES, _catalog, _pages
 from .onec_report import _period
@@ -170,7 +171,7 @@ def logistics_total(row):
     return None
 
 
-def proposed_fields(doc, related, deal, definitions, visible):
+def proposed_values(doc, related, deal, definitions, visible):
     values = [(NUMBER, doc["Number"].strip())]
     notes = []
     if not deal or deal["STAGE_ID"] == "C5:NEW":
@@ -226,6 +227,14 @@ def proposed_fields(doc, related, deal, definitions, visible):
             equal = str(old or "") == str(new)
         if equal:
             continue
+        changes.append((key, old, new))
+    return changes, notes
+
+
+def proposed_fields(doc, related, deal, definitions, visible):
+    raw, notes = proposed_values(doc, related, deal, definitions, visible)
+    changes = []
+    for key, old, new in raw:
         label = definitions[key].get("formLabel") or definitions[key]["title"]
         labels = {str(v["ID"]): v["VALUE"] for v in definitions[key].get("items", [])}
         if key == "STAGE_ID":
@@ -317,23 +326,51 @@ def related_details(group):
     return lines
 
 
-def report(snapshot, start, end):
+def plan_matches(snapshot, links):
     roots, related, deals, companies, definitions, layouts, host = snapshot
-    visible = layouts[5]
-    matches = [(kind, doc, *match_document(doc, deals, companies)) for kind, doc in roots]
+    by_id = {int(d["ID"]): d for d in deals}
+    owners = {deal: key for key, (deal, _) in links.items() if deal}
+    matches = []
+    for kind, doc in roots:
+        key = (kind, doc["Ref_Key"])
+        if key in links:
+            deal_id, origin = links[key]
+            deal = by_id.get(deal_id)
+            if deal is None:
+                result = ("Проверить", [], "Ожидается проверка создания или связанная карточка недоступна")
+            elif (str(deal["CATEGORY_ID"]) != "5" or (deal.get(NUMBER) or "").strip().casefold()
+                  not in ("", doc["Number"].strip().casefold())):
+                result = ("Проверить", [deal], "Изменилась воронка или номер документа в связанной карточке")
+            else:
+                reason = "Связь подтверждена вручную" if origin == "manual" else "Сохранённая связь с документом 1С"
+                result = ("Связать", [deal], reason)
+        else:
+            action, candidates, reason = match_document(doc, deals, companies)
+            if any(int(d["ID"]) in owners for d in candidates):
+                action, reason = "Проверить", reason + ". Карточка уже привязана к другому документу"
+            result = action, candidates, reason
+        matches.append((kind, doc, *result))
     referenced = collections.Counter(str(d["ID"]) for _, _, _, ds, _ in matches for d in ds)
     notices = collections.Counter(str(doc.get("НомерИзвещения") or "").strip().casefold()
                                   for kind, doc in roots if kind == "tender")
-    totals = collections.Counter()
-    detail = []
     for kind, doc, action, candidates, reason in sorted(matches, key=lambda m: (m[1]["Date"], m[1]["Number"])):
         notice = (doc.get("НомерИзвещения") or "").strip().casefold()
-        if any(referenced[str(d["ID"])] > 1 for d in candidates) or (notice and notices[notice] > 1):
+        if (kind, doc["Ref_Key"]) not in links and (any(referenced[str(d["ID"])] > 1 for d in candidates) or (notice and notices[notice] > 1)):
             action = "Проверить"
             reason += ". Пересечение между документами выборки"
         if action == "Создать" and kind == "tender" and not notice:
             action = "Проверить"
             reason += ". Номер извещения пуст"
+        yield kind, doc, action, candidates, reason
+
+
+def report(snapshot, start, end, links=None):
+    roots, related, deals, companies, definitions, layouts, host = snapshot
+    visible = layouts[5]
+    matches = list(plan_matches(snapshot, links or {}))
+    totals = collections.Counter()
+    detail = []
+    for kind, doc, action, candidates, reason in matches:
         totals[action] += 1
         label = LABEL[kind] + " " + doc["Number"].strip()
         deal_ids = ", ".join("№" + str(d["ID"]) for d in candidates)
@@ -402,7 +439,8 @@ def main():
     args = parser.parse_args()
     if args.end < args.start or args.output.suffix.lower() != ".html":
         parser.error("Укажите корректный период и выходной файл .html")
-    page, summary = report(load_snapshot(load_config(), args.start, args.end), args.start, args.end)
+    cfg = load_config()
+    page, summary = report(load_snapshot(cfg, args.start, args.end), args.start, args.end, read_links(cfg))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=args.output.parent, delete=False) as temp:
         name = temp.name
