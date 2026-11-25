@@ -1,0 +1,113 @@
+"""Single-document pilot. Default is preview; --apply permits a Bitrix write."""
+import argparse
+import datetime as dt
+from contextlib import closing
+from uuid import UUID
+
+from .bitrix24 import Bitrix24
+from .common import load_config
+from .crm_exchange_links import bind, database_file, open_links, read_links, scope
+from .crm_exchange_preview import (
+    NOTICE, NUMBER, PREPARED, company_name, load_snapshot, plan_matches, proposed_values,
+)
+
+
+def payload(doc, group, deal, definitions, visible):
+    changes, _ = proposed_values(doc, group, deal, definitions, visible)
+    return {("stageId" if key == "STAGE_ID" else key): value for key, _, value in changes}
+
+
+def write_item(api, method, fields, deal_id=None):
+    params = {"entityTypeId": 2, "useOriginalUfNames": "Y", "fields": fields}
+    if deal_id:
+        params["id"] = deal_id
+    item = api.call(method, params)["result"]["item"]
+    if not item.get("id") or (deal_id and int(item["id"]) != deal_id):
+        raise ValueError("Требуется сверка ответа Б24")
+    return int(item["id"])
+
+
+def apply_one(api, con, namespace, match, group, definitions, visible, *, expected_deal=None, company_id=None):
+    kind, doc, action, candidates, _ = match
+    key = (namespace, kind, doc["Ref_Key"])
+    if (expected_deal is None) == (company_id is None):
+        raise ValueError("Выберите существующую сделку или создание для конкретной компании")
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        saved = con.execute("SELECT deal,origin FROM links WHERE scope=? AND kind=? AND ref=?", key).fetchone()
+        if company_id is not None:
+            external = namespace.split("/", 1)[-1] + ":" + kind + ":" + doc["Ref_Key"]
+            existing = api.list_all("crm.deal.list", {"filter": {"=ORIGINATOR_ID": "TTK_1C", "=ORIGIN_ID": external},
+                                                  "select": ["ID", "COMPANY_ID", "ORIGIN_ID", "ORIGINATOR_ID"]})
+            if existing:
+                if (len(existing) != 1 or str(existing[0]["COMPANY_ID"]) != str(company_id)
+                        or existing[0].get("ORIGIN_ID") != external or existing[0].get("ORIGINATOR_ID") != "TTK_1C"):
+                    raise ValueError("Конфликт внешнего идентификатора")
+                expected_deal = int(existing[0]["ID"])
+                bind(con, *key, expected_deal, "pilot")
+            elif saved or action != "Создать" or candidates:
+                raise ValueError("Создание заблокировано: требуется сверка существующей или ожидаемой связи")
+            else:
+                company = api.call("crm.company.get", {"id": company_id})["result"]
+                client = (doc.get("Клиент") or {}).get("Description")
+                if not company_name(client) or company_name(company["TITLE"]) != company_name(client):
+                    raise ValueError("Компания пилота не совпадает с клиентом 1С")
+                fields = payload(doc, group, None, definitions, visible)
+                fields.update(title=doc["Number"].strip() + " · " + client, categoryId=5, stageId=PREPARED,
+                              companyId=company_id, originId=external, originatorId="TTK_1C")
+                if doc.get("НомерИзвещения"):
+                    fields[NOTICE] = doc["НомерИзвещения"].strip()
+                # Commit reservation before the remote call. On timeout a second
+                # worker may reconcile its result but cannot send another add.
+                con.execute("INSERT INTO links VALUES (?,?,?,NULL,'pending')", key)
+                con.commit()
+                new_id = write_item(api, "crm.item.add", fields)
+                con.execute("BEGIN IMMEDIATE")
+                bind(con, *key, new_id, "pilot")
+                return new_id, "Создана"
+        elif action != "Связать" or [int(d["ID"]) for d in candidates] != [expected_deal]:
+            raise ValueError("Выбранная сделка не соответствует сверке")
+        current = api.call("crm.deal.get", {"id": expected_deal})["result"]
+        if (int(current["ID"]) != expected_deal or str(current["CATEGORY_ID"]) != "5"
+                or (current.get(NUMBER) or "").strip().casefold() not in ("", doc["Number"].strip().casefold())):
+            raise ValueError("Карточка изменилась, обновите сверку")
+        if candidates and not saved:
+            old = candidates[0]
+            if any(current.get(k) != old.get(k) for k in ("TITLE", "COMPANY_ID", NOTICE)):
+                raise ValueError("Изменились данные сопоставления, обновите сверку")
+        bind(con, *key, expected_deal, "pilot")
+        fields = payload(doc, group, current, definitions, visible)
+        if fields:
+            write_item(api, "crm.item.update", fields, expected_deal)
+        return expected_deal, "Обновлена" if fields else "Уже совпадает"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--date", required=True, type=dt.date.fromisoformat)
+    parser.add_argument("--ref", required=True, type=UUID)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--deal", type=int, help="ID существующей сделки")
+    target.add_argument("--create-for-company", type=int, help="ID компании Б24 для новой сделки")
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    cfg = load_config()
+    snapshot = load_snapshot(cfg, args.date, args.date)
+    matches = [m for m in plan_matches(snapshot, read_links(cfg)) if m[1]["Ref_Key"] == str(args.ref)]
+    if len(matches) != 1:
+        parser.error("Документ не найден однозначно за указанную дату")
+    match = matches[0]
+    if not args.apply:
+        print(match[1]["Number"].strip(), match[2], match[4])
+        return
+    # The transport's normal network-error retries are appropriate for reads only.
+    api = Bitrix24({**cfg["bitrix24"], "request_attempts": 1})
+    with closing(open_links(database_file(cfg))) as con:
+        deal_id, state = apply_one(api, con, scope(cfg), match, snapshot[1].get(str(args.ref), []),
+                                   snapshot[4], snapshot[5][5], expected_deal=args.deal,
+                                   company_id=args.create_for_company)
+    print(f"№{deal_id} · {state}")
+
+
+if __name__ == "__main__":
+    main()

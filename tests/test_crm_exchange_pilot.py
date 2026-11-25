@@ -1,0 +1,74 @@
+import unittest
+from unittest.mock import Mock
+
+from app.crm_exchange_links import bind, open_links
+from app.crm_exchange_pilot import apply_one
+from app.crm_exchange_preview import NUMBER, STATUS, plan_matches
+
+
+class PilotTest(unittest.TestCase):
+    def setUp(self):
+        self.con = open_links(":memory:")
+        self.addCleanup(self.con.close)
+        self.api = Mock()
+        self.doc = {"Ref_Key": "ref1", "Number": "Т-000926", "Статус": "Черновик",
+                    "НомерИзвещения": "лот", "Клиент": {"Description": "Компания, АО"}}
+        self.fields = {NUMBER: {}, "STAGE_ID": {}, STATUS: {"items": []}}
+        self.deal = {"ID": "1119", "CATEGORY_ID": "5", "STAGE_ID": "C5:PREPARATION", NUMBER: None,
+                     "TITLE": "Т926", "COMPANY_ID": "3"}
+
+    def apply(self, action, deals, **kwargs):
+        return apply_one(self.api, self.con, "portal/onec:db", ("tender", self.doc, action, deals, ""),
+                         [], self.fields, self.fields, **kwargs)
+
+    def test_confirmed_link_survives_title_change_and_refuses_moved_deal(self):
+        self.doc["Date"] = "2026-11-23"
+        self.deal["TITLE"] = "Новый заголовок"
+        snapshot = ([("tender", self.doc)], {}, [self.deal], {}, {}, {}, "")
+        links = {("tender", "ref1"): (1119, "manual")}
+        self.assertEqual(next(plan_matches(snapshot, links))[2], "Связать")
+        self.deal["CATEGORY_ID"] = "6"
+        self.assertEqual(next(plan_matches(snapshot, links))[2], "Проверить")
+
+    def test_update_once_and_keep_later_stage(self):
+        with self.con:
+            bind(self.con, "portal/onec:db", "tender", "ref1", 1119, "manual")
+        def call(method, params):
+            if method == "crm.deal.get":
+                return {"result": self.deal.copy()}
+            self.assertEqual(method, "crm.item.update")
+            self.assertEqual(params["fields"], {NUMBER: "Т-000926"})
+            self.deal.update(params["fields"])
+            return {"result": {"item": {"id": 1119}}}
+        self.api.call.side_effect = call
+        self.assertEqual(self.apply("Связать", [self.deal], expected_deal=1119)[1], "Обновлена")
+        self.assertEqual(self.apply("Связать", [self.deal], expected_deal=1119)[1], "Уже совпадает")
+        self.assertEqual(self.api.call.call_count, 3)
+        self.assertEqual(self.con.execute("SELECT origin FROM links").fetchone()[0], "manual")
+
+    def test_add_timeout_does_not_create_again(self):
+        self.api.list_all.return_value = []
+        self.api.call.side_effect = [{"result": {"TITLE": "Компания АО"}}, TimeoutError()]
+        with self.assertRaises(TimeoutError):
+            self.apply("Создать", [], company_id=3)
+        with self.assertRaises(ValueError):
+            self.apply("Проверить", [], company_id=3)
+        external = "onec:db:tender:ref1"
+        self.api.list_all.return_value = [{"ID": "1119", "COMPANY_ID": "3",
+                                          "ORIGINATOR_ID": "TTK_1C", "ORIGIN_ID": external}]
+        self.api.call.side_effect = [{"result": {**self.deal, NUMBER: "Т-000926"}}]
+        self.assertEqual(self.apply("Проверить", [], company_id=3), (1119, "Уже совпадает"))
+        self.assertEqual([c.args[0] for c in self.api.call.call_args_list].count("crm.item.add"), 1)
+
+    def test_create_then_repeat_and_refuse_wrong_target(self):
+        self.api.list_all.return_value = []
+        self.api.call.side_effect = [{"result": {"TITLE": "Компания АО"}}, {"result": {"item": {"id":1119}}}]
+        self.assertEqual(self.apply("Создать", [], company_id=3), (1119, "Создана"))
+        sent = self.api.call.call_args.args[1]["fields"]
+        self.assertEqual((sent["stageId"], sent["companyId"], sent[NUMBER]), ("C5:PREPARATION", 3, "Т-000926"))
+        self.api.list_all.return_value = [{"ID": "1119", "COMPANY_ID": "3", "ORIGINATOR_ID": "TTK_1C",
+                                         "ORIGIN_ID": sent["originId"]}]
+        self.api.call.side_effect = [{"result": {**self.deal, NUMBER: "Т-000926"}}]
+        self.assertEqual(self.apply("Связать", [self.deal], company_id=3)[1], "Уже совпадает")
+        with self.assertRaises(ValueError):
+            self.apply("Связать", [self.deal], expected_deal=1120)
