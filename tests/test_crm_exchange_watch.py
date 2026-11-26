@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 from app import crm_exchange_watch as w
 from app.crm_exchange_links import open_links
+from app.crm_exchange_preview import STATUS
 
 
 class WatchTest(unittest.TestCase):
@@ -52,7 +53,7 @@ class WatchTest(unittest.TestCase):
               patch.object(w,"load_snapshot",return_value=snap),
               patch.object(w,"plan_matches",return_value=[match]),
               patch.object(w,"company_ids",return_value=[3]),
-              patch.object(w,"payload",return_value={w.NUMBER:"КП-1"}),
+              patch.object(w,"payload",return_value={STATUS:"413"}),
               patch.object(w,"read_links",return_value={}),
               patch.object(w,"write_item",return_value=55) as send,
               patch.object(w,"verify") as check):
@@ -62,8 +63,8 @@ class WatchTest(unittest.TestCase):
         row = self.row()
         import json
         fields = json.loads(row["fields"])
-        card = {"ID":"55","TITLE":fields["title"],"DATE_CREATE":"2026-11-25","STAGE_ID":w.PREPARED,
-                "COMPANY_ID":"3","CATEGORY_ID":"5","ORIGIN_ID":fields["originId"],"ORIGINATOR_ID":"TTK_1C",w.NUMBER:"КП-1"}
+        card = {"ID":"55","DATE_CREATE":"2026-11-25","STAGE_ID":w.PREPARED,
+                "COMPANY_ID":"3","CATEGORY_ID":"5","ORIGIN_ID":fields["originId"],"ORIGINATOR_ID":"TTK_1C",STATUS:"413"}
         api.call.return_value = {"result":card}
         api.list_all.return_value = [card]
         w.verify(self.con,api,row)

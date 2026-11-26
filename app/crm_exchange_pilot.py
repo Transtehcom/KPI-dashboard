@@ -12,8 +12,14 @@ from .crm_exchange_preview import (
 )
 
 
+class IntakeReview(ValueError):
+    """The intake cannot be applied without choosing a business value."""
+
+
 def payload(doc, group, deal, definitions, visible):
-    changes, _ = proposed_values(doc, group, deal, definitions, visible)
+    changes, notes = proposed_values(doc, group, deal, definitions, visible)
+    if notes:
+        raise IntakeReview(" ".join(notes))
     return {("stageId" if key == "STAGE_ID" else key): value for key, _, value in changes}
 
 
@@ -40,7 +46,7 @@ def apply_one(api, con, namespace, match, group, definitions, visible, *, expect
             existing = api.list_all("crm.deal.list", {"filter": {"=ORIGINATOR_ID": "TTK_1C", "=ORIGIN_ID": external},
                                                   "select": ["ID", "COMPANY_ID", "ORIGIN_ID", "ORIGINATOR_ID"]})
             if existing:
-                if (len(existing) != 1 or str(existing[0]["COMPANY_ID"]) != str(company_id)
+                if (len(existing) != 1 or str(existing[0].get("COMPANY_ID") or "0") not in ("0", str(company_id))
                         or existing[0].get("ORIGIN_ID") != external or existing[0].get("ORIGINATOR_ID") != "TTK_1C"):
                     raise ValueError("Конфликт внешнего идентификатора")
                 expected_deal = int(existing[0]["ID"])
@@ -53,10 +59,7 @@ def apply_one(api, con, namespace, match, group, definitions, visible, *, expect
                 if not company_name(client) or company_name(company["TITLE"]) != company_name(client):
                     raise ValueError("Компания пилота не совпадает с клиентом 1С")
                 fields = payload(doc, group, None, definitions, visible)
-                fields.update(title=doc["Number"].strip() + " · " + client, categoryId=5, stageId=PREPARED,
-                              companyId=company_id, originId=external, originatorId="TTK_1C")
-                if doc.get("НомерИзвещения"):
-                    fields[NOTICE] = doc["НомерИзвещения"].strip()
+                fields.update(categoryId=5, stageId=PREPARED, originId=external, originatorId="TTK_1C")
                 # Commit reservation before the remote call. On timeout a second
                 # worker may reconcile its result but cannot send another add.
                 con.execute("INSERT INTO links VALUES (?,?,?,NULL,'pending')", key)

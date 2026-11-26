@@ -42,11 +42,11 @@ class PreviewMatching(unittest.TestCase):
 
     def test_advanced_stage_and_existing_status_do_not_regress(self):
         fields = {key: {"title": key} for key in (NUMBER, LOGISTICS, "STAGE_ID")}
-        fields[STATUS] = {"title": "Статус", "items": [{"VALUE": "Черновик", "ID": "413"}]}
+        fields[STATUS] = {"title": "Статус", "type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}
         doc = {**self.doc, "Статус": "Черновик"}
         later = {**self.deal, "STAGE_ID": "C5:UC_39RB33", STATUS: "417"}
         changes, notes = proposed_fields(doc, [], later, fields, set(fields))
-        self.assertEqual(changes, [(NUMBER, None, doc["Number"])])
+        self.assertEqual(changes, [])
         self.assertTrue(notes)
-        changes, _ = proposed_fields(doc, [], {**later, "STAGE_ID": "C5:NEW"}, fields, set(fields))
+        changes, _ = proposed_fields(doc, [], {**later, "STAGE_ID": "C5:NEW", STATUS: None}, fields, set(fields))
         self.assertIn(("STAGE_ID", "Обработка заявки", "Заявка обработана"), changes)

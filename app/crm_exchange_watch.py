@@ -118,16 +118,11 @@ def verify(con, api, row, replay=None):
                  "stageId":"STAGE_ID", "originId":"ORIGIN_ID", "originatorId":"ORIGINATOR_ID"}
         differences = [field for field, value in expected.items()
                        if not equivalent(field, card.get(names.get(field, field)), value)]
-        # Also detect a second card bearing this document number without our origin.
-        peers = api.list_all("crm.deal.list", {"filter": {"=COMPANY_ID": row["company"], "="+NUMBER: row["number"]},
-                                               "select": ["ID", "DATE_CREATE"]})
-        same_year = {int(d["ID"]) for d in peers if d["DATE_CREATE"][:4] == card["DATE_CREATE"][:4]}
-        event(con, f"Сделка №{deal_id}. Стадия {card['STAGE_ID']}. По внешнему ID: 1; "
-                   f"по номеру и компании за год создания карточки: {len(same_year)}. "
+        event(con, f"Сделка №{deal_id}. Стадия {card['STAGE_ID']}. По внешнему ID: 1. "
                    + ("Расхождения: " + ", ".join(differences) if differences else "Все переданные поля совпали."))
         bind(con, row["scope"], row["kind"], row["ref"], deal_id, "pilot")
         phase = "checked" if row["phase"] == "reserved" else "done"
-        if same_year != {deal_id} or differences:
+        if differences:
             # Still capture a second independent poll after the first observation.
             phase = "checked" if row["phase"] == "reserved" else "review"
         if replay is not None:
@@ -196,16 +191,14 @@ def tick(con, cfg):
             continue
         company = companies[0]
         fields = payload(doc, s[1].get(ref, []), None, s[4], s[5][5])
-        fields.update(companyId=company, categoryId=5, stageId=PREPARED,
-                      title=doc["Number"].strip() + " · " + doc["Клиент"]["Description"],
-                      originatorId="TTK_1C", originId=row["scope"].split("/",1)[1]+":"+kind+":"+ref)
-        if doc.get("НомерИзвещения"):
-            fields[NOTICE] = doc["НомерИзвещения"].strip()
+        fields.update(categoryId=5, stageId=PREPARED, originatorId="TTK_1C",
+                      originId=row["scope"].split("/",1)[1]+":"+kind+":"+ref)
+        notice = (doc.get("НомерИзвещения") or "").strip()
         # Narrow, fresh identification reads just before the single add.
         filters = [{"=ORIGIN_ID": fields["originId"]}, {"="+NUMBER: doc["Number"].strip()},
                    {"%TITLE": doc["Number"].strip()}]
-        if NOTICE in fields:
-            filters += [{"="+NOTICE: fields[NOTICE]}, {"%TITLE": fields[NOTICE]}]
+        if notice:
+            filters += [{"="+NOTICE: notice}, {"%TITLE": notice}]
         if any(api.call("crm.deal.list", {"filter": f, "select": ["ID"]})["result"] for f in filters):
             with con:
                 con.execute("UPDATE pilot_seen SET state='skip' WHERE kind=? AND ref=?", (kind, ref))
