@@ -135,7 +135,7 @@ def linked_documents(onec, roots):
     return grouped
 
 
-def load_snapshot(cfg, start, end):
+def load_snapshot(cfg, start, end, *, include_related=True):
     onec = OneC(cfg["onec"])
     b24 = Bitrix24(cfg["bitrix24"])
     roots = []
@@ -160,7 +160,8 @@ def load_snapshot(cfg, start, end):
         batch = b24.list_all("crm.company.list", {"filter": {"@ID": ids[offset:offset+50]}, "select": ["ID", "TITLE"]})
         companies.update({str(d["ID"]): d["TITLE"] for d in batch})
     host = urlsplit(cfg["bitrix24"]["webhook"]).hostname
-    return roots, linked_documents(onec, roots), deals, companies, definitions, layouts, host
+    related = linked_documents(onec, roots) if include_related else {}
+    return roots, related, deals, companies, definitions, layouts, host
 
 
 def logistics_total(row):

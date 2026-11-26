@@ -1,0 +1,267 @@
+"""Five-minute supply-stage trial, permanently limited to one existing deal per installation."""
+import datetime as dt
+import json
+import sqlite3
+from contextlib import closing
+from decimal import Decimal, ROUND_HALF_UP
+from uuid import UUID
+
+from .bitrix24 import Bitrix24
+from .common import load_config
+from .crm_exchange_links import database_file, read_links, scope
+from .crm_exchange_pilot import write_item
+from .crm_exchange_preview import NOTICE, NUMBER, PREPARED, in_title, load_snapshot, plan_matches
+from .crm_exchange_watch import company_ids, now
+from .onec import OneC
+from .onec_operations import DOCUMENTS, EMPTY, TYPES, _pages
+
+
+CALCULATED = "C5:PREPAYMENT_INVOICE"
+COST = "UF_CRM_1791189254"
+SUPPLIERS = "UF_CRM_1791189003"
+COMMENT = "UF_CRM_1791190249"
+PARENT = "ДокументОснования"
+MANAGER = {"kp": "Менеджер_Key", "tender": "ВедущийМенеджер_Key"}
+
+
+def read_one(onec, entity, ref, columns=None):
+    query = {"$format": "json", "$filter": f"Ref_Key eq guid'{UUID(ref)}' and DeletionMark eq false"}
+    if columns:
+        query["$select"] = columns
+    rows = onec._odata(entity, query)
+    return rows[0] if len(rows) == 1 else {}
+
+
+def same_source(req, kind, root):
+    return (bool(root) and TYPES.get(req.get(PARENT + "_Type")) == kind and req.get(PARENT) == root["Ref_Key"]
+            and req.get("Менеджер_Key") not in (None, "", EMPTY)
+            and req["Менеджер_Key"] in (root.get(MANAGER[kind]), root.get("Автор_Key")))
+
+
+def candidate(cfg, api, onec):
+    deals = api.list_all("crm.deal.list", {"filter": {"=CATEGORY_ID": 5, "=STAGE_ID": PREPARED},
+                                          "select": ["ID", "TITLE", NOTICE, NUMBER]})
+    if not deals:
+        return None
+    links = read_links(cfg)
+    eligible_ids = {int(d["ID"]) for d in deals}
+    headers = _pages(onec, DOCUMENTS["supply"], {"$select": "Ref_Key,Date,СтатусЗаявки,ДокументОснования,"
+                     "ДокументОснования_Type,Менеджер_Key", "$filter": "DeletionMark eq false"}, page_size=1000)
+    daily = {}
+    for h in sorted(headers, key=lambda r: (r["Date"], r["Ref_Key"])):
+        kind = TYPES.get(h[PARENT + "_Type"])
+        if h["СтатусЗаявки"] != "Поступила" or kind not in MANAGER:
+            continue
+        key = (kind, h[PARENT])
+        root = read_one(onec, DOCUMENTS[kind], key[1])
+        if not same_source(h, kind, root):
+            continue
+        number = root["Number"].strip()
+        notice = (root.get("НомерИзвещения") or "").strip()
+        if links.get(key, (None,))[0] not in eligible_ids and not any(
+            (d.get(NUMBER) or "").strip() == number or in_title(number, d["TITLE"])
+            or (notice and notice == (d.get(NOTICE) or "").strip()) for d in deals
+        ):
+            continue
+        day = dt.date.fromisoformat(root["Date"][:10])
+        if day not in daily:
+            daily[day] = list(plan_matches(load_snapshot(cfg, day, day, include_related=False), links))
+        for doc_kind, doc, action, matches, _ in daily[day]:
+            if (doc_kind, doc["Ref_Key"]) == key and action == "Связать" and len(matches) == 1:
+                deal = matches[0]
+                if deal["STAGE_ID"] == PREPARED and int(deal["ID"]) in eligible_ids:
+                    return kind, root, h["Ref_Key"], int(deal["ID"])
+    return None
+
+
+def gross_cost(onec, lines):
+    if not lines:
+        return None
+    rates = {}
+    items = {}
+    total = Decimal(0)
+    for line in lines:
+        net = Decimal(str(line.get("СуммаТекущегоПоставщика") or 0))
+        item = line.get("Номенклатура_Key")
+        if net <= 0 or not item or item == EMPTY or line.get("ТекущийПоставщик_Key") in (None, "", EMPTY):
+            return None
+        if item not in items:
+            items[item] = read_one(onec, "Catalog_Номенклатура", item, "СтавкаНДС_Key").get("СтавкаНДС_Key")
+        rate = items[item]
+        if not rate or rate == EMPTY:
+            return None
+        if rate not in rates:
+            record = read_one(onec, "Catalog_СтавкиНДС", rate, "Ставка,РасчетнаяСтавка")
+            if record.get("Ставка") is None or record.get("РасчетнаяСтавка") is not False:
+                return None
+            rates[rate] = Decimal(str(record["Ставка"]))
+        total += (net * (1 + rates[rate] / 100)).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+    return format(total, ".2f")
+
+
+def supplier_refs(onec, api, req):
+    refs = []
+    unresolved = []
+    for i in range(1, 11):
+        key = req.get(f"Поставщик{i}_Key")
+        if key in (None, "", EMPTY):
+            continue
+        partner = read_one(onec, "Catalog_Партнеры", key, "Description")
+        title = partner.get("Description")
+        accounts = _pages(onec, "Catalog_Контрагенты", {"$select": "Ref_Key,ИНН",
+                          "$filter": f"Партнер_Key eq guid'{UUID(key)}' and DeletionMark eq false"})
+        ids = set()
+        inns = {a["ИНН"].strip() for a in accounts if (a.get("ИНН") or "").strip()}
+        for inn in inns:
+            hits = api.list_all("crm.requisite.list", {"filter": {"ENTITY_TYPE_ID": 4, "=RQ_INN": inn},
+                                                       "select": ["ENTITY_ID", "RQ_INN"]})
+            ids.update(int(h["ENTITY_ID"]) for h in hits if str(h.get("RQ_INN") or "").strip() == inn)
+        if not ids and title:
+            names = company_ids(api, {"Клиент": partner})
+            if len(names) == 1:
+                existing = api.list_all("crm.requisite.list", {"filter": {"ENTITY_TYPE_ID": 4, "ENTITY_ID": names[0]},
+                                                               "select": ["RQ_INN"]}) if inns else []
+                other = {str(h["RQ_INN"]).strip() for h in existing if h.get("RQ_INN")}
+                if not other or other & inns:
+                    ids.update(names)
+        if len(ids) == 1:
+            ref = f"CO_{ids.pop()}"
+            if ref not in refs:
+                refs.append(ref)
+        else:
+            unresolved.append(title or f"Поставщик {i}")
+    return refs, unresolved
+
+
+def comparable(field, value):
+    if value in (None, "", [], False):
+        return None
+    if field == COST:
+        return Decimal(str(value))
+    if field == SUPPLIERS:
+        return tuple(sorted(value))
+    return str(value).replace("\r\n", "\n")
+
+
+def enrich(con, trial, req, api, onec):
+    last = json.loads(trial["sent"])
+    notes = []
+    values = {}
+    if (req.get("Комментарий") or "").strip():
+        values[COMMENT] = req["Комментарий"]
+    try:
+        cost = gross_cost(onec, req.get("ТаблицаТовары") or [])
+        if cost:
+            values[COST] = cost
+    except Exception as exc:
+        notes.append("Стоимость: " + type(exc).__name__)
+    try:
+        refs, unresolved = supplier_refs(onec, api, req)
+        if refs:
+            values[SUPPLIERS] = refs
+        if unresolved:
+            notes.append("Поставщики на сверке: " + ", ".join(unresolved))
+    except Exception as exc:
+        notes.append("Поставщики: " + type(exc).__name__)
+    card = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
+    if str(card["CATEGORY_ID"]) != "5" or card["STAGE_ID"] != CALCULATED:
+        return "Карточка вне стадии «Рассчитаны стоимость и сроки»"
+    fields = {}
+    for field, value in values.items():
+        actual = comparable(field, card.get(field))
+        if field == SUPPLIERS:
+            value = list(dict.fromkeys([*(card.get(field) or []), *value]))
+        if actual == comparable(field, value):
+            continue
+        if field != SUPPLIERS and actual is not None and actual != comparable(field, last.get(field)):
+            notes.append("Вручную заполнено: " + {COST: "стоимость", COMMENT: "комментарий"}[field])
+            continue
+        fields[field] = value
+    if fields:
+        # Save intent before the call. A lost reply is reconciled from the card on the next poll.
+        with con:
+            con.execute("UPDATE trial SET pending=? WHERE id=1", (json.dumps(fields, ensure_ascii=False),))
+        write_item(api, "crm.item.update", fields, trial["deal"])
+        card = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
+        reconcile_fields(con, card, last, fields)
+    return " · ".join(notes) or "Проверено"
+
+
+def reconcile_fields(con, card, last, pending):
+    last.update({k: v for k, v in pending.items() if comparable(k, card.get(k)) == comparable(k, v)})
+    with con:
+        con.execute("UPDATE trial SET sent=?,pending='{}' WHERE id=1", (json.dumps(last, ensure_ascii=False),))
+
+
+def tick(con, cfg, api, onec):
+    namespace = scope(cfg)
+    trial = con.execute("SELECT * FROM trial WHERE id=1").fetchone()
+    if not trial:
+        choice = candidate(cfg, api, onec)
+        if not choice:
+            return "Ожидается связанная заявка в статусе Поступила"
+        kind, root, ref, deal = choice
+        req = read_one(onec, DOCUMENTS["supply"], ref, "Number,СтатусЗаявки,ДокументОснования,"
+                       "ДокументОснования_Type,Менеджер_Key")
+        card = api.call("crm.deal.get", {"id": deal})["result"]
+        if (req.get("СтатусЗаявки") != "Поступила" or not same_source(req, kind, root)
+                or str(card["CATEGORY_ID"]) != "5" or card["STAGE_ID"] != PREPARED):
+            return "Изменились условия перехода"
+        with con:
+            claimed = con.execute("""INSERT OR IGNORE INTO trial(id,scope,deal,kind,parent,ref,number)
+                                     VALUES(1,?,?,?,?,?,?)""", (namespace, deal, kind, root["Ref_Key"], ref,
+                                                               req["Number"].strip())).rowcount
+        if not claimed:
+            return "Карточка уже выбрана"
+        write_item(api, "crm.item.update", {"stageId": CALCULATED}, deal)
+        trial = con.execute("SELECT * FROM trial WHERE id=1").fetchone()
+    if trial["scope"] != namespace:
+        raise ValueError("Изменилось подключение")
+    card = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
+    if not trial["moved"]:
+        if card["STAGE_ID"] != CALCULATED or str(card["CATEGORY_ID"]) != "5":
+            return "Переход не подтверждён. Требуется сверка"
+        with con:
+            con.execute("UPDATE trial SET moved=1 WHERE id=1")
+    if card["STAGE_ID"] != CALCULATED or str(card["CATEGORY_ID"]) != "5":
+        return "Карточка вне стадии «Рассчитаны стоимость и сроки»"
+    pending = json.loads(trial["pending"])
+    if pending:
+        reconcile_fields(con, card, json.loads(trial["sent"]), pending)
+        trial = con.execute("SELECT * FROM trial WHERE id=1").fetchone()
+    req = read_one(onec, DOCUMENTS["supply"], trial["ref"])
+    if req.get(PARENT) != trial["parent"] or TYPES.get(req.get(PARENT + "_Type")) != trial["kind"]:
+        return "Проверьте связь заявки с документом-основанием"
+    return enrich(con, trial, req, api, onec)
+
+
+def schema(con):
+    con.executescript("""
+        CREATE TABLE IF NOT EXISTS trial(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL,
+            deal INTEGER NOT NULL, kind TEXT NOT NULL, parent TEXT NOT NULL, ref TEXT NOT NULL,
+            number TEXT NOT NULL, moved INTEGER DEFAULT 0, sent TEXT DEFAULT '{}', pending TEXT DEFAULT '{}');
+        CREATE TABLE IF NOT EXISTS poll(id INTEGER PRIMARY KEY CHECK(id=1), checked TEXT, message TEXT);
+    """)
+
+
+def main():
+    cfg = load_config()
+    path = database_file(cfg).with_name("crm-supply-trial.sqlite")
+    api = Bitrix24({**cfg["bitrix24"], "request_attempts": 1})
+    with closing(sqlite3.connect(path, timeout=30)) as con:
+        con.row_factory = sqlite3.Row
+        schema(con)
+        try:
+            message = tick(con, cfg, api, OneC(cfg["onec"]))
+            code = 0
+        except Exception as exc:
+            message = "Ошибка обмена: " + type(exc).__name__
+            code = 1
+        with con:
+            con.execute("INSERT OR REPLACE INTO poll VALUES(1,?,?)", (now(), message))
+        print(message)
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
