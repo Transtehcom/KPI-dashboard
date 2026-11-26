@@ -172,10 +172,11 @@ def logistics_total(row):
 
 
 def proposed_values(doc, related, deal, definitions, visible):
-    values = [(NUMBER, doc["Number"].strip())]
-    notes = []
-    if not deal or deal["STAGE_ID"] == "C5:NEW":
-        values.append(("STAGE_ID", PREPARED))
+    if deal and deal["STAGE_ID"] not in ("C5:NEW", PREPARED):
+        return [], ["Сделка уже на другой стадии"]
+    field = definitions.get(STATUS, {})
+    if STATUS not in visible or field.get("type") != "enumeration" or field.get("isMultiple"):
+        return [], ["Проверьте доступность поля «Статус 1С» и тип одиночного списка"]
     by_kind = collections.defaultdict(list)
     for kind, row in related:
         by_kind[kind].append(row)
@@ -189,46 +190,16 @@ def proposed_values(doc, related, deal, definitions, visible):
                 by_kind["supply"][0]["СтатусЗаявки"])
         else:
             status = None
-    enums = {v["VALUE"]: str(v["ID"]) for v in definitions[STATUS]["items"]}
-    if status in enums:
-        old = str(deal.get(STATUS) or "") if deal else ""
-        if old and old != enums[status]:
-            notes.append("Статус 1С уже заполнен иначе — сверить последовательность событий")
-        else:
-            values.append((STATUS, enums[status]))
-    else:
-        notes.append("Статус документа или сочетание связанных заявок требует сверки")
-    if len(by_kind["order"]) == 1:
-        values.append((ORDER, by_kind["order"][0]["Number"].strip()))
-    if len(by_kind["order"]) > 1:
-        notes.append("Несколько заказов клиента — одно поле номера")
-    if len(by_kind["transport"]) == 1 and by_kind["transport"][0]["Статус"] == "Отработана":
-        cost = logistics_total(by_kind["transport"][0])
-        if cost is not None:
-            values.append((LOGISTICS, cost))
-        else:
-            notes.append("Не определён выбранный вариант расчёта логистики")
-    elif len(by_kind["transport"]) > 1:
-        notes.append("Несколько расчётов логистики — требуется выбрать актуальный")
-    if doc["Статус"] == "Действует" and "НомерИзвещения" not in doc:
-        if str((doc.get("Валюта") or {}).get("Code", "")) == "643":
-            values.append((SALE, doc["СуммаДокумента"]))
-        else:
-            notes.append("Цена продажи — сверить валюту")
-    changes = []
-    for key, new in values:
-        if key not in visible:
-            notes.append(f"{key} отсутствует в общей форме")
-            continue
-        old = (deal or {}).get(key)
-        if key in (LOGISTICS, SALE) and old not in ("", None):
-            equal = float(old) == new
-        else:
-            equal = str(old or "") == str(new)
-        if equal:
-            continue
-        changes.append((key, old, new))
-    return changes, notes
+    ids = [str(item["ID"]) for item in field.get("items", []) if item.get("VALUE") == status and item.get("ID")]
+    if len(ids) != 1:
+        return [], ["Нет однозначного варианта списка «Статус 1С» для состояния: " + str(status or "не определено")]
+    current = str((deal or {}).get(STATUS) or "")
+    if current and current != ids[0]:
+        return [], ["Заполненный «Статус 1С» расходится с исходным состоянием — требуется сверка"]
+    changes = [] if current == ids[0] else [(STATUS, current or None, ids[0])]
+    if not deal or deal["STAGE_ID"] == "C5:NEW":
+        changes.append(("STAGE_ID", (deal or {}).get("STAGE_ID"), PREPARED))
+    return changes, []
 
 
 def proposed_fields(doc, related, deal, definitions, visible):
@@ -246,8 +217,8 @@ def proposed_fields(doc, related, deal, definitions, visible):
 # The sales funnel attachment on the Holst board distinguishes manual fields from
 # integration fields. A plausible label is insufficient to approve a conversion.
 FIELD_MAP = [
-    ("Первое сохранение КП или тендера", "Number; Ref_Key", NUMBER,
-     "Номер в существующем поле. Ref_Key идентифицирует исходный документ. Стадия для входа — C5:PREPARATION."),
+    ("Первое сохранение КП или тендера", "Ref_Key", "",
+     "Ref_Key связывает документ со сделкой. На стадии «Заявка обработана» из 1С заполняется только поле «Статус 1С», по ID варианта списка."),
     ("Состояние документа", "Статус КП / тендера; СтатусЗаявки ОС; Статус расчёта ТР", STATUS,
      "Сопоставление со значениями списка CRM. Конфликт с заполненным статусом — на сверку."),
     ("Номенклатура и количество", "Заявка ОС → ТаблицаТовары → Номенклатура_Key, Количество", "",

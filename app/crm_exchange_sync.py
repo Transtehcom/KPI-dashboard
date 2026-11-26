@@ -11,7 +11,7 @@ from contextlib import closing
 from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, scope
-from .crm_exchange_pilot import payload, write_item
+from .crm_exchange_pilot import IntakeReview, payload, write_item
 from .crm_exchange_preview import NOTICE, NUMBER, PREPARED, load_snapshot, plan_matches
 from .crm_exchange_watch import company_ids, documents, equivalent, now
 
@@ -64,8 +64,8 @@ def prepare(con, cfg, api, key, header, namespace):
         review(con, key, reason, "new")
         return
     number = doc["Number"].strip()
-    if not number or NUMBER not in snapshot[5][5] or "STAGE_ID" not in snapshot[5][5]:
-        review(con, key, "Проверьте номер документа и поля номера и стадии в форме Б24", "new")
+    if not number:
+        review(con, key, "У документа нет номера для сопоставления", "new")
         return
     ref = key[1]
     target = None
@@ -76,9 +76,6 @@ def prepare(con, cfg, api, key, header, namespace):
         if any(card.get(f) != selected.get(f) for f in ("ID", "TITLE", "CATEGORY_ID", "COMPANY_ID", NUMBER, NOTICE)):
             return  # Match changed. Reevaluate against a fresh snapshot next poll.
         fields = payload(doc, snapshot[1].get(ref, []), card, snapshot[4], snapshot[5][5])
-        # First-save matching only fills the identity and advances the intake stage.
-        # A pre-existing card may already contain manager-entered commercial figures.
-        fields = {k: v for k, v in fields.items() if k in (NUMBER, "stageId")}
     elif action == "Создать" and not candidates:
         companies = company_ids(api, doc)
         if len(companies) != 1:
@@ -93,10 +90,7 @@ def prepare(con, cfg, api, key, header, namespace):
             review(con, key, "При контрольном поиске найдена возможная сделка", "new")
             return
         fields = payload(doc, snapshot[1].get(ref, []), None, snapshot[4], snapshot[5][5])
-        fields.update(categoryId=5, stageId=PREPARED, companyId=companies[0],
-                      title=number + " · " + doc["Клиент"]["Description"], originatorId="TTK_1C", originId=external)
-        if notice:
-            fields[NOTICE] = notice
+        fields.update(categoryId=5, stageId=PREPARED, originatorId="TTK_1C", originId=external)
     else:
         review(con, key, "Неоднозначное решение по карточке", "new")
         return
@@ -132,12 +126,12 @@ def verify(con, api, key, namespace):
             return
         target = int(hits[0]["ID"])
     card = api.call("crm.deal.get", {"id": target})["result"]
-    expected = {NUMBER: row["number"], "categoryId": 5, **fields}
+    expected = {"categoryId": 5, **fields}
     differences = [k for k, v in expected.items() if not equivalent(k, card.get(CARD_KEYS.get(k, k)), v)]
     if differences or int(card["ID"]) != target:
         review(con, key, "Расхождение при чтении из Б24: " + ", ".join(differences or ["ID"]), "verify")
         return
-    if "originId" in fields:
+    if "companyId" in fields and NUMBER in fields:  # Legacy operations already sent before the intake change.
         peers = api.list_all("crm.deal.list", {"filter": {"=COMPANY_ID": fields["companyId"], "="+NUMBER: row["number"]},
                                                "select": ["ID", "DATE_CREATE"]})
         same_year = {int(d["ID"]) for d in peers if d["DATE_CREATE"][:4] == card["DATE_CREATE"][:4]}
@@ -174,6 +168,8 @@ def tick(con, cfg):
                 prepare(con, cfg, api, key, header, namespace)
             if lookup(con, key)["state"] == "verify":
                 verify(con, api, key, namespace)
+        except IntakeReview as exc:
+            review(con, key, str(exc), "new")
         except sqlite3.IntegrityError:
             review(con, key, "Конфликт сохранённой связи документа или сделки", lookup(con, key)["state"])
         except Exception as exc:

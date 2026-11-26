@@ -20,7 +20,7 @@ class SyncTest(unittest.TestCase):
         sync.initialize(self.con, self.cfg)
         self.headers["kp", "new"] = self.doc
         self.deals = []
-        defs = {STATUS: {"items": []}, NUMBER: {}, "STAGE_ID": {}}
+        defs = {STATUS: {"type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}, "STAGE_ID": {}}
         snap = ([("kp", self.doc)], {}, self.deals, {"3": "Компания АО"}, defs, {5: set(defs)}, "demo.invalid")
         self.start_patch("load_snapshot", return_value=snap)
         self.api = Mock()
@@ -68,6 +68,9 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT state FROM sync_docs WHERE ref='new'").fetchone()[0], "done")
         self.assertEqual(self.con.execute("SELECT count(*) FROM sync_docs WHERE state='baseline'").fetchone()[0], 2)
         self.assertEqual(self.deals[0]["STAGE_ID"], PREPARED)
+        fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.add")
+        self.assertEqual(set(fields), {STATUS, "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(fields[STATUS], "413")
         with self.assertRaises(ValueError):
             sync.initialize(self.con, self.cfg)
 
@@ -77,7 +80,15 @@ class SyncTest(unittest.TestCase):
         self.run_tick()
         self.run_tick()
         self.assertEqual((self.adds, self.updates), (0, 1))
-        self.assertEqual((self.deals[0]["STAGE_ID"], self.deals[0][NUMBER]), (PREPARED, "КП-1"))
+        fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.update")
+        self.assertEqual(fields, {"stageId": PREPARED, STATUS: "413"})
+        self.assertNotIn(NUMBER, self.deals[0])
+
+    def test_unmapped_status_goes_to_review_without_writes(self):
+        self.doc["Статус"] = "Неизвестное состояние"
+        self.run_tick()
+        self.assertEqual((self.adds, self.updates), (0, 0))
+        self.assertEqual(sync.lookup(self.con, ("kp", "new"))["state"], "review")
 
     def test_ambiguous_match_goes_to_review_without_writes(self):
         for deal_id in ("44", "45"):
