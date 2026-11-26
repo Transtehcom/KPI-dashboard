@@ -1,0 +1,88 @@
+import sqlite3
+import unittest
+from unittest.mock import Mock, patch
+
+from app import crm_exchange_sync as sync
+from app.crm_exchange_links import open_links
+from app.crm_exchange_preview import NUMBER, PREPARED, STATUS
+
+
+class SyncTest(unittest.TestCase):
+    def setUp(self):
+        self.con = open_links(":memory:")
+        self.addCleanup(self.con.close)
+        self.con.row_factory = sqlite3.Row
+        self.cfg = {"onec": {"base_url": "http://test/base"}, "bitrix24": {"webhook": "https://demo.invalid/rest/"}}
+        self.doc = {"Number": "КП-1", "Date": "2026-11-26", "Ref_Key": "new", "DeletionMark": False,
+                    "Клиент": {"Description": "Компания АО"}, "Статус": "Черновик"}
+        self.headers = {(kind, kind): {**self.doc, "Ref_Key": kind} for kind in ("kp", "tender")}
+        self.start_patch("documents", return_value=self.headers)
+        sync.initialize(self.con, self.cfg)
+        self.headers["kp", "new"] = self.doc
+        self.deals = []
+        defs = {STATUS: {"items": []}, NUMBER: {}, "STAGE_ID": {}}
+        snap = ([("kp", self.doc)], {}, self.deals, {"3": "Компания АО"}, defs, {5: set(defs)}, "demo.invalid")
+        self.start_patch("load_snapshot", return_value=snap)
+        self.api = Mock()
+        self.start_patch("Bitrix24", return_value=self.api)
+        self.start_patch("company_ids", return_value=[3])
+        self.api.list_all.side_effect = self.find
+        self.api.call.side_effect = self.call
+        self.adds = self.updates = 0
+        self.lost_reply = False
+
+    def start_patch(self, attr, **kwargs):
+        mock = patch.object(sync, attr, **kwargs)
+        self.addCleanup(mock.stop)
+        return mock.start()
+
+    def find(self, method, params):
+        filt = params["filter"]
+        return [d.copy() for d in self.deals if all(
+            str(value) == str(d.get(key.lstrip("="))) if not key.startswith("%")
+            else str(value) in d.get(key[1:], "") for key, value in filt.items())]
+
+    def call(self, method, params):
+        if method == "crm.deal.get":
+            return {"result": self.deals[0].copy()}
+        if method == "crm.item.add":
+            self.adds += 1
+            self.deals.append({"ID": "44", "DATE_CREATE": self.doc["Date"]})
+        else:
+            self.assertEqual(method, "crm.item.update")
+            self.updates += 1
+        self.deals[0].update({sync.CARD_KEYS.get(k, k): v for k, v in params["fields"].items()})
+        if self.lost_reply:
+            raise TimeoutError()
+        return {"result": {"item": {"id": 44}}}
+
+    def run_tick(self):
+        sync.tick(self.con, self.cfg)
+
+    def test_only_new_and_lost_create_reply_is_reconciled_without_second_add(self):
+        self.lost_reply = True
+        self.run_tick()
+        self.run_tick()
+        self.run_tick()
+        self.assertEqual((self.adds, self.updates), (1, 0))
+        self.assertEqual(self.con.execute("SELECT state FROM sync_docs WHERE ref='new'").fetchone()[0], "done")
+        self.assertEqual(self.con.execute("SELECT count(*) FROM sync_docs WHERE state='baseline'").fetchone()[0], 2)
+        self.assertEqual(self.deals[0]["STAGE_ID"], PREPARED)
+        with self.assertRaises(ValueError):
+            sync.initialize(self.con, self.cfg)
+
+    def test_unique_existing_deal_moves_only_from_initial_stage(self):
+        self.deals.append({"ID": "44", "TITLE": "КП-1", "COMPANY_ID": 3, "CATEGORY_ID": 5,
+                           "STAGE_ID": "C5:NEW", "DATE_CREATE": self.doc["Date"]})
+        self.run_tick()
+        self.run_tick()
+        self.assertEqual((self.adds, self.updates), (0, 1))
+        self.assertEqual((self.deals[0]["STAGE_ID"], self.deals[0][NUMBER]), (PREPARED, "КП-1"))
+
+    def test_ambiguous_match_goes_to_review_without_writes(self):
+        for deal_id in ("44", "45"):
+            self.deals.append({"ID": deal_id, "TITLE": "КП-1", "COMPANY_ID": 3, "CATEGORY_ID": 5,
+                               "STAGE_ID": "C5:NEW", "DATE_CREATE": self.doc["Date"]})
+        self.run_tick()
+        self.assertEqual((self.adds, self.updates), (0, 0))
+        self.assertEqual(self.con.execute("SELECT state FROM sync_docs WHERE ref='new'").fetchone()[0], "review")
