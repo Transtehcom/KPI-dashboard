@@ -114,7 +114,7 @@ def verify(con, api, row, replay=None):
             event(con, "Ответ CRM не соответствует внешнему ID или сохранённой карточке.")
             return
         card = api.call("crm.deal.get", {"id": deal_id})["result"]
-        names = {"title":"TITLE", "companyId":"COMPANY_ID", "categoryId":"CATEGORY_ID",
+        names = {"title":"TITLE", "assignedById":"ASSIGNED_BY_ID", "companyId":"COMPANY_ID", "categoryId":"CATEGORY_ID",
                  "stageId":"STAGE_ID", "originId":"ORIGIN_ID", "originatorId":"ORIGINATOR_ID"}
         differences = [field for field, value in expected.items()
                        if not equivalent(field, card.get(names.get(field, field)), value)]
@@ -154,7 +154,7 @@ def tick(con, cfg):
                        if m[0] == row["kind"] and m[1]["Ref_Key"] == row["ref"]]
             if len(matches) != 1 or matches[0][2] != "Связать" or [int(d["ID"]) for d in matches[0][3]] != [deal_id]:
                 return False, "Повторная обработка: однозначная связь не подтвердилась. Записей: 0."
-            changes = payload(matches[0][1], snap[1].get(row["ref"], []), matches[0][3][0], snap[4], snap[5][5])
+            changes = payload(api, row["kind"], matches[0][1], snap[1].get(row["ref"], []), matches[0][3][0], snap[4], snap[5][5])
             return not changes, ("Повторная обработка: найдена та же сделка. Записей: 0. " +
                                  ("Новые расхождения: "+", ".join(changes) if changes else "Изменений не требуется."))
         verify(con, api, row, replay if row["phase"] == "checked" else None)
@@ -190,7 +190,7 @@ def tick(con, cfg):
                     con.execute("UPDATE pilot_seen SET state='company' WHERE kind=? AND ref=?", (kind, ref))
             continue
         company = companies[0]
-        fields = payload(doc, s[1].get(ref, []), None, s[4], s[5][5])
+        fields = payload(api, kind, doc, s[1].get(ref, []), None, s[4], s[5][5])
         fields.update(categoryId=5, stageId=PREPARED, originatorId="TTK_1C",
                       originId=row["scope"].split("/",1)[1]+":"+kind+":"+ref)
         notice = (doc.get("НомерИзвещения") or "").strip()

@@ -1,6 +1,7 @@
 """Single-document pilot. Default is preview; --apply permits a Bitrix write."""
 import argparse
 import datetime as dt
+import re
 from contextlib import closing
 from uuid import UUID
 
@@ -8,7 +9,7 @@ from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, read_links, scope
 from .crm_exchange_preview import (
-    NOTICE, NUMBER, PREPARED, company_name, load_snapshot, plan_matches, proposed_values,
+    MANAGER_FIELD, NOTICE, NUMBER, PREPARED, company_name, load_snapshot, plan_matches, proposed_values,
 )
 
 
@@ -16,11 +17,42 @@ class IntakeReview(ValueError):
     """The intake cannot be applied without choosing a business value."""
 
 
-def payload(doc, group, deal, definitions, visible):
+def manager_id(api, kind, doc):
+    name = (doc.get(MANAGER_FIELD[kind]) or {}).get("Description") or ""
+    parts = name.casefold().split()
+    if len(parts) < 2:
+        raise IntakeReview("В 1С не указано полное имя менеджера документа")
+    users = api.list_all("user.get", {"filter": {"LAST_NAME": name.split()[0], "ACTIVE": True}})
+    matches = set()
+    for user in users:
+        if user.get("ACTIVE") not in (True, "Y", "1"):
+            continue
+        full = " ".join(user.get(key) or "" for key in ("LAST_NAME", "NAME", "SECOND_NAME")).casefold().split()
+        if (full[:2] if len(parts) == 2 else full) == parts:
+            matches.add(int(user["ID"]))
+    if len(matches) != 1:
+        raise IntakeReview(f"Менеджер 1С «{name}»: совпадений среди активных сотрудников Б24 — {len(matches)}")
+    return matches.pop()
+
+
+def payload(api, kind, doc, group, deal, definitions, visible):
     changes, notes = proposed_values(doc, group, deal, definitions, visible)
     if notes:
         raise IntakeReview(" ".join(notes))
-    return {("stageId" if key == "STAGE_ID" else key): value for key, _, value in changes}
+    fields = {("stageId" if key == "STAGE_ID" else key): value for key, _, value in changes}
+    current = deal or {}
+    if kind == "tender":
+        number = doc["Number"].strip()
+        lot = (doc.get("Наименование") or "").strip()
+        if not re.fullmatch(r"Т-[0-9]{6}", number, re.I) or not lot:
+            raise IntakeReview("Для названия сделки нужны номер тендера Т-хххххх и заполненный лот")
+        title = f"т{number[-3:]} - {lot}"
+        if current.get("TITLE") != title:
+            fields["title"] = title
+    assigned = manager_id(api, kind, doc)
+    if str(current.get("ASSIGNED_BY_ID")) != str(assigned):
+        fields["assignedById"] = assigned
+    return fields
 
 
 def write_item(api, method, fields, deal_id=None):
@@ -58,7 +90,7 @@ def apply_one(api, con, namespace, match, group, definitions, visible, *, expect
                 client = (doc.get("Клиент") or {}).get("Description")
                 if not company_name(client) or company_name(company["TITLE"]) != company_name(client):
                     raise ValueError("Компания пилота не совпадает с клиентом 1С")
-                fields = payload(doc, group, None, definitions, visible)
+                fields = payload(api, kind, doc, group, None, definitions, visible)
                 fields.update(categoryId=5, stageId=PREPARED, originId=external, originatorId="TTK_1C")
                 # Commit reservation before the remote call. On timeout a second
                 # worker may reconcile its result but cannot send another add.
@@ -79,7 +111,7 @@ def apply_one(api, con, namespace, match, group, definitions, visible, *, expect
             if any(current.get(k) != old.get(k) for k in ("TITLE", "COMPANY_ID", NOTICE)):
                 raise ValueError("Изменились данные сопоставления, обновите сверку")
         bind(con, *key, expected_deal, "pilot")
-        fields = payload(doc, group, current, definitions, visible)
+        fields = payload(api, kind, doc, group, current, definitions, visible)
         if fields:
             write_item(api, "crm.item.update", fields, expected_deal)
         return expected_deal, "Обновлена" if fields else "Уже совпадает"

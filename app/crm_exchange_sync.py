@@ -17,7 +17,7 @@ from .crm_exchange_watch import company_ids, documents, equivalent, now
 
 
 CARD_KEYS = {"stageId": "STAGE_ID", "categoryId": "CATEGORY_ID", "title": "TITLE",
-             "companyId": "COMPANY_ID", "originId": "ORIGIN_ID", "originatorId": "ORIGINATOR_ID"}
+             "assignedById": "ASSIGNED_BY_ID", "companyId": "COMPANY_ID", "originId": "ORIGIN_ID", "originatorId": "ORIGINATOR_ID"}
 REPORT = "crm-exchange-live.html"
 
 
@@ -75,7 +75,7 @@ def prepare(con, cfg, api, key, header, namespace):
         card = api.call("crm.deal.get", {"id": target})["result"]
         if any(card.get(f) != selected.get(f) for f in ("ID", "TITLE", "CATEGORY_ID", "COMPANY_ID", NUMBER, NOTICE)):
             return  # Match changed. Reevaluate against a fresh snapshot next poll.
-        fields = payload(doc, snapshot[1].get(ref, []), card, snapshot[4], snapshot[5][5])
+        fields = payload(api, kind, doc, snapshot[1].get(ref, []), card, snapshot[4], snapshot[5][5])
     elif action == "Создать" and not candidates:
         companies = company_ids(api, doc)
         if len(companies) != 1:
@@ -89,7 +89,7 @@ def prepare(con, cfg, api, key, header, namespace):
         if any(api.list_all("crm.deal.list", {"filter": f, "select": ["ID"]}) for f in filters):
             review(con, key, "При контрольном поиске найдена возможная сделка", "new")
             return
-        fields = payload(doc, snapshot[1].get(ref, []), None, snapshot[4], snapshot[5][5])
+        fields = payload(api, kind, doc, snapshot[1].get(ref, []), None, snapshot[4], snapshot[5][5])
         fields.update(categoryId=5, stageId=PREPARED, originatorId="TTK_1C", originId=external)
     else:
         review(con, key, "Неоднозначное решение по карточке", "new")
