@@ -17,6 +17,14 @@ class IntakeReview(ValueError):
     """The intake cannot be applied without choosing a business value."""
 
 
+def company_ids(api, doc):
+    client = company_name((doc.get("Клиент") or {}).get("Description"))
+    if not client:
+        return []
+    rows = api.list_all("crm.company.list", {"filter": {"%TITLE": max(client, key=len)}, "select": ["ID", "TITLE"]})
+    return [int(r["ID"]) for r in rows if company_name(r["TITLE"]) == client]
+
+
 def manager_id(api, kind, doc):
     name = (doc.get(MANAGER_FIELD[kind]) or {}).get("Description") or ""
     parts = name.casefold().split()
@@ -41,6 +49,11 @@ def payload(api, kind, doc, group, deal, definitions, visible):
         raise IntakeReview(" ".join(notes))
     fields = {("stageId" if key == "STAGE_ID" else key): value for key, _, value in changes}
     current = deal or {}
+    if deal and str(deal.get("COMPANY_ID") or "0") == "0":
+        companies = company_ids(api, doc)
+        if len(companies) != 1:
+            raise IntakeReview(f"Совпадений компании по клиенту 1С: {len(companies)}")
+        fields["companyId"] = companies[0]
     if kind == "tender":
         number = doc["Number"].strip()
         lot = (doc.get("Наименование") or "").strip()
@@ -91,7 +104,7 @@ def apply_one(api, con, namespace, match, group, definitions, visible, *, expect
                 if not company_name(client) or company_name(company["TITLE"]) != company_name(client):
                     raise ValueError("Компания пилота не совпадает с клиентом 1С")
                 fields = payload(api, kind, doc, group, None, definitions, visible)
-                fields.update(categoryId=5, stageId=PREPARED, originId=external, originatorId="TTK_1C")
+                fields.update(companyId=company_id, categoryId=5, stageId=PREPARED, originId=external, originatorId="TTK_1C")
                 # Commit reservation before the remote call. On timeout a second
                 # worker may reconcile its result but cannot send another add.
                 con.execute("INSERT INTO links VALUES (?,?,?,NULL,'pending')", key)

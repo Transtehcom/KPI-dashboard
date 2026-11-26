@@ -74,7 +74,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM sync_docs WHERE state='baseline'").fetchone()[0], 2)
         self.assertEqual(self.deals[0]["STAGE_ID"], PREPARED)
         fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.add")
-        self.assertEqual(set(fields), {STATUS, "assignedById", "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(set(fields), {STATUS, "companyId", "assignedById", "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(fields["companyId"], 3)
         self.assertEqual(fields["assignedById"], 27)
         self.assertEqual(fields[STATUS], "413")
         with self.assertRaises(ValueError):

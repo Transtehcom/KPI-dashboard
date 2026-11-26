@@ -90,7 +90,7 @@ def prepare(con, cfg, api, key, header, namespace):
             review(con, key, "При контрольном поиске найдена возможная сделка", "new")
             return
         fields = payload(api, kind, doc, snapshot[1].get(ref, []), None, snapshot[4], snapshot[5][5])
-        fields.update(categoryId=5, stageId=PREPARED, originatorId="TTK_1C", originId=external)
+        fields.update(companyId=companies[0], categoryId=5, stageId=PREPARED, originatorId="TTK_1C", originId=external)
     else:
         review(con, key, "Неоднозначное решение по карточке", "new")
         return
