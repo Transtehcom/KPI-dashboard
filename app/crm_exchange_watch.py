@@ -14,9 +14,9 @@ from urllib.parse import urlsplit
 from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, read_links, scope
-from .crm_exchange_pilot import payload, write_item
+from .crm_exchange_pilot import company_ids, payload, write_item
 from .crm_exchange_preview import (
-    LOGISTICS, NOTICE, NUMBER, PREPARED, SALE, company_name, load_snapshot, plan_matches,
+    LOGISTICS, NOTICE, NUMBER, PREPARED, SALE, load_snapshot, plan_matches,
 )
 from .onec import OneC
 from .onec_operations import DOCUMENTS, _pages
@@ -65,14 +65,6 @@ def initialize(con, cfg):
         con.execute("INSERT INTO pilot_run(id,scope,phase,started) VALUES(1,?,'waiting',?)", (scope(cfg), now()))
         con.executemany("INSERT INTO pilot_seen VALUES(?,?,'baseline')", docs.keys())
         event(con, f"Зафиксированы существующие документы: {len(docs)}.")
-
-
-def company_ids(api, doc):
-    client = company_name((doc.get("Клиент") or {}).get("Description"))
-    if not client:
-        return []
-    rows = api.list_all("crm.company.list", {"filter": {"%TITLE": max(client, key=len)}, "select": ["ID", "TITLE"]})
-    return [int(r["ID"]) for r in rows if company_name(r["TITLE"]) == client]
 
 
 def reserve(con, kind, doc, company, fields):
@@ -191,7 +183,7 @@ def tick(con, cfg):
             continue
         company = companies[0]
         fields = payload(api, kind, doc, s[1].get(ref, []), None, s[4], s[5][5])
-        fields.update(categoryId=5, stageId=PREPARED, originatorId="TTK_1C",
+        fields.update(companyId=company, categoryId=5, stageId=PREPARED, originatorId="TTK_1C",
                       originId=row["scope"].split("/",1)[1]+":"+kind+":"+ref)
         notice = (doc.get("НомерИзвещения") or "").strip()
         # Narrow, fresh identification reads just before the single add.
