@@ -26,6 +26,7 @@ ORDER = "UF_CRM_1792392492045"
 PREPARED = "C5:PREPARATION"
 LABEL = {"kp": "КП", "tender": "Тендер", "supply": "Заявка ОС",
          "transport": "Расчёт ТР", "order": "Заказ клиента"}
+MANAGER_FIELD = {"tender": "ВедущийМенеджер", "kp": "Менеджер"}
 
 
 def company_name(value):
@@ -52,7 +53,8 @@ def match_document(doc, deals, companies):
         stored = (deal.get(NUMBER) or "").strip()
         exact = bool(notice and notice.casefold() == (deal.get(NOTICE) or "").strip().casefold())
         numbered = stored.casefold() == number.casefold() or in_title(number, title)
-        secondary = in_title(notice, title) or bool(short and in_title("Т" + short[1], title))
+        secondary = in_title(notice, title) or bool(short and (
+            in_title("Т" + short[1], title) or in_title("т" + number[-3:], title)))
         if not (exact or numbered or secondary):
             continue
         company = company_name(companies.get(str(deal.get("COMPANY_ID"))))
@@ -141,9 +143,11 @@ def load_snapshot(cfg, start, end, *, include_related=True):
     roots = []
     for kind in ("kp", "tender"):
         select = "Ref_Key,Number,Date,Статус,Клиент/Description,СуммаДокумента,Валюта/Code"
+        manager = MANAGER_FIELD[kind]
+        select += f",{manager}/Description"
         if kind == "tender":
-            select += ",НомерИзвещения"
-        rows = _pages(onec, DOCUMENTS[kind], {"$select": select, "$expand": "Клиент,Валюта",
+            select += ",НомерИзвещения,Наименование"
+        rows = _pages(onec, DOCUMENTS[kind], {"$select": select, "$expand": f"Клиент,Валюта,{manager}",
                        "$filter": "DeletionMark eq false and " + _period(start, end)})
         roots.extend((kind, row) for row in rows)
     definitions = b24.call("crm.deal.fields")["result"]
@@ -151,7 +155,7 @@ def load_snapshot(cfg, start, end, *, include_related=True):
     for category in (5, 6, 0):
         layout = b24.call("crm.deal.details.configuration.get", {"scope": "C", "extras": {"dealCategoryId": category}})["result"]
         layouts[category] = {field["name"] for section in layout for field in section.get("elements", [])}
-    fields = ["ID", "TITLE", "CATEGORY_ID", "STAGE_ID", "COMPANY_ID", "DATE_CREATE",
+    fields = ["ID", "TITLE", "ASSIGNED_BY_ID", "CATEGORY_ID", "STAGE_ID", "COMPANY_ID", "DATE_CREATE",
               NUMBER, NOTICE, STATUS, LOGISTICS, SALE, ORDER]
     deals = b24.list_all("crm.deal.list", {"select": fields, "order": {"ID": "ASC"}})
     ids = sorted({str(d["COMPANY_ID"]) for d in deals if d.get("COMPANY_ID") not in (None, "", "0", 0)})

@@ -14,7 +14,10 @@ class SyncTest(unittest.TestCase):
         self.con.row_factory = sqlite3.Row
         self.cfg = {"onec": {"base_url": "http://test/base"}, "bitrix24": {"webhook": "https://demo.invalid/rest/"}}
         self.doc = {"Number": "КП-1", "Date": "2026-11-26", "Ref_Key": "new", "DeletionMark": False,
+                    "Менеджер": {"Description": "Мерзлякова Анна Владимировна"},
                     "Клиент": {"Description": "Компания АО"}, "Статус": "Черновик"}
+        self.users = [{"ID": "27", "ACTIVE": True, "LAST_NAME": "Мерзлякова", "NAME": "Анна",
+                       "SECOND_NAME": "Владимировна"}]
         self.headers = {(kind, kind): {**self.doc, "Ref_Key": kind} for kind in ("kp", "tender")}
         self.start_patch("documents", return_value=self.headers)
         sync.initialize(self.con, self.cfg)
@@ -37,6 +40,8 @@ class SyncTest(unittest.TestCase):
         return mock.start()
 
     def find(self, method, params):
+        if method == "user.get":
+            return self.users
         filt = params["filter"]
         return [d.copy() for d in self.deals if all(
             str(value) == str(d.get(key.lstrip("="))) if not key.startswith("%")
@@ -69,7 +74,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM sync_docs WHERE state='baseline'").fetchone()[0], 2)
         self.assertEqual(self.deals[0]["STAGE_ID"], PREPARED)
         fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.add")
-        self.assertEqual(set(fields), {STATUS, "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(set(fields), {STATUS, "assignedById", "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(fields["assignedById"], 27)
         self.assertEqual(fields[STATUS], "413")
         with self.assertRaises(ValueError):
             sync.initialize(self.con, self.cfg)
@@ -81,11 +87,17 @@ class SyncTest(unittest.TestCase):
         self.run_tick()
         self.assertEqual((self.adds, self.updates), (0, 1))
         fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.update")
-        self.assertEqual(fields, {"stageId": PREPARED, STATUS: "413"})
+        self.assertEqual(fields, {"stageId": PREPARED, STATUS: "413", "assignedById": 27})
         self.assertNotIn(NUMBER, self.deals[0])
 
     def test_unmapped_status_goes_to_review_without_writes(self):
         self.doc["Статус"] = "Неизвестное состояние"
+        self.run_tick()
+        self.assertEqual((self.adds, self.updates), (0, 0))
+        self.assertEqual(sync.lookup(self.con, ("kp", "new"))["state"], "review")
+
+    def test_ambiguous_manager_goes_to_review_without_writes(self):
+        self.users.append({**self.users[0], "ID": "42"})
         self.run_tick()
         self.assertEqual((self.adds, self.updates), (0, 0))
         self.assertEqual(sync.lookup(self.con, ("kp", "new"))["state"], "review")
