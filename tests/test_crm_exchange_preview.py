@@ -7,7 +7,7 @@ from app.crm_exchange_preview import (
 
 class PreviewMatching(unittest.TestCase):
     def setUp(self):
-        self.doc = dict(Number="00ЦБ-001077", Date="2026-11-13", Клиент={"Description": "МОСОБЛЭНЕРГО"})
+        self.doc = dict(Number="00ЦБ-001077", Date="2026-11-13", crm_company_id=797, Клиент={"Description": "МОСОБЛЭНЕРГО"})
         self.deal = dict(ID="1082", TITLE="00ЦБ-001077 Защита", DATE_CREATE="2026-11-13",
                          COMPANY_ID="797", CATEGORY_ID="5")
         self.companies = {"797": "Мособлэнерго, АО"}

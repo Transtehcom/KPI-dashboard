@@ -52,8 +52,7 @@ class WatchTest(unittest.TestCase):
               patch.object(w,"documents",return_value={("kp","ref"):self.doc}),
               patch.object(w,"load_snapshot",return_value=snap),
               patch.object(w,"plan_matches",return_value=[match]),
-              patch.object(w,"company_ids",return_value=[3]),
-              patch.object(w,"payload",return_value={STATUS:"413"}),
+              patch.object(w,"payload",return_value={STATUS:"413", "companyId": 3}),
               patch.object(w,"read_links",return_value={}),
               patch.object(w,"write_item",return_value=55) as send,
               patch.object(w,"verify") as check):

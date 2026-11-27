@@ -169,21 +169,21 @@ def tick(con, cfg):
         if (kind, ref) not in matches:
             continue
         _, doc, action, candidates, reason = matches[kind, ref]
+        if doc.get("company_review"):
+            with con:
+                con.execute("UPDATE pilot_seen SET state='review' WHERE kind=? AND ref=?", (kind, ref))
+                con.execute("UPDATE pilot_run SET phase='review',kind=?,ref=?,number=? WHERE id=1",
+                            (kind, ref, doc["Number"].strip()))
+                event(con, doc["Number"].strip() + ": " + doc["company_review"])
+            return
         if action != "Создать" or candidates:
             with con:
                 con.execute("UPDATE pilot_seen SET state='skip' WHERE kind=? AND ref=?", (kind, ref))
                 event(con, f"{header['Number'].strip()}: пропущен. {reason}")
             continue
-        companies = company_ids(api, doc)
-        if len(companies) != 1:
-            if seen.get((kind, ref)) != "company":
-                with con:
-                    event(con, f"{doc['Number'].strip()}: однозначная компания пока не найдена.")
-                    con.execute("UPDATE pilot_seen SET state='company' WHERE kind=? AND ref=?", (kind, ref))
-            continue
-        company = companies[0]
         fields = payload(api, kind, doc, s[1].get(ref, []), None, s[4], s[5][5])
-        fields.update(companyId=company, categoryId=5, stageId=PREPARED, originatorId="TTK_1C",
+        company = fields["companyId"]
+        fields.update(categoryId=5, stageId=PREPARED, originatorId="TTK_1C",
                       originId=row["scope"].split("/",1)[1]+":"+kind+":"+ref)
         notice = (doc.get("НомерИзвещения") or "").strip()
         # Narrow, fresh identification reads just before the single add.

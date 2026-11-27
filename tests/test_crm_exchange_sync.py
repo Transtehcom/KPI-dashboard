@@ -14,7 +14,7 @@ class SyncTest(unittest.TestCase):
         self.con.row_factory = sqlite3.Row
         self.cfg = {"onec": {"base_url": "http://test/base"}, "bitrix24": {"webhook": "https://demo.invalid/rest/"}}
         self.doc = {"Number": "КП-1", "Date": "2026-11-26", "Ref_Key": "new", "DeletionMark": False,
-                    "Менеджер": {"Description": "Мерзлякова Анна Владимировна"},
+                    "Менеджер": {"Description": "Мерзлякова Анна Владимировна"}, "crm_company_id": 3,
                     "Клиент": {"Description": "Компания АО"}, "Статус": "Черновик"}
         self.users = [{"ID": "27", "ACTIVE": True, "LAST_NAME": "Мерзлякова", "NAME": "Анна",
                        "SECOND_NAME": "Владимировна"}]
@@ -28,7 +28,6 @@ class SyncTest(unittest.TestCase):
         self.start_patch("load_snapshot", return_value=snap)
         self.api = Mock()
         self.start_patch("Bitrix24", return_value=self.api)
-        self.start_patch("company_ids", return_value=[3])
         self.api.list_all.side_effect = self.find
         self.api.call.side_effect = self.call
         self.adds = self.updates = 0
@@ -96,6 +95,14 @@ class SyncTest(unittest.TestCase):
         self.run_tick()
         self.assertEqual((self.adds, self.updates), (0, 0))
         self.assertEqual(sync.lookup(self.con, ("kp", "new"))["state"], "review")
+
+    def test_unresolved_company_goes_to_review_without_writes(self):
+        self.doc.update(crm_company_id=None, company_review="Филиал по комментарию не определён")
+        self.run_tick()
+        self.assertEqual((self.adds, self.updates), (0, 0))
+        row = sync.lookup(self.con, ("kp", "new"))
+        self.assertEqual(row["state"], "review")
+        self.assertIn("Филиал", row["note"])
 
     def test_ambiguous_manager_goes_to_review_without_writes(self):
         self.users.append({**self.users[0], "ID": "42"})

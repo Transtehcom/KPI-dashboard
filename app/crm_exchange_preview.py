@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from .bitrix24 import Bitrix24
 from .common import load_config
+from .crm_exchange_company import COMMENTS, identify_companies
 from .crm_exchange_links import read_links
 from .onec import OneC
 from .onec_operations import DOCUMENTS, TYPES, _catalog, _pages
@@ -42,7 +43,7 @@ def match_document(doc, deals, companies):
     number = doc["Number"].strip()
     notice = (doc.get("НомерИзвещения") or "").strip()
     year = doc["Date"][:4]
-    client = company_name((doc.get("Клиент") or {}).get("Description"))
+    client_id = doc.get("crm_company_id")
     tender = "НомерИзвещения" in doc
     short = re.fullmatch(r"Т-0*(\d+)", number, re.I) if tender else None
     candidates = []
@@ -57,8 +58,7 @@ def match_document(doc, deals, companies):
             in_title("Т" + short[1], title) or in_title("т" + number[-3:], title)))
         if not (exact or numbered or secondary):
             continue
-        company = company_name(companies.get(str(deal.get("COMPANY_ID"))))
-        client_ok = bool(client and client == company)
+        client_ok = bool(client_id and str(client_id) == str(deal.get("COMPANY_ID")))
         year_ok = deal["DATE_CREATE"][:4] == year
         reason = []
         if exact:
@@ -83,10 +83,10 @@ def match_document(doc, deals, companies):
         # Several existing cards only carry the project title. The date window
         # yields manual candidates, never an automatic assignment.
         for deal in deals:
-            if (not client or str(deal["CATEGORY_ID"]) != "5" or deal.get(NUMBER)
+            if (not client_id or str(deal["CATEGORY_ID"]) != "5" or deal.get(NUMBER)
                     or deal.get(NOTICE) or re.search(r"00ЦБ-\d+|(?<!\w)Т-?\d{3,}", deal["TITLE"], re.I)):
                 continue
-            if company_name(companies.get(str(deal.get("COMPANY_ID")))) != client:
+            if str(deal.get("COMPANY_ID")) != str(client_id):
                 continue
             gap = dt.date.fromisoformat(deal["DATE_CREATE"][:10]) - dt.date.fromisoformat(doc["Date"][:10])
             if abs(gap.days) <= 7:
@@ -144,10 +144,10 @@ def load_snapshot(cfg, start, end, *, include_related=True):
     for kind in ("kp", "tender"):
         select = "Ref_Key,Number,Date,Статус,Клиент/Description,СуммаДокумента,Валюта/Code"
         manager = MANAGER_FIELD[kind]
-        select += f",{manager}/Description"
+        select += f",{manager}/Description,Контрагент/ИНН,Контрагент/КПП,{COMMENTS[kind]}"
         if kind == "tender":
             select += ",НомерИзвещения,Наименование"
-        rows = _pages(onec, DOCUMENTS[kind], {"$select": select, "$expand": f"Клиент,Валюта,{manager}",
+        rows = _pages(onec, DOCUMENTS[kind], {"$select": select, "$expand": f"Клиент,Валюта,{manager},Контрагент",
                        "$filter": "DeletionMark eq false and " + _period(start, end)})
         roots.extend((kind, row) for row in rows)
     definitions = b24.call("crm.deal.fields")["result"]
@@ -158,11 +158,8 @@ def load_snapshot(cfg, start, end, *, include_related=True):
     fields = ["ID", "TITLE", "ASSIGNED_BY_ID", "CATEGORY_ID", "STAGE_ID", "COMPANY_ID", "DATE_CREATE",
               NUMBER, NOTICE, STATUS, LOGISTICS, SALE, ORDER]
     deals = b24.list_all("crm.deal.list", {"select": fields, "order": {"ID": "ASC"}})
-    ids = sorted({str(d["COMPANY_ID"]) for d in deals if d.get("COMPANY_ID") not in (None, "", "0", 0)})
     companies = {}
-    for offset in range(0, len(ids), 50):
-        batch = b24.list_all("crm.company.list", {"filter": {"@ID": ids[offset:offset+50]}, "select": ["ID", "TITLE"]})
-        companies.update({str(d["ID"]): d["TITLE"] for d in batch})
+    identify_companies(b24, roots, companies)
     host = urlsplit(cfg["bitrix24"]["webhook"]).hostname
     related = linked_documents(onec, roots) if include_related else {}
     return roots, related, deals, companies, definitions, layouts, host
@@ -350,6 +347,12 @@ def plan_matches(snapshot, links):
         if action == "Создать" and kind == "tender" and not notice:
             action = "Проверить"
             reason += ". Номер извещения пуст"
+        if doc.get("company_review"):
+            action, reason = "Проверить", doc["company_review"] + ". " + reason
+        elif action == "Связать" and candidates:
+            existing = str(candidates[0].get("COMPANY_ID") or "0")
+            if existing not in ("0", str(doc.get("crm_company_id"))):
+                action, reason = "Проверить", "Компания в сделке отличается от выбранной по документу 1С"
         yield kind, doc, action, candidates, reason
 
 
@@ -367,6 +370,9 @@ def report(snapshot, start, end, links=None):
         detail.append('<details class="document" data-action="' + html.escape(action) + '"><summary>' + html.escape(summary) + "</summary><p>" +
                       html.escape(reason) + "</p>")
         client = (doc.get("Клиент") or {}).get("Description")
+        if doc.get("crm_company_id"):
+            company = str(doc["crm_company_id"])
+            detail.append("<p>Компания Б24: " + html.escape(companies.get(company) or company) + " · №" + company + "</p>")
         detail.append(table(["Клиент 1С", "Статус", "Извещение", "ID 1С"],
                             [(client, doc["Статус"], doc.get("НомерИзвещения"), doc["Ref_Key"])]))
         if candidates:
