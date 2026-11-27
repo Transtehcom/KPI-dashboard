@@ -131,7 +131,7 @@ def verify(con, api, key, namespace):
     if differences or int(card["ID"]) != target:
         review(con, key, "Расхождение при чтении из Б24: " + ", ".join(differences or ["ID"]), "verify")
         return
-    if "companyId" in fields and NUMBER in fields:  # Legacy operations already sent before the intake change.
+    if "companyId" in fields and NUMBER in fields:
         peers = api.list_all("crm.deal.list", {"filter": {"=COMPANY_ID": fields["companyId"], "="+NUMBER: row["number"]},
                                                "select": ["ID", "DATE_CREATE"]})
         same_year = {int(d["ID"]) for d in peers if d["DATE_CREATE"][:4] == card["DATE_CREATE"][:4]}

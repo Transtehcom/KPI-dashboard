@@ -42,6 +42,7 @@ class PreviewMatching(unittest.TestCase):
 
     def test_advanced_stage_and_existing_status_do_not_regress(self):
         fields = {key: {"title": key} for key in (NUMBER, LOGISTICS, "STAGE_ID")}
+        fields[NUMBER]["type"] = "string"
         fields[STATUS] = {"title": "Статус", "type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}
         doc = {**self.doc, "Статус": "Черновик"}
         later = {**self.deal, "STAGE_ID": "C5:UC_39RB33", STATUS: "417"}

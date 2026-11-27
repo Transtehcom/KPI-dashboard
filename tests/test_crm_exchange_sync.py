@@ -23,7 +23,7 @@ class SyncTest(unittest.TestCase):
         sync.initialize(self.con, self.cfg)
         self.headers["kp", "new"] = self.doc
         self.deals = []
-        defs = {STATUS: {"type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}, "STAGE_ID": {}}
+        defs = {NUMBER: {"type": "string"}, STATUS: {"type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}, "STAGE_ID": {}}
         snap = ([("kp", self.doc)], {}, self.deals, {"3": "Компания АО"}, defs, {5: set(defs)}, "demo.invalid")
         self.start_patch("load_snapshot", return_value=snap)
         self.api = Mock()
@@ -74,7 +74,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM sync_docs WHERE state='baseline'").fetchone()[0], 2)
         self.assertEqual(self.deals[0]["STAGE_ID"], PREPARED)
         fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.add")
-        self.assertEqual(set(fields), {STATUS, "companyId", "assignedById", "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(set(fields), {NUMBER, STATUS, "companyId", "assignedById", "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(fields[NUMBER], self.doc["Number"].strip())
         self.assertEqual(fields["companyId"], 3)
         self.assertEqual(fields["assignedById"], 27)
         self.assertEqual(fields[STATUS], "413")
@@ -88,8 +89,7 @@ class SyncTest(unittest.TestCase):
         self.run_tick()
         self.assertEqual((self.adds, self.updates), (0, 1))
         fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.update")
-        self.assertEqual(fields, {"stageId": PREPARED, STATUS: "413", "assignedById": 27})
-        self.assertNotIn(NUMBER, self.deals[0])
+        self.assertEqual(fields, {"stageId": PREPARED, STATUS: "413", "assignedById": 27, NUMBER: "КП-1"})
 
     def test_unmapped_status_goes_to_review_without_writes(self):
         self.doc["Статус"] = "Неизвестное состояние"
