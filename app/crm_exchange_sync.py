@@ -13,7 +13,7 @@ from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, scope
 from .crm_exchange_pilot import IntakeReview, payload, write_item
 from .crm_exchange_preview import NOTICE, NUMBER, PREPARED, load_snapshot, plan_matches
-from .crm_exchange_watch import company_ids, documents, equivalent, now
+from .crm_exchange_watch import documents, equivalent, now
 
 
 CARD_KEYS = {"stageId": "STAGE_ID", "categoryId": "CATEGORY_ID", "title": "TITLE",
@@ -77,10 +77,6 @@ def prepare(con, cfg, api, key, header, namespace):
             return  # Match changed. Reevaluate against a fresh snapshot next poll.
         fields = payload(api, kind, doc, snapshot[1].get(ref, []), card, snapshot[4], snapshot[5][5])
     elif action == "Создать" and not candidates:
-        companies = company_ids(api, doc)
-        if len(companies) != 1:
-            review(con, key, f"Совпадений компании по клиенту 1С: {len(companies)}", "new")
-            return
         external = namespace.split("/", 1)[1] + ":" + kind + ":" + ref
         filters = [{"=ORIGIN_ID": external}, {"="+NUMBER: number}, {"%TITLE": number}]
         notice = (doc.get("НомерИзвещения") or "").strip()
@@ -90,7 +86,7 @@ def prepare(con, cfg, api, key, header, namespace):
             review(con, key, "При контрольном поиске найдена возможная сделка", "new")
             return
         fields = payload(api, kind, doc, snapshot[1].get(ref, []), None, snapshot[4], snapshot[5][5])
-        fields.update(companyId=companies[0], categoryId=5, stageId=PREPARED, originatorId="TTK_1C", originId=external)
+        fields.update(categoryId=5, stageId=PREPARED, originatorId="TTK_1C", originId=external)
     else:
         review(con, key, "Неоднозначное решение по карточке", "new")
         return

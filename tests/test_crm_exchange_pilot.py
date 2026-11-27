@@ -13,7 +13,7 @@ class PilotTest(unittest.TestCase):
         self.api = Mock()
         self.doc = {"Ref_Key": "ref1", "Number": "Т-000926", "Статус": "Черновик",
                     "ВедущийМенеджер": {"Description": "Иванова Елена"},
-                    "Наименование": "Опоры",
+                    "Наименование": "Опоры", "crm_company_id": 3,
                     "НомерИзвещения": "лот", "Клиент": {"Description": "Компания, АО"}}
         self.hits = []
         self.api.list_all.side_effect = lambda method, params: (
@@ -53,7 +53,7 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT origin FROM links").fetchone()[0], "manual")
 
     def test_add_timeout_does_not_create_again(self):
-        self.api.call.side_effect = [{"result": {"TITLE": "Компания АО"}}, TimeoutError()]
+        self.api.call.side_effect = [TimeoutError()]
         with self.assertRaises(TimeoutError):
             self.apply("Создать", [], company_id=3)
         with self.assertRaises(ValueError):
@@ -66,7 +66,7 @@ class PilotTest(unittest.TestCase):
         self.assertEqual([c.args[0] for c in self.api.call.call_args_list].count("crm.item.add"), 1)
 
     def test_create_then_repeat_and_refuse_wrong_target(self):
-        self.api.call.side_effect = [{"result": {"TITLE": "Компания АО"}}, {"result": {"item": {"id":1119}}}]
+        self.api.call.side_effect = [{"result": {"item": {"id":1119}}}]
         self.assertEqual(self.apply("Создать", [], company_id=3), (1119, "Создана"))
         sent = self.api.call.call_args.args[1]["fields"]
         self.assertEqual(sent["companyId"], 3)
@@ -87,10 +87,10 @@ class PilotTest(unittest.TestCase):
         self.assertNotIn("assignedById", fields)
 
     def test_fill_empty_company_on_matched_card(self):
-        self.hits = [{"ID": "19", "TITLE": "АО Компания"}]
+        self.doc["crm_company_id"] = 19
         self.deal["COMPANY_ID"] = "0"
         fields = payload(self.api, "tender", self.doc, [], self.deal, self.fields, self.fields)
         self.assertEqual(fields["companyId"], 19)
-        self.hits.append({"ID": "24", "TITLE": "Компания, АО"})
-        with self.assertRaisesRegex(ValueError, "Совпадений компании"):
+        self.deal["COMPANY_ID"] = "24"
+        with self.assertRaisesRegex(ValueError, "отличается"):
             payload(self.api, "tender", self.doc, [], self.deal, self.fields, self.fields)

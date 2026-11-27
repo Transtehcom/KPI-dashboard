@@ -49,11 +49,14 @@ def payload(api, kind, doc, group, deal, definitions, visible):
         raise IntakeReview(" ".join(notes))
     fields = {("stageId" if key == "STAGE_ID" else key): value for key, _, value in changes}
     current = deal or {}
-    if deal and str(deal.get("COMPANY_ID") or "0") == "0":
-        companies = company_ids(api, doc)
-        if len(companies) != 1:
-            raise IntakeReview(f"Совпадений компании по клиенту 1С: {len(companies)}")
-        fields["companyId"] = companies[0]
+    company = doc.get("crm_company_id")
+    if not company:
+        raise IntakeReview(doc.get("company_review") or "Компания по реквизитам 1С не определена")
+    existing = str(current.get("COMPANY_ID") or "0")
+    if existing == "0":
+        fields["companyId"] = company
+    elif existing != str(company):
+        raise IntakeReview("Компания в сделке отличается от выбранной по документу 1С")
     if kind == "tender":
         number = doc["Number"].strip()
         lot = (doc.get("Наименование") or "").strip()
@@ -81,6 +84,8 @@ def write_item(api, method, fields, deal_id=None):
 def apply_one(api, con, namespace, match, group, definitions, visible, *, expected_deal=None, company_id=None):
     kind, doc, action, candidates, _ = match
     key = (namespace, kind, doc["Ref_Key"])
+    if company_id is not None and company_id != doc.get("crm_company_id"):
+        raise IntakeReview(doc.get("company_review") or "Выбранная компания не совпадает с реквизитами и филиалом из 1С")
     if (expected_deal is None) == (company_id is None):
         raise ValueError("Выберите существующую сделку или создание для конкретной компании")
     with con:
@@ -99,12 +104,8 @@ def apply_one(api, con, namespace, match, group, definitions, visible, *, expect
             elif saved or action != "Создать" or candidates:
                 raise ValueError("Создание заблокировано: требуется сверка существующей или ожидаемой связи")
             else:
-                company = api.call("crm.company.get", {"id": company_id})["result"]
-                client = (doc.get("Клиент") or {}).get("Description")
-                if not company_name(client) or company_name(company["TITLE"]) != company_name(client):
-                    raise ValueError("Компания пилота не совпадает с клиентом 1С")
                 fields = payload(api, kind, doc, group, None, definitions, visible)
-                fields.update(companyId=company_id, categoryId=5, stageId=PREPARED, originId=external, originatorId="TTK_1C")
+                fields.update(categoryId=5, stageId=PREPARED, originId=external, originatorId="TTK_1C")
                 # Commit reservation before the remote call. On timeout a second
                 # worker may reconcile its result but cannot send another add.
                 con.execute("INSERT INTO links VALUES (?,?,?,NULL,'pending')", key)
