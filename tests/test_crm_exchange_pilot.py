@@ -19,7 +19,7 @@ class PilotTest(unittest.TestCase):
         self.api.list_all.side_effect = lambda method, params: (
             [{"ID": "12", "LAST_NAME": "Иванова", "NAME": "Елена", "ACTIVE": True}]
             if method == "user.get" else self.hits)
-        self.fields = {NUMBER: {}, "STAGE_ID": {}, STATUS: {"type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}}
+        self.fields = {NUMBER: {"type": "string"}, "STAGE_ID": {}, STATUS: {"type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}}
         self.deal = {"ID": "1119", "CATEGORY_ID": "5", "STAGE_ID": "C5:PREPARATION", NUMBER: None,
                      "TITLE": "т926 - Опоры", "ASSIGNED_BY_ID": "12", "COMPANY_ID": "3"}
 
@@ -43,7 +43,7 @@ class PilotTest(unittest.TestCase):
             if method == "crm.deal.get":
                 return {"result": self.deal.copy()}
             self.assertEqual(method, "crm.item.update")
-            self.assertEqual(params["fields"], {STATUS: "413"})
+            self.assertEqual(params["fields"], {STATUS: "413", NUMBER: "Т-000926"})
             self.deal.update(params["fields"])
             return {"result": {"item": {"id": 1119}}}
         self.api.call.side_effect = call
@@ -61,7 +61,7 @@ class PilotTest(unittest.TestCase):
         external = "onec:db:tender:ref1"
         self.hits = [{"ID": "1119", "COMPANY_ID": "3",
                                           "ORIGINATOR_ID": "TTK_1C", "ORIGIN_ID": external}]
-        self.api.call.side_effect = [{"result": {**self.deal, STATUS: "413"}}]
+        self.api.call.side_effect = [{"result": {**self.deal, STATUS: "413", NUMBER: "Т-000926"}}]
         self.assertEqual(self.apply("Проверить", [], company_id=3), (1119, "Уже совпадает"))
         self.assertEqual([c.args[0] for c in self.api.call.call_args_list].count("crm.item.add"), 1)
 
@@ -70,11 +70,12 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(self.apply("Создать", [], company_id=3), (1119, "Создана"))
         sent = self.api.call.call_args.args[1]["fields"]
         self.assertEqual(sent["companyId"], 3)
+        self.assertEqual(sent[NUMBER], "Т-000926")
         self.assertEqual((sent["title"], sent["assignedById"]), ("т926 - Опоры", 12))
         self.assertEqual((sent["stageId"], sent[STATUS]), ("C5:PREPARATION", "413"))
         self.hits = [{"ID": "1119", "COMPANY_ID": "3", "ORIGINATOR_ID": "TTK_1C",
                                          "ORIGIN_ID": sent["originId"]}]
-        self.api.call.side_effect = [{"result": {**self.deal, STATUS: "413"}}]
+        self.api.call.side_effect = [{"result": {**self.deal, STATUS: "413", NUMBER: "Т-000926"}}]
         self.assertEqual(self.apply("Связать", [self.deal], company_id=3)[1], "Уже совпадает")
         with self.assertRaises(ValueError):
             self.apply("Связать", [self.deal], expected_deal=1120)

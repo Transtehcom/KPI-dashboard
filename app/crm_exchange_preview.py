@@ -179,6 +179,15 @@ def logistics_total(row):
 def proposed_values(doc, related, deal, definitions, visible):
     if deal and deal["STAGE_ID"] not in ("C5:NEW", PREPARED):
         return [], ["Сделка уже на другой стадии"]
+    number = (doc.get("Number") or "").strip()
+    if not number:
+        return [], ["В документе 1С отсутствует номер"]
+    number_field = definitions.get(NUMBER, {})
+    if number_field.get("type") != "string" or number_field.get("isMultiple") or number_field.get("isReadOnly"):
+        return [], ["Проверьте доступность текстового поля «Тендер/№ КП» для записи"]
+    saved_number = ((deal or {}).get(NUMBER) or "").strip()
+    if saved_number and saved_number.casefold() != number.casefold():
+        return [], ["В поле «Тендер/№ КП» указан другой номер — требуется сверка"]
     field = definitions.get(STATUS, {})
     if STATUS not in visible or field.get("type") != "enumeration" or field.get("isMultiple"):
         return [], ["Проверьте доступность поля «Статус 1С» и тип одиночного списка"]
@@ -202,6 +211,8 @@ def proposed_values(doc, related, deal, definitions, visible):
     if current and current != ids[0]:
         return [], ["Заполненный «Статус 1С» расходится с исходным состоянием — требуется сверка"]
     changes = [] if current == ids[0] else [(STATUS, current or None, ids[0])]
+    if not saved_number:
+        changes.append((NUMBER, None, number))
     if not deal or deal["STAGE_ID"] == "C5:NEW":
         changes.append(("STAGE_ID", (deal or {}).get("STAGE_ID"), PREPARED))
     return changes, []
@@ -223,7 +234,9 @@ def proposed_fields(doc, related, deal, definitions, visible):
 # integration fields. A plausible label is insufficient to approve a conversion.
 FIELD_MAP = [
     ("Первое сохранение КП или тендера", "Ref_Key", "",
-     "Ref_Key связывает документ со сделкой. На стадии «Заявка обработана» из 1С заполняется только поле «Статус 1С», по ID варианта списка."),
+     "Ref_Key связывает документ со сделкой. На стадии «Заявка обработана» статус передаётся по ID варианта списка."),
+    ("Тендер/№ КП", "Number", NUMBER,
+     "Полный номер документа 1С при первом сохранении, включая черновик. Расхождение с уже заполненным номером — на сверку."),
     ("Состояние документа", "Статус КП / тендера; СтатусЗаявки ОС; Статус расчёта ТР", STATUS,
      "Сопоставление со значениями списка CRM. Конфликт с заполненным статусом — на сверку."),
     ("Номенклатура и количество", "Заявка ОС → ТаблицаТовары → Номенклатура_Key, Количество", "",
