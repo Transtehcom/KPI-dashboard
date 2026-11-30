@@ -145,3 +145,22 @@ class SupplyTrialTest(unittest.TestCase):
         self.tick()
         self.assertEqual(self.update.call_count, 1)
         self.assertEqual(self.con.execute("SELECT moved FROM trial").fetchone()[0], 1)
+
+    def test_logistics_comment_from_single_processed_transport(self):
+        field = "UF_CRM_1791190267"
+        comment = "Поставщик 1 — маршрут А\nПоставщик 2 — маршрут Б"
+        transport = {"Статус": "Отработана", "Комментарий": comment, "ДокументОснование": "parent",
+                     "ДокументОснование_Type": self.request["ДокументОснования_Type"],
+                     "ДокументОснование2": self.choice.return_value[2],
+                     "ДокументОснование2_Type": "StandardODATA." + trial.DOCUMENTS["supply"]}
+        self.transport.return_value = [transport, {**transport, "Комментарий": "Другой расчёт"}]
+        self.tick()
+        self.assertNotIn(field, self.card)
+        self.transport.return_value = [transport]
+        self.tick()
+        self.assertIn("Комментарий", self.transport.call_args.args[2]["$select"].split(","))
+        self.assertEqual(self.card[field], comment)
+        self.card[field] = "Правка сотрудника"
+        transport["Комментарий"] = "Обновлено в 1С"
+        self.tick()
+        self.assertEqual(self.card[field], "Правка сотрудника")

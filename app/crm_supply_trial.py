@@ -10,7 +10,9 @@ from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import database_file, read_links, scope
 from .crm_exchange_pilot import write_item
-from .crm_exchange_preview import LOGISTICS, NOTICE, NUMBER, PREPARED, in_title, load_snapshot, logistics_total, plan_matches
+from .crm_exchange_preview import (
+    LOGISTICS, LOGISTICS_COMMENT, NOTICE, NUMBER, PREPARED, in_title, load_snapshot, logistics_total, plan_matches,
+)
 from .crm_exchange_watch import company_ids, now
 from .onec import OneC
 from .onec_operations import DOCUMENTS, EMPTY, TYPES, _pages
@@ -139,7 +141,7 @@ def processed_transports(onec, trial):
     by_supply = " or ".join(f"{base} eq {supply}" for base in bases)
     columns = [name for base in bases for name in (base, base + "_Type")]
     rows = _pages(onec, DOCUMENTS["transport"], {
-        "$select": ",".join(["Ref_Key", "Статус", "РезультатыРасчета", *columns]),
+        "$select": ",".join(["Ref_Key", "Статус", "Комментарий", "РезультатыРасчета", *columns]),
         "$filter": f"DeletionMark eq false and ({by_supply})",
     })
     expected = {(trial["kind"], trial["parent"]), ("supply", trial["ref"])}
@@ -156,13 +158,16 @@ def enrich(con, trial, req, api, onec, transports):
     notes = []
     values = {}
     if len(transports) == 1:
-        total = logistics_total(transports[0])
+        transport = transports[0]
+        if (transport.get("Комментарий") or "").strip():
+            values[LOGISTICS_COMMENT] = transport["Комментарий"]
+        total = logistics_total(transport)
         if total is not None:
             values[LOGISTICS] = format(total, ".2f")
         else:
             notes.append("Стоимость логистики: нет однозначной суммы в результатах расчёта")
     elif transports:
-        notes.append("Стоимость логистики: несколько отработанных заявок, требуется сверка")
+        notes.append("Стоимость и комментарий отдела логистики: несколько отработанных заявок, требуется сверка")
     if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS:
         if (req.get("Комментарий") or "").strip():
             values[COMMENT] = req["Комментарий"]
@@ -191,7 +196,9 @@ def enrich(con, trial, req, api, onec, transports):
         if actual == comparable(field, value):
             continue
         if field != SUPPLIERS and actual is not None and actual != comparable(field, last.get(field)):
-            notes.append("Вручную заполнено: " + {COST: "стоимость закупа", LOGISTICS: "стоимость логистики", COMMENT: "комментарий"}[field])
+            label = {COST: "стоимость закупа", LOGISTICS: "стоимость логистики",
+                     COMMENT: "комментарий закупки", LOGISTICS_COMMENT: "комментарий отдела логистики"}[field]
+            notes.append("Вручную заполнено: " + label)
             continue
         fields[field] = value
     if fields:
