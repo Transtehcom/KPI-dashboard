@@ -146,7 +146,7 @@ class SupplyTrialTest(unittest.TestCase):
         self.assertEqual(self.update.call_count, 1)
         self.assertEqual(self.con.execute("SELECT moved FROM trial").fetchone()[0], 1)
 
-    def test_offer_prepared_uses_status_of_bound_kp_or_tender(self):
+    def test_active_kp_or_tender_moves_directly_from_logistics_to_submitted(self):
         self.tick()
         for kind in ("kp", "tender"):
             with self.subTest(kind=kind):
@@ -167,10 +167,10 @@ class SupplyTrialTest(unittest.TestCase):
                     self.writes.clear()
                     self.tick()
                     self.tick()
-                    self.assertEqual(self.writes, [{"stageId": "C5:FINAL_INVOICE"}])
-                    self.card["STAGE_ID"] = "C5:UC_39RB33"
+                    self.assertEqual(self.writes, [{"stageId": "C5:UC_39RB33"}])
+                    self.card["STAGE_ID"] = "C5:UC_JMQI3Q"
                     self.tick()
-                    self.assertEqual(self.card["STAGE_ID"], "C5:UC_39RB33")
+                    self.assertEqual(self.card["STAGE_ID"], "C5:UC_JMQI3Q")
 
     def test_transport_carrier_from_checked_rows_only(self):
         company = {"ID": "2657", "TITLE": "Деловые линии, ООО"}

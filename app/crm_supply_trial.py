@@ -21,7 +21,7 @@ from .onec_operations import DOCUMENTS, EMPTY, TYPES, _pages
 
 CALCULATED = "C5:PREPAYMENT_INVOICE"
 LOGISTICS_CALCULATED = "C5:EXECUTING"
-OFFER_PREPARED = "C5:FINAL_INVOICE"
+OFFER_SUBMITTED = "C5:UC_39RB33"
 PROCESSED_REQUEST_STATUS = "Отработана"
 COST = "UF_CRM_1791189254"
 SUPPLIERS = "UF_CRM_1791189003"
@@ -294,8 +294,8 @@ def tick(con, cfg, api, onec):
             return "Переход не подтверждён. Требуется сверка"
         with con:
             con.execute("UPDATE trial SET moved=1 WHERE id=1")
-    if str(card["CATEGORY_ID"]) == "5" and card["STAGE_ID"] == OFFER_PREPARED:
-        return "Карточка на стадии «Подготовлено КП»"
+    if str(card["CATEGORY_ID"]) == "5" and card["STAGE_ID"] == OFFER_SUBMITTED:
+        return "Карточка на стадии «КП направлено/лот подан»"
     if card["STAGE_ID"] not in (CALCULATED, LOGISTICS_CALCULATED) or str(card["CATEGORY_ID"]) != "5":
         return "Карточка вне стадий расчёта стоимости и логистики"
     pending = json.loads(trial["pending"])
@@ -311,7 +311,7 @@ def tick(con, cfg, api, onec):
         root = read_one(onec, DOCUMENTS[trial["kind"]], trial["parent"], "Статус")
         if root.get("Статус") != "Действует":
             return message
-        target, label = OFFER_PREPARED, "Подготовлено КП"
+        target, label = OFFER_SUBMITTED, "КП направлено/лот подан"
     elif transports:
         target, label = LOGISTICS_CALCULATED, "Рассчитана логистика"
     else:
