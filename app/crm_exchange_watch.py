@@ -77,7 +77,17 @@ def reserve(con, kind, doc, company, fields):
     return bool(changed)
 
 
+CARD_KEYS = {"stageId": "STAGE_ID", "categoryId": "CATEGORY_ID", "title": "TITLE",
+             "assignedById": "ASSIGNED_BY_ID", "companyId": "COMPANY_ID", "begindate": "BEGINDATE",
+             "originId": "ORIGIN_ID", "originatorId": "ORIGINATOR_ID"}
+
+
 def equivalent(field, actual, expected):
+    if field == "begindate":
+        try:
+            return dt.datetime.fromisoformat(actual).date() == dt.date.fromisoformat(expected)
+        except (TypeError, ValueError):
+            return False
     if field in (SALE, LOGISTICS):
         try:
             return float(actual) == float(expected)
@@ -106,10 +116,8 @@ def verify(con, api, row, replay=None):
             event(con, "Ответ CRM не соответствует внешнему ID или сохранённой карточке.")
             return
         card = api.call("crm.deal.get", {"id": deal_id})["result"]
-        names = {"title":"TITLE", "assignedById":"ASSIGNED_BY_ID", "companyId":"COMPANY_ID", "categoryId":"CATEGORY_ID",
-                 "stageId":"STAGE_ID", "originId":"ORIGIN_ID", "originatorId":"ORIGINATOR_ID"}
         differences = [field for field, value in expected.items()
-                       if not equivalent(field, card.get(names.get(field, field)), value)]
+                       if not equivalent(field, card.get(CARD_KEYS.get(field, field)), value)]
         event(con, f"Сделка №{deal_id}. Стадия {card['STAGE_ID']}. По внешнему ID: 1. "
                    + ("Расхождения: " + ", ".join(differences) if differences else "Все переданные поля совпали."))
         bind(con, row["scope"], row["kind"], row["ref"], deal_id, "pilot")

@@ -13,11 +13,9 @@ from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, scope
 from .crm_exchange_pilot import IntakeReview, payload, write_item
 from .crm_exchange_preview import NOTICE, NUMBER, PREPARED, load_snapshot, plan_matches
-from .crm_exchange_watch import documents, equivalent, now
+from .crm_exchange_watch import CARD_KEYS, documents, equivalent, now
 
 
-CARD_KEYS = {"stageId": "STAGE_ID", "categoryId": "CATEGORY_ID", "title": "TITLE",
-             "assignedById": "ASSIGNED_BY_ID", "companyId": "COMPANY_ID", "originId": "ORIGIN_ID", "originatorId": "ORIGINATOR_ID"}
 REPORT = "crm-exchange-live.html"
 
 

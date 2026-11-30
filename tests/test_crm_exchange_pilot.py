@@ -12,6 +12,7 @@ class PilotTest(unittest.TestCase):
         self.addCleanup(self.con.close)
         self.api = Mock()
         self.doc = {"Ref_Key": "ref1", "Number": "Т-000926", "Статус": "Черновик",
+                    "Date": "2026-11-27T17:27:04",
                     "ВедущийМенеджер": {"Description": "Иванова Елена"},
                     "Наименование": "Опоры", "crm_company_id": 3,
                     "НомерИзвещения": "лот", "Клиент": {"Description": "Компания, АО"}}
@@ -70,6 +71,7 @@ class PilotTest(unittest.TestCase):
         self.assertEqual(self.apply("Создать", [], company_id=3), (1119, "Создана"))
         sent = self.api.call.call_args.args[1]["fields"]
         self.assertEqual(sent["companyId"], 3)
+        self.assertEqual(sent["begindate"], "2026-11-27")
         self.assertEqual(sent[NUMBER], "Т-000926")
         self.assertEqual((sent["title"], sent["assignedById"]), ("т926 - Опоры", 12))
         self.assertEqual((sent["stageId"], sent[STATUS]), ("C5:PREPARATION", "413"))
