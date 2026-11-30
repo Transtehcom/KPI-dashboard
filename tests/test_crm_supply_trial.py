@@ -63,12 +63,27 @@ class SupplyTrialTest(unittest.TestCase):
         self.assertEqual(self.writes[-1], {trial.COMMENT: self.request["Комментарий"]})
         self.patch("gross_cost", return_value="5546926.98")
         self.patch("supplier_refs", return_value=(["CO_7"], ["На сверке"]))
+        self.request["СтатусЗаявки"] = "Отработана"
         self.request["Комментарий"] = ""
         self.tick()
         self.assertEqual(self.writes[-1], {trial.COST: "5546926.98", trial.SUPPLIERS: ["CO_7"]})
         self.tick()
         self.choice.assert_called_once()
         self.assertEqual(len(self.writes), 3)
+
+    def test_suppliers_are_added_only_from_processed_request(self):
+        suppliers = self.patch("supplier_refs", return_value=(["CO_2443", "CO_3656"], []))
+        self.request["СтатусЗаявки"] = "ВРаботе"
+        self.tick()
+        suppliers.assert_not_called()
+        self.request["СтатусЗаявки"] = "Отработана"
+        self.tick()
+        self.assertEqual(self.card[trial.SUPPLIERS], ["CO_2443", "CO_3656"])
+        self.request["СтатусЗаявки"] = "ВРаботе"
+        suppliers.return_value = (["CO_7"], [])
+        self.tick()
+        suppliers.assert_called_once()
+        self.assertEqual(self.card[trial.SUPPLIERS], ["CO_2443", "CO_3656"])
 
     def test_status_rechecked_before_move(self):
         for status in ("Поступила", "ВРаботе", "Отменена"):

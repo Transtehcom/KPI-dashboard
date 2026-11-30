@@ -156,14 +156,15 @@ def enrich(con, trial, req, api, onec):
             values[COST] = cost
     except Exception as exc:
         notes.append("Стоимость: " + type(exc).__name__)
-    try:
-        refs, unresolved = supplier_refs(onec, api, req)
-        if refs:
-            values[SUPPLIERS] = refs
-        if unresolved:
-            notes.append("Поставщики на сверке: " + ", ".join(unresolved))
-    except Exception as exc:
-        notes.append("Поставщики: " + type(exc).__name__)
+    if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS:
+        try:
+            refs, unresolved = supplier_refs(onec, api, req)
+            if refs:
+                values[SUPPLIERS] = refs
+            if unresolved:
+                notes.append("Поставщики на сверке: " + ", ".join(unresolved))
+        except Exception as exc:
+            notes.append("Поставщики: " + type(exc).__name__)
     card = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
     if str(card["CATEGORY_ID"]) != "5" or card["STAGE_ID"] != CALCULATED:
         return "Карточка вне стадии «Рассчитаны стоимость и сроки»"
