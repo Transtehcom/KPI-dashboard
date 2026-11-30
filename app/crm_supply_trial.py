@@ -9,10 +9,10 @@ from uuid import UUID
 from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import database_file, read_links, scope
-from .crm_exchange_pilot import write_item
+from .crm_exchange_pilot import amount_update, write_item
 from .crm_exchange_preview import (
     CARRIER, LOGISTICS, LOGISTICS_COMMENT, NOTICE, NUMBER, PREPARED, company_name, in_title, load_snapshot,
-    logistics_total, plan_matches,
+    GROSS_COLUMN, logistics_total, offer_gross, plan_matches,
 )
 from .crm_exchange_watch import company_ids, now
 from .onec import OneC
@@ -265,22 +265,11 @@ def reconcile_fields(con, card, last, pending):
         con.execute("UPDATE trial SET sent=?,pending='{}' WHERE id=1", (json.dumps(last, ensure_ascii=False),))
 
 
-def offer_transition(onec, trial, stage):
-    kind = trial["kind"]
-    columns = "Статус"
-    if stage == LOGISTICS_CALCULATED:
-        columns += ",СуммаДокумента" if kind == "kp" else ",Товары"
-    root = read_one(onec, DOCUMENTS[kind], trial["parent"], columns)
-    status = root.get("Статус")
+def offer_transition(kind, status, gross, stage):
     if status == "Действует":
         return OFFER_SUBMITTED, "КП направлено/лот подан"
     if stage == OFFER_PREPARED or not (status == "Черновик" or (kind == "kp" and status == "Подготавливается")):
         return None
-    if kind == "kp":
-        gross = Decimal(str(root.get("СуммаДокумента") or 0))
-    else:
-        gross = sum(Decimal(str(line.get("СуммаСНДС") or 0)) for line in root.get("Товары") or []
-                    if not line.get("Отменено"))
     if gross > 0:
         return OFFER_PREPARED, "Подготовлено КП"
     return None
@@ -316,38 +305,42 @@ def tick(con, cfg, api, onec):
             return "Переход не подтверждён. Требуется сверка"
         with con:
             con.execute("UPDATE trial SET moved=1 WHERE id=1")
-    if str(card["CATEGORY_ID"]) == "5" and card["STAGE_ID"] == OFFER_SUBMITTED:
-        return "Карточка на стадии «КП направлено/лот подан»"
     stage = card["STAGE_ID"]
-    if stage not in (CALCULATED, LOGISTICS_CALCULATED, OFFER_PREPARED) or str(card["CATEGORY_ID"]) != "5":
+    if stage not in (CALCULATED, LOGISTICS_CALCULATED, OFFER_PREPARED, OFFER_SUBMITTED) or str(card["CATEGORY_ID"]) != "5":
         return "Карточка вне стадий расчёта и подготовки КП"
     pending = json.loads(trial["pending"])
     if pending:
         reconcile_fields(con, card, json.loads(trial["sent"]), pending)
         trial = con.execute("SELECT * FROM trial WHERE id=1").fetchone()
-    message = "Проверено"
-    if stage != OFFER_PREPARED:
+    message = "Карточка на стадии «КП направлено/лот подан»" if stage == OFFER_SUBMITTED else "Проверено"
+    transition = None
+    if stage in (CALCULATED, LOGISTICS_CALCULATED):
         req = read_one(onec, DOCUMENTS["supply"], trial["ref"])
         if req.get(PARENT) != trial["parent"] or TYPES.get(req.get(PARENT + "_Type")) != trial["kind"]:
             return "Проверьте связь заявки с документом-основанием"
         transports = processed_transports(onec, trial) if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS else []
         message = enrich(con, trial, req, api, onec, transports)
-        if stage == CALCULATED and not transports:
-            return message
-    if stage == CALCULATED:
-        target, label = LOGISTICS_CALCULATED, "Рассчитана логистика"
-    else:
-        transition = offer_transition(onec, trial, stage)
-        if not transition:
-            return message
-        target, label = transition
+        if stage == CALCULATED and transports:
+            transition = LOGISTICS_CALCULATED, "Рассчитана логистика"
+    kind = trial["kind"]
+    root = read_one(onec, DOCUMENTS[kind], trial["parent"], "Статус," + GROSS_COLUMN[kind])
+    gross = offer_gross(kind, root)
+    if stage in (LOGISTICS_CALCULATED, OFFER_PREPARED):
+        transition = offer_transition(kind, root.get("Статус"), gross, stage)
+    if not transition and not amount_update(gross, card):
+        return message
     with con:
         con.execute("BEGIN IMMEDIATE")
         current = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
         if str(current["CATEGORY_ID"]) != "5" or current["STAGE_ID"] != card["STAGE_ID"]:
             return message
-        write_item(api, "crm.item.update", {"stageId": target}, trial["deal"])
-    return f"Переход на стадию «{label}». " + message
+        fields = amount_update(gross, current)
+        if transition:
+            fields["stageId"] = transition[0]
+            message = f"Переход на стадию «{transition[1]}». " + message
+        if fields:
+            write_item(api, "crm.item.update", fields, trial["deal"])
+    return message
 
 
 def schema(con):

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, read_links, scope
-from .crm_exchange_pilot import company_ids, payload, write_item
+from .crm_exchange_pilot import AMOUNT_ITEM_KEYS, company_ids, payload, write_item
 from .crm_exchange_preview import (
     LOGISTICS, NOTICE, NUMBER, PREPARED, SALE, load_snapshot, plan_matches,
 )
@@ -79,7 +79,8 @@ def reserve(con, kind, doc, company, fields):
 
 CARD_KEYS = {"stageId": "STAGE_ID", "categoryId": "CATEGORY_ID", "title": "TITLE",
              "assignedById": "ASSIGNED_BY_ID", "companyId": "COMPANY_ID", "begindate": "BEGINDATE",
-             "originId": "ORIGIN_ID", "originatorId": "ORIGINATOR_ID"}
+             "originId": "ORIGIN_ID", "originatorId": "ORIGINATOR_ID",
+             **{item: card for card, item in AMOUNT_ITEM_KEYS.items()}}
 
 
 def equivalent(field, actual, expected):
@@ -88,7 +89,7 @@ def equivalent(field, actual, expected):
             return dt.datetime.fromisoformat(actual).date() == dt.date.fromisoformat(expected)
         except (TypeError, ValueError):
             return False
-    if field in (SALE, LOGISTICS):
+    if field in (SALE, LOGISTICS, "opportunity"):
         try:
             return float(actual) == float(expected)
         except (ValueError, TypeError):

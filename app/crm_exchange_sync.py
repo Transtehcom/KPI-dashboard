@@ -7,13 +7,16 @@ import os
 import sqlite3
 import tempfile
 from contextlib import closing
+from uuid import UUID
 
 from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, scope
-from .crm_exchange_pilot import IntakeReview, payload, write_item
-from .crm_exchange_preview import NOTICE, NUMBER, PREPARED, load_snapshot, plan_matches
+from .crm_exchange_pilot import IntakeReview, amount_update, payload, write_item
+from .crm_exchange_preview import GROSS_COLUMN, NOTICE, NUMBER, PREPARED, load_snapshot, offer_gross, plan_matches
 from .crm_exchange_watch import CARD_KEYS, documents, equivalent, now
+from .onec import OneC
+from .onec_operations import DOCUMENTS, _pages
 
 
 REPORT = "crm-exchange-live.html"
@@ -139,6 +142,41 @@ def verify(con, api, key, namespace):
         con.execute("UPDATE sync_docs SET state='done',deal=?,changed=? WHERE kind=? AND ref=?", (target, now(), *key))
 
 
+def linked_amounts(onec, kind, refs):
+    for start in range(0, len(refs), 25):
+        clause = " or ".join(f"Ref_Key eq guid'{UUID(ref)}'" for ref in refs[start:start + 25])
+        for doc in _pages(onec, DOCUMENTS[kind], {"$select": "Ref_Key," + GROSS_COLUMN[kind],
+                          "$filter": f"DeletionMark eq false and ({clause})"}):
+            yield doc["Ref_Key"], offer_gross(kind, doc)
+
+
+def refresh_amounts(con, cfg, api, namespace, errors):
+    onec = OneC(cfg["onec"])
+    for kind in GROSS_COLUMN:
+        linked = {ref: (deal, number) for ref, deal, number in
+                  con.execute("""SELECT d.ref,d.deal,d.number FROM sync_docs d JOIN links l
+                        ON l.kind=d.kind AND l.ref=d.ref AND l.deal=d.deal
+                        WHERE l.scope=? AND d.kind=? AND d.state='done'""", (namespace, kind))}
+        try:
+            for ref, gross in linked_amounts(onec, kind, list(linked)):
+                if gross <= 0:
+                    continue
+                deal, number = linked[ref]
+                try:
+                    card = api.call("crm.deal.get", {"id": deal})["result"]
+                    if str(card["CATEGORY_ID"]) == "5":
+                        if (card.get(NUMBER) or "").strip().casefold() not in ("", number.casefold()):
+                            errors.append(f"Сумма сделки {deal}: изменился номер документа")
+                            continue
+                        fields = amount_update(gross, card)
+                        if fields:
+                            write_item(api, "crm.item.update", fields, deal)
+                except Exception as exc:
+                    errors.append(f"Сумма сделки {deal}: {type(exc).__name__}")
+        except Exception as exc:
+            errors.append(f"Суммы 1С {kind}: {type(exc).__name__}")
+
+
 def tick(con, cfg):
     namespace = scope(cfg)
     run = con.execute("SELECT scope FROM sync_run WHERE id=1").fetchone()
@@ -153,6 +191,7 @@ def tick(con, cfg):
                         ((*key, d["Number"].strip(), now()) for key, d in headers.items() if key not in known))
     api = Bitrix24({**cfg["bitrix24"], "request_attempts": 1})
     errors = []
+    refresh_amounts(con, cfg, api, namespace, errors)
     for kind, ref, state in con.execute("SELECT kind,ref,state FROM sync_docs WHERE state IN ('verify','new') ORDER BY rowid").fetchall():
         key = (kind, ref)
         try:

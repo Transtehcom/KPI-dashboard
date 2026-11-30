@@ -9,12 +9,20 @@ from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, read_links, scope
 from .crm_exchange_preview import (
-    MANAGER_FIELD, NOTICE, NUMBER, PREPARED, company_name, load_snapshot, plan_matches, proposed_values,
+    MANAGER_FIELD, NOTICE, NUMBER, PREPARED, company_name, load_snapshot, offer_amount_fields, plan_matches, proposed_values,
 )
 
 
 class IntakeReview(ValueError):
     """The intake cannot be applied without choosing a business value."""
+
+
+AMOUNT_ITEM_KEYS = {"OPPORTUNITY": "opportunity", "CURRENCY_ID": "currencyId",
+                    "IS_MANUAL_OPPORTUNITY": "isManualOpportunity"}
+
+
+def amount_update(gross, card):
+    return {AMOUNT_ITEM_KEYS[key]: value for key, value in offer_amount_fields(gross, card).items()}
 
 
 def company_ids(api, doc):
@@ -47,7 +55,7 @@ def payload(api, kind, doc, group, deal, definitions, visible):
     changes, notes = proposed_values(kind, doc, deal, definitions, visible)
     if notes:
         raise IntakeReview(" ".join(notes))
-    item_keys = {"STAGE_ID": "stageId", "BEGINDATE": "begindate"}
+    item_keys = {"STAGE_ID": "stageId", "BEGINDATE": "begindate", **AMOUNT_ITEM_KEYS}
     fields = {item_keys.get(key, key): value for key, _, value in changes}
     current = deal or {}
     company = doc.get("crm_company_id")

@@ -1,8 +1,10 @@
 import sqlite3
 import unittest
+from decimal import Decimal
 from unittest.mock import Mock, patch
 
 from app import crm_exchange_sync as sync
+from app.crm_exchange_sync import linked_amounts
 from app.crm_exchange_links import open_links
 from app.crm_exchange_preview import NUMBER, PREPARED, STATUS
 
@@ -20,6 +22,8 @@ class SyncTest(unittest.TestCase):
                        "SECOND_NAME": "Владимировна"}]
         self.headers = {(kind, kind): {**self.doc, "Ref_Key": kind} for kind in ("kp", "tender")}
         self.start_patch("documents", return_value=self.headers)
+        self.start_patch("linked_amounts", side_effect=lambda onec, kind, refs:
+                         [(ref, sync.offer_gross(kind, self.headers[kind, ref])) for ref in refs])
         sync.initialize(self.con, self.cfg)
         self.headers["kp", "new"] = self.doc
         self.deals = []
@@ -64,7 +68,42 @@ class SyncTest(unittest.TestCase):
         return {"result": {"item": {"id": 44}}}
 
     def run_tick(self):
-        sync.tick(self.con, self.cfg)
+        return sync.tick(self.con, self.cfg)
+
+    def test_amount_on_intake_and_later_updates_without_stage_change(self):
+        self.doc["СуммаДокумента"] = "2417375.10"
+        self.assertTrue(self.run_tick())
+        card = self.deals[0]
+        self.assertEqual((card["OPPORTUNITY"], card["CURRENCY_ID"]), ("2417375.10", "RUB"))
+        card["CURRENCY_ID"] = "USD"
+        self.assertTrue(self.run_tick())
+        self.assertEqual(card["CURRENCY_ID"], "RUB")
+        self.doc["СуммаДокумента"] = "3000000.18"
+        self.assertTrue(self.run_tick())
+        self.assertTrue(self.run_tick())
+        self.doc["СуммаДокумента"] = 0
+        self.assertTrue(self.run_tick())
+        self.assertEqual((card["OPPORTUNITY"], self.updates, card["STAGE_ID"]), ("3000000.18", 2, PREPARED))
+
+    def test_linked_tender_loads_gross_from_active_lines(self):
+        ref = "10000000-0000-4000-8000-000000000001"
+        root = {"Ref_Key": ref, "СуммаДокумента": 0, "Товары": [
+            {"СуммаСНДС": "100.10"}, {"СуммаСНДС": "245.97"}, {"СуммаСНДС": "99", "Отменено": True}]}
+        with patch.object(sync, "_pages", return_value=[root]) as pages:
+            self.assertEqual(list(linked_amounts(None, "tender", [ref])), [(ref, Decimal("346.07"))])
+        self.assertIn("Товары", pages.call_args.args[2]["$select"])
+        self.assertIn(ref, pages.call_args.args[2]["$filter"])
+
+    def test_amount_appearing_after_submission_keeps_current_stage(self):
+        self.assertTrue(self.run_tick())
+        card = self.deals[0]
+        card["STAGE_ID"] = "C5:UC_39RB33"
+        self.assertNotIn("OPPORTUNITY", card)
+        self.doc["СуммаДокумента"] = "47000.99"
+        self.assertTrue(self.run_tick())
+        self.assertTrue(self.run_tick())
+        self.assertEqual((card["STAGE_ID"], card["OPPORTUNITY"], card["CURRENCY_ID"], self.updates),
+                         ("C5:UC_39RB33", "47000.99", "RUB", 1))
 
     def test_only_new_and_lost_create_reply_is_reconciled_without_second_add(self):
         self.doc["Статус"] = "Действует"

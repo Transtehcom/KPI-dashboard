@@ -2,6 +2,7 @@ import sqlite3
 import unittest
 from unittest.mock import Mock, patch
 from app.crm_exchange_preview import LOGISTICS
+from app.crm_exchange_watch import CARD_KEYS
 
 from app import crm_supply_trial as trial
 
@@ -28,7 +29,7 @@ class SupplyTrialTest(unittest.TestCase):
         def update(api, method, fields, deal):
             self.assertEqual((method, deal), ("crm.item.update", 123))
             self.writes.append(fields.copy())
-            self.card.update({("STAGE_ID" if k == "stageId" else k): v for k, v in fields.items()})
+            self.card.update({CARD_KEYS.get(k, k): v for k, v in fields.items()})
         self.update = self.patch("write_item", side_effect=update)
 
     def patch(self, name, **kwargs):
@@ -169,6 +170,13 @@ class SupplyTrialTest(unittest.TestCase):
                     self.tick()
                     self.tick()
                     self.assertEqual(self.writes, [{"stageId": "C5:UC_39RB33"}])
+                    if kind == "tender":
+                        root["Товары"] = [{"СуммаСНДС": 311}, {"СуммаСНДС": 500, "Отменено": True}]
+                        self.tick()
+                        self.tick()
+                        self.assertEqual(len(self.writes), 2)
+                        self.assertEqual(self.writes[-1], {"opportunity": "311.00", "currencyId": "RUB",
+                                                           "isManualOpportunity": "Y"})
                     self.card["STAGE_ID"] = "C5:UC_JMQI3Q"
                     self.tick()
                     self.assertEqual(self.card["STAGE_ID"], "C5:UC_JMQI3Q")
@@ -187,6 +195,7 @@ class SupplyTrialTest(unittest.TestCase):
                     return {k: root[k] for k in columns.split(",") if k in root}
                 with patch.object(trial, "read_one", side_effect=read):
                     self.card["STAGE_ID"] = trial.LOGISTICS_CALCULATED
+                    self.card["OPPORTUNITY"] = 0
                     self.writes.clear()
                     self.tick()
                     self.assertFalse(self.writes)
@@ -196,7 +205,9 @@ class SupplyTrialTest(unittest.TestCase):
                         root["Товары"][0]["СуммаСНДС"] = 2416.94
                     self.tick()
                     self.tick()
-                    self.assertEqual(self.writes, [{"stageId": "C5:FINAL_INVOICE"}])
+                    self.assertEqual(self.writes, [{"stageId": "C5:FINAL_INVOICE", "currencyId": "RUB",
+                                                    "opportunity": "2417375.10" if kind == "kp" else "2416.94",
+                                                    "isManualOpportunity": "Y"}])
                     root["Статус"] = "Действует"
                     self.tick()
                     self.tick()
