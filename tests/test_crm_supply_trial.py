@@ -146,6 +146,32 @@ class SupplyTrialTest(unittest.TestCase):
         self.assertEqual(self.update.call_count, 1)
         self.assertEqual(self.con.execute("SELECT moved FROM trial").fetchone()[0], 1)
 
+    def test_offer_prepared_uses_status_of_bound_kp_or_tender(self):
+        self.tick()
+        for kind in ("kp", "tender"):
+            with self.subTest(kind=kind):
+                self.request["ДокументОснования_Type"] = "StandardODATA." + trial.DOCUMENTS[kind]
+                with self.con:
+                    self.con.execute("UPDATE trial SET kind=?", (kind,))
+                root = {"Статус": "Черновик"}
+                def read(onec, entity, ref, columns=None):
+                    if entity == trial.DOCUMENTS["supply"]:
+                        return self.request
+                    self.assertEqual((entity, ref, columns), (trial.DOCUMENTS[kind], "parent", "Статус"))
+                    return root
+                with patch.object(trial, "read_one", side_effect=read):
+                    self.card["STAGE_ID"] = trial.LOGISTICS_CALCULATED
+                    self.tick()
+                    self.assertEqual(self.card["STAGE_ID"], trial.LOGISTICS_CALCULATED)
+                    root["Статус"] = "Действует"
+                    self.writes.clear()
+                    self.tick()
+                    self.tick()
+                    self.assertEqual(self.writes, [{"stageId": "C5:FINAL_INVOICE"}])
+                    self.card["STAGE_ID"] = "C5:UC_39RB33"
+                    self.tick()
+                    self.assertEqual(self.card["STAGE_ID"], "C5:UC_39RB33")
+
     def test_transport_carrier_from_checked_rows_only(self):
         company = {"ID": "2657", "TITLE": "Деловые линии, ООО"}
         field = "UF_CRM_TTK_CARRIERS"
