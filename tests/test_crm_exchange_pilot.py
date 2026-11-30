@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 from app.crm_exchange_links import bind, open_links
 from app.crm_exchange_pilot import apply_one, payload
-from app.crm_exchange_preview import NUMBER, STATUS, plan_matches
+from app.crm_exchange_preview import NOTICE, NUMBER, STATUS, plan_matches
 
 
 class PilotTest(unittest.TestCase):
@@ -21,6 +21,7 @@ class PilotTest(unittest.TestCase):
             [{"ID": "12", "LAST_NAME": "Иванова", "NAME": "Елена", "ACTIVE": True}]
             if method == "user.get" else self.hits)
         self.fields = {NUMBER: {"type": "string"}, "STAGE_ID": {}, STATUS: {"type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}}
+        self.fields[NOTICE] = {"type": "string"}
         self.deal = {"ID": "1119", "CATEGORY_ID": "5", "STAGE_ID": "C5:PREPARATION", NUMBER: None,
                      "TITLE": "т926 - Опоры", "ASSIGNED_BY_ID": "12", "COMPANY_ID": "3"}
 
@@ -90,6 +91,23 @@ class PilotTest(unittest.TestCase):
         fields = payload(self.api, "tender", self.doc, [], self.deal, self.fields, self.fields)
         self.assertNotIn("title", fields)
         self.assertNotIn("assignedById", fields)
+
+    def test_notice_number_is_sent_only_when_creating_a_tender_with_a_notice(self):
+        self.doc.update(Number="Т-000937", НомерИзвещения="ГП647258")
+        self.api.call.return_value = {"result": {"item": {"id": 1119}}}
+        self.apply("Создать", [], company_id=3)
+        sent = self.api.call.call_args.args[1]["fields"]
+        self.assertEqual(sent[NOTICE], "ГП647258")
+        self.assertEqual(sent[NUMBER], "Т-000937")
+
+        self.deal.update(STAGE_ID="C5:NEW")
+        for existing in (None, "Тендерплан-001"):
+            self.deal[NOTICE] = existing
+            self.assertNotIn(NOTICE, payload(self.api, "tender", self.doc, [], self.deal, self.fields, self.fields))
+        self.doc.update(Менеджер=self.doc["ВедущийМенеджер"])
+        self.assertNotIn(NOTICE, payload(self.api, "kp", self.doc, [], None, self.fields, self.fields))
+        self.doc["НомерИзвещения"] = "  "
+        self.assertNotIn(NOTICE, payload(self.api, "tender", self.doc, [], None, self.fields, self.fields))
 
     def test_related_supply_request_does_not_change_initial_status(self):
         self.fields[STATUS]["items"].append({"VALUE": "Поступила", "ID": "417"})

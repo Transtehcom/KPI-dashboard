@@ -173,7 +173,7 @@ def logistics_total(row):
     return None
 
 
-def proposed_values(doc, related, deal, definitions, visible):
+def proposed_values(kind, doc, deal, definitions, visible):
     if deal and deal["STAGE_ID"] not in ("C5:NEW", PREPARED):
         return [], ["Сделка уже на другой стадии"]
     number = (doc.get("Number") or "").strip()
@@ -205,13 +205,20 @@ def proposed_values(doc, related, deal, definitions, visible):
         if not start_date or start_date == dt.date.min:
             return [], ["Проверьте дату документа в 1С для заполнения поля «Дата начала»"]
         changes.append(("BEGINDATE", None, start_date.isoformat()))
+        if kind == "tender":
+            notice = (doc.get("НомерИзвещения") or "").strip()
+            if notice:
+                field = definitions.get(NOTICE, {})
+                if field.get("type") != "string" or field.get("isMultiple") or field.get("isReadOnly"):
+                    return [], ["Проверьте доступность текстового поля «Номер тендера» для записи"]
+                changes.append((NOTICE, None, notice))
     if not deal or deal["STAGE_ID"] == "C5:NEW":
         changes.append(("STAGE_ID", (deal or {}).get("STAGE_ID"), PREPARED))
     return changes, []
 
 
-def proposed_fields(doc, related, deal, definitions, visible):
-    raw, notes = proposed_values(doc, related, deal, definitions, visible)
+def proposed_fields(kind, doc, deal, definitions, visible):
+    raw, notes = proposed_values(kind, doc, deal, definitions, visible)
     changes = []
     for key, old, new in raw:
         label = definitions[key].get("formLabel") or definitions[key]["title"]
@@ -231,6 +238,8 @@ FIELD_MAP = [
      "Ref_Key связывает документ со сделкой. На стадии «Заявка обработана» статус передаётся по ID варианта списка."),
     ("Тендер/№ КП", "Number", NUMBER,
      "Полный номер документа 1С при первом сохранении, включая черновик. Расхождение с уже заполненным номером — на сверку."),
+    ("Номер тендера", "Тендер → Номер извещения", NOTICE,
+     "Заполняется при создании новой сделки по тендеру, если в 1С указан номер извещения."),
     ("Статус 1С", "Начальное значение при создании или переходе", STATUS,
      "При входе на стадию «Заявка обработана» выбирается вариант списка «Черновик»."),
     ("Номенклатура и количество", "Заявка ОС → ТаблицаТовары → Номенклатура_Key, Количество", "",
@@ -394,7 +403,7 @@ def report(snapshot, start, end, links=None):
                               table(["Заявка ОС", "Номенклатура", "Количество", "Цена без НДС",
                                      "Сумма без НДС", "Срок, дней"], items) + "</details>")
         if action != "Проверить":
-            changes, notes = proposed_fields(doc, group, candidates[0] if candidates else None, definitions, visible)
+            changes, notes = proposed_fields(kind, doc, candidates[0] if candidates else None, definitions, visible)
             detail.append(table(["Поле", "Сейчас в Б24", "После обмена"], changes) if changes else "<p>Расхождений по проверенным полям нет.</p>")
             for note in notes:
                 detail.append("<p>" + html.escape(note) + "</p>")

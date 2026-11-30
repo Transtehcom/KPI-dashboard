@@ -44,7 +44,7 @@ def manager_id(api, kind, doc):
 
 
 def payload(api, kind, doc, group, deal, definitions, visible):
-    changes, notes = proposed_values(doc, group, deal, definitions, visible)
+    changes, notes = proposed_values(kind, doc, deal, definitions, visible)
     if notes:
         raise IntakeReview(" ".join(notes))
     item_keys = {"STAGE_ID": "stageId", "BEGINDATE": "begindate"}

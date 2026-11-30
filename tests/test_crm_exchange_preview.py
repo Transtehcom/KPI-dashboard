@@ -46,8 +46,8 @@ class PreviewMatching(unittest.TestCase):
         fields[STATUS] = {"title": "Статус", "type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}
         doc = {**self.doc, "Статус": "Черновик"}
         later = {**self.deal, "STAGE_ID": "C5:UC_39RB33", STATUS: "417"}
-        changes, notes = proposed_fields(doc, [], later, fields, set(fields))
+        changes, notes = proposed_fields("kp", doc, later, fields, set(fields))
         self.assertEqual(changes, [])
         self.assertTrue(notes)
-        changes, _ = proposed_fields(doc, [], {**later, "STAGE_ID": "C5:NEW", STATUS: None}, fields, set(fields))
+        changes, _ = proposed_fields("kp", doc, {**later, "STAGE_ID": "C5:NEW", STATUS: None}, fields, set(fields))
         self.assertIn(("STAGE_ID", "Обработка заявки", "Заявка обработана"), changes)
