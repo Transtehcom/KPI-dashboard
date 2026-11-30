@@ -210,6 +210,14 @@ def proposed_values(doc, related, deal, definitions, visible):
     changes = [] if current == ids[0] else [(STATUS, current or None, ids[0])]
     if not saved_number:
         changes.append((NUMBER, None, number))
+    if deal is None:
+        try:
+            start_date = dt.datetime.fromisoformat(doc.get("Date") or "").date()
+        except (TypeError, ValueError):
+            start_date = None
+        if not start_date or start_date == dt.date.min:
+            return [], ["Проверьте дату документа в 1С для заполнения поля «Дата начала»"]
+        changes.append(("BEGINDATE", None, start_date.isoformat()))
     if not deal or deal["STAGE_ID"] == "C5:NEW":
         changes.append(("STAGE_ID", (deal or {}).get("STAGE_ID"), PREPARED))
     return changes, []
@@ -230,6 +238,8 @@ def proposed_fields(doc, related, deal, definitions, visible):
 # The sales funnel attachment on the Holst board distinguishes manual fields from
 # integration fields. A plausible label is insufficient to approve a conversion.
 FIELD_MAP = [
+    ("Дата начала", "Дата КП или дата создания тендера", "BEGINDATE",
+     "При создании сделки передаётся календарная дата из 1С. При переходе сделки Тендерплана сохраняется её дата начала."),
     ("Первое сохранение КП или тендера", "Ref_Key", "",
      "Ref_Key связывает документ со сделкой. На стадии «Заявка обработана» статус передаётся по ID варианта списка."),
     ("Тендер/№ КП", "Number", NUMBER,

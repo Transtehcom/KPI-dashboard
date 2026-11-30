@@ -47,7 +47,8 @@ def payload(api, kind, doc, group, deal, definitions, visible):
     changes, notes = proposed_values(doc, group, deal, definitions, visible)
     if notes:
         raise IntakeReview(" ".join(notes))
-    fields = {("stageId" if key == "STAGE_ID" else key): value for key, _, value in changes}
+    item_keys = {"STAGE_ID": "stageId", "BEGINDATE": "begindate"}
+    fields = {item_keys.get(key, key): value for key, _, value in changes}
     current = deal or {}
     company = doc.get("crm_company_id")
     existing = str(current.get("COMPANY_ID") or "0")

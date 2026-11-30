@@ -56,6 +56,8 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(method, "crm.item.update")
             self.updates += 1
         self.deals[0].update({sync.CARD_KEYS.get(k, k): v for k, v in params["fields"].items()})
+        if "begindate" in params["fields"]:
+            self.deals[0]["BEGINDATE"] = params["fields"]["begindate"] + "T00:00:00+03:00"
         if self.lost_reply:
             raise TimeoutError()
         return {"result": {"item": {"id": 44}}}
@@ -64,6 +66,7 @@ class SyncTest(unittest.TestCase):
         sync.tick(self.con, self.cfg)
 
     def test_only_new_and_lost_create_reply_is_reconciled_without_second_add(self):
+        self.doc["Date"] = "2026-11-12T17:00:12"
         self.lost_reply = True
         self.run_tick()
         self.run_tick()
@@ -73,7 +76,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM sync_docs WHERE state='baseline'").fetchone()[0], 2)
         self.assertEqual(self.deals[0]["STAGE_ID"], PREPARED)
         fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.add")
-        self.assertEqual(set(fields), {NUMBER, STATUS, "title", "companyId", "assignedById", "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(set(fields), {NUMBER, STATUS, "title", "companyId", "assignedById", "categoryId", "stageId", "originatorId", "originId", "begindate"})
+        self.assertEqual(fields["begindate"], "2026-11-12")
         self.assertEqual(fields["title"], "КП-1")
         self.assertEqual(fields[NUMBER], self.doc["Number"].strip())
         self.assertEqual(fields["companyId"], 3)
@@ -84,12 +88,14 @@ class SyncTest(unittest.TestCase):
 
     def test_unique_existing_deal_moves_only_from_initial_stage(self):
         self.deals.append({"ID": "44", "TITLE": "КП-1", "COMPANY_ID": 3, "CATEGORY_ID": 5,
+                           "BEGINDATE": "2026-11-01",
                            "STAGE_ID": "C5:NEW", "DATE_CREATE": self.doc["Date"]})
         self.run_tick()
         self.run_tick()
         self.assertEqual((self.adds, self.updates), (0, 1))
         fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.update")
         self.assertEqual(fields, {"stageId": PREPARED, STATUS: "413", NUMBER: "КП-1"})
+        self.assertEqual(self.deals[0]["BEGINDATE"], "2026-11-01")
 
     def test_unmapped_status_goes_to_review_without_writes(self):
         self.doc["Статус"] = "Неизвестное состояние"
