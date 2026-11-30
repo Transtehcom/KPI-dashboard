@@ -21,6 +21,7 @@ from .onec_operations import DOCUMENTS, EMPTY, TYPES, _pages
 
 CALCULATED = "C5:PREPAYMENT_INVOICE"
 LOGISTICS_CALCULATED = "C5:EXECUTING"
+OFFER_PREPARED = "C5:FINAL_INVOICE"
 PROCESSED_REQUEST_STATUS = "Отработана"
 COST = "UF_CRM_1791189254"
 SUPPLIERS = "UF_CRM_1791189003"
@@ -293,6 +294,8 @@ def tick(con, cfg, api, onec):
             return "Переход не подтверждён. Требуется сверка"
         with con:
             con.execute("UPDATE trial SET moved=1 WHERE id=1")
+    if str(card["CATEGORY_ID"]) == "5" and card["STAGE_ID"] == OFFER_PREPARED:
+        return "Карточка на стадии «Подготовлено КП»"
     if card["STAGE_ID"] not in (CALCULATED, LOGISTICS_CALCULATED) or str(card["CATEGORY_ID"]) != "5":
         return "Карточка вне стадий расчёта стоимости и логистики"
     pending = json.loads(trial["pending"])
@@ -304,14 +307,22 @@ def tick(con, cfg, api, onec):
         return "Проверьте связь заявки с документом-основанием"
     transports = processed_transports(onec, trial) if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS else []
     message = enrich(con, trial, req, api, onec, transports)
-    if card["STAGE_ID"] == CALCULATED and transports:
-        with con:
-            con.execute("BEGIN IMMEDIATE")
-            current = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
-            if str(current["CATEGORY_ID"]) == "5" and current["STAGE_ID"] == CALCULATED:
-                write_item(api, "crm.item.update", {"stageId": LOGISTICS_CALCULATED}, trial["deal"])
-                return "Переход на стадию «Рассчитана логистика». " + message
-    return message
+    if card["STAGE_ID"] == LOGISTICS_CALCULATED:
+        root = read_one(onec, DOCUMENTS[trial["kind"]], trial["parent"], "Статус")
+        if root.get("Статус") != "Действует":
+            return message
+        target, label = OFFER_PREPARED, "Подготовлено КП"
+    elif transports:
+        target, label = LOGISTICS_CALCULATED, "Рассчитана логистика"
+    else:
+        return message
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        current = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
+        if str(current["CATEGORY_ID"]) != "5" or current["STAGE_ID"] != card["STAGE_ID"]:
+            return message
+        write_item(api, "crm.item.update", {"stageId": target}, trial["deal"])
+    return f"Переход на стадию «{label}». " + message
 
 
 def schema(con):
