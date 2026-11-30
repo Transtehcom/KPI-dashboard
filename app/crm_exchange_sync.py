@@ -13,7 +13,7 @@ from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, scope
 from .crm_exchange_pilot import IntakeReview, amount_update, payload, write_item
-from .crm_exchange_preview import OFFER_COLUMNS, NOTICE, NUMBER, PREPARED, load_offer_vat_rates, load_snapshot, plan_matches
+from .crm_exchange_preview import OFFER_COLUMNS, NOTICE, NUMBER, PREPARED, load_snapshot, plan_matches
 from .crm_exchange_watch import CARD_KEYS, documents, equivalent, now
 from .onec import OneC
 from .onec_operations import DOCUMENTS, _pages
@@ -147,7 +147,6 @@ def linked_amounts(onec, kind, refs):
         clause = " or ".join(f"Ref_Key eq guid'{UUID(ref)}'" for ref in refs[start:start + 25])
         docs = _pages(onec, DOCUMENTS[kind], {"$select": "Ref_Key," + OFFER_COLUMNS[kind],
                       "$filter": f"DeletionMark eq false and ({clause})"})
-        load_offer_vat_rates(onec, kind, docs)
         for doc in docs:
             yield doc["Ref_Key"], doc
 

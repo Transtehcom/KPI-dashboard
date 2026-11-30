@@ -26,13 +26,13 @@ LOGISTICS = "UF_CRM_1791189298"
 LOGISTICS_COMMENT = "UF_CRM_1791190267"
 CARRIER = "UF_CRM_TTK_CARRIERS"
 SALE = "UF_CRM_1792067012"
-UNIT_COST = "UF_CRM_1792066997"
+PURCHASE_TOTAL = "UF_CRM_1792066997"
 ORDER = "UF_CRM_1792392492045"
 PREPARED = "C5:PREPARATION"
 LABEL = {"kp": "КП", "tender": "Тендер", "supply": "Заявка ОС",
          "transport": "Расчёт ТР", "order": "Заказ клиента"}
 MANAGER_FIELD = {"tender": "ВедущийМенеджер", "kp": "Менеджер"}
-OFFER_COLUMNS = {"kp": "СуммаДокумента,ЦенаВключаетНДС,Товары", "tender": "Товары"}
+OFFER_COLUMNS = {"kp": "СуммаДокумента,Товары", "tender": "Товары"}
 
 
 def offer_gross(kind, doc):
@@ -51,35 +51,14 @@ def offer_amount_fields(gross, card):
     return {"OPPORTUNITY": format(gross, ".2f"), "CURRENCY_ID": "RUB", "IS_MANUAL_OPPORTUNITY": "Y"}
 
 
-def load_offer_vat_rates(onec, kind, docs):
-    inclusive = [doc for doc in docs if kind == "kp" and doc.get("ЦенаВключаетНДС")]
-    if inclusive:
-        rates = {row["Ref_Key"]: Decimal(str(row["Ставка"])) for row in _pages(
-            onec, "Catalog_СтавкиНДС", {"$select": "Ref_Key,Ставка"}) if row.get("Ставка") is not None}
-        for doc in inclusive:
-            doc["_vat_rates"] = rates
-
-
 def offer_fields(kind, doc, card):
     fields = offer_amount_fields(offer_gross(kind, doc), card)
     lines = [line for line in doc.get("Товары") or [] if not line.get("Отменено")]
-    for key, column in ((SALE, "Цена"), (UNIT_COST, "ЦенаЗакупа")):
-        prices = set()
-        for line in lines:
-            price = Decimal(str(line.get(column) or 0))
-            if price <= 0:
-                break
-            if key == SALE and kind == "kp" and doc.get("ЦенаВключаетНДС"):
-                rate = doc.get("_vat_rates", {}).get(line.get("СтавкаНДС"))
-                if rate is None:
-                    break
-                price = price / (1 + rate / 100)
-            prices.add(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
-        else:
-            if len(prices) == 1:
-                price = prices.pop()
-                if price > 0 and Decimal(str(card.get(key) or 0)) != price:
-                    fields[key] = format(price, ".2f")
+    for key, column in ((SALE, "Сумма"), (PURCHASE_TOTAL, "СуммаЗакупа")):
+        total = sum((Decimal(str(line.get(column) or 0)) for line in lines), Decimal(0))
+        total = total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if total > 0 and Decimal(str(card.get(key) or 0)) != total:
+            fields[key] = format(total, ".2f")
     return fields
 
 
@@ -202,7 +181,6 @@ def load_snapshot(cfg, start, end, *, include_related=True):
             select += ",НомерИзвещения,Наименование,СуммаДокумента"
         rows = _pages(onec, DOCUMENTS[kind], {"$select": select, "$expand": f"Клиент,Валюта,{manager},Контрагент",
                        "$filter": "DeletionMark eq false and " + _period(start, end)})
-        load_offer_vat_rates(onec, kind, rows)
         roots.extend((kind, row) for row in rows)
     definitions = b24.call("crm.deal.fields")["result"]
     layouts = {}
@@ -210,7 +188,7 @@ def load_snapshot(cfg, start, end, *, include_related=True):
         layout = b24.call("crm.deal.details.configuration.get", {"scope": "C", "extras": {"dealCategoryId": category}})["result"]
         layouts[category] = {field["name"] for section in layout for field in section.get("elements", [])}
     fields = ["ID", "TITLE", "ASSIGNED_BY_ID", "CATEGORY_ID", "STAGE_ID", "COMPANY_ID", "DATE_CREATE",
-              "OPPORTUNITY", "CURRENCY_ID", "IS_MANUAL_OPPORTUNITY", NUMBER, NOTICE, STATUS, LOGISTICS, SALE, UNIT_COST, ORDER]
+              "OPPORTUNITY", "CURRENCY_ID", "IS_MANUAL_OPPORTUNITY", NUMBER, NOTICE, STATUS, LOGISTICS, SALE, PURCHASE_TOTAL, ORDER]
     deals = b24.list_all("crm.deal.list", {"select": fields, "order": {"ID": "ASC"}})
     companies = {}
     identify_companies(b24, roots, companies)
@@ -315,8 +293,8 @@ FIELD_MAP = [
      "Текст из отработанной заявки переносится с сохранением переносов строк."),
     ("Стоимость логистики (с НДС)", "Заявка на расчёт ТР → РезультатыРасчета → СтоимостьСНДС", LOGISTICS,
      "Отработанная заявка. Отмеченные строки суммируются, единственная строка однозначна. Несколько вариантов без отметки — на сверку."),
-    ("Цена продажи", "КП или тендер → Товары → Цена (без НДС)", SALE, "Цена за единицу товара."),
-    ("Себестоимость", "КП или тендер → Товары → Цена закупа", UNIT_COST, "Закупочная цена за единицу товара."),
+    ("Цена продажи", "КП или тендер → Товары → Сумма", SALE, "Итог по всем неотменённым строкам."),
+    ("Себестоимость", "КП или тендер → Товары → Сумма закупа", PURCHASE_TOTAL, "Итог закупа по всем неотменённым строкам."),
     ("Согласовано клиентом", "Событие согласования клиента; для тендера дополнительно результат площадки", STATUS,
      "Поле CRM поддерживает значение. Источник факта согласования и результат площадки требуют проверки."),
     ("Реквизиты договора", "ЗаказКлиента.Договор_Key", "",

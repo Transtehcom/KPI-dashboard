@@ -12,7 +12,7 @@ from .crm_exchange_links import database_file, read_links, scope
 from .crm_exchange_pilot import amount_update, write_item
 from .crm_exchange_preview import (
     CARRIER, LOGISTICS, LOGISTICS_COMMENT, NOTICE, NUMBER, PREPARED, company_name, in_title, load_snapshot,
-    OFFER_COLUMNS, load_offer_vat_rates, logistics_total, offer_gross, plan_matches,
+    OFFER_COLUMNS, logistics_total, offer_gross, plan_matches,
 )
 from .crm_exchange_watch import company_ids, now
 from .onec import OneC
@@ -324,7 +324,6 @@ def tick(con, cfg, api, onec):
             transition = LOGISTICS_CALCULATED, "Рассчитана логистика"
     kind = trial["kind"]
     root = read_one(onec, DOCUMENTS[kind], trial["parent"], "Статус," + OFFER_COLUMNS[kind])
-    load_offer_vat_rates(onec, kind, [root])
     gross = offer_gross(kind, root)
     if stage in (LOGISTICS_CALCULATED, OFFER_PREPARED):
         transition = offer_transition(kind, root.get("Статус"), gross, stage)

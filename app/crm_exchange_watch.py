@@ -16,7 +16,7 @@ from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, read_links, scope
 from .crm_exchange_pilot import AMOUNT_ITEM_KEYS, company_ids, payload, write_item
 from .crm_exchange_preview import (
-    LOGISTICS, NOTICE, NUMBER, PREPARED, SALE, UNIT_COST, load_snapshot, plan_matches,
+    LOGISTICS, NOTICE, NUMBER, PREPARED, SALE, PURCHASE_TOTAL, load_snapshot, plan_matches,
 )
 from .onec import OneC
 from .onec_operations import DOCUMENTS, _pages
@@ -89,7 +89,7 @@ def equivalent(field, actual, expected):
             return dt.datetime.fromisoformat(actual).date() == dt.date.fromisoformat(expected)
         except (TypeError, ValueError):
             return False
-    if field in (SALE, UNIT_COST, LOGISTICS, "opportunity"):
+    if field in (SALE, PURCHASE_TOTAL, LOGISTICS, "opportunity"):
         try:
             return float(actual) == float(expected)
         except (ValueError, TypeError):

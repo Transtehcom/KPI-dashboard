@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from app import crm_exchange_sync as sync
 from app.crm_exchange_sync import linked_amounts
 from app.crm_exchange_links import open_links
-from app.crm_exchange_preview import NUMBER, PREPARED, SALE, STATUS, UNIT_COST, load_offer_vat_rates
+from app.crm_exchange_preview import NUMBER, PREPARED, SALE, STATUS, PURCHASE_TOTAL
 
 
 class SyncTest(unittest.TestCase):
@@ -84,39 +84,35 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(self.run_tick())
         self.assertEqual((card["OPPORTUNITY"], self.updates, card["STAGE_ID"]), ("3000000.18", 2, PREPARED))
 
-    def test_unit_prices_are_independent_of_gross_total_and_stage(self):
-        self.doc["Товары"] = [{"Цена": 5740, "Количество": 41}]
+    def test_line_totals_update_independently_on_later_polls(self):
+        self.doc["Товары"] = [{"Сумма": 235340, "Количество": 41, "Цена": 5740}]
         self.assertTrue(self.run_tick())
         card = self.deals[0]
-        self.assertEqual(card[SALE], "5740.00")
-        self.assertNotIn(UNIT_COST, card)
+        self.assertEqual(card[SALE], "235340.00")
+        self.assertNotIn(PURCHASE_TOTAL, card)
         card["STAGE_ID"] = "C5:UC_39RB33"
-        self.doc["Товары"][0].update(Цена=0, ЦенаЗакупа=3190.16)
+        self.doc["Товары"][0].update(Сумма=0, СуммаЗакупа=130796.56, ЦенаЗакупа=3190.16)
         self.assertTrue(self.run_tick())
         self.assertTrue(self.run_tick())
-        self.assertEqual((card[SALE], card[UNIT_COST], self.updates), ("5740.00", "3190.16", 1))
+        self.assertEqual((card[SALE], card[PURCHASE_TOTAL], self.updates), ("235340.00", "130796.56", 1))
         self.assertNotIn("OPPORTUNITY", card)
 
-    def test_tender_928_uses_unit_prices(self):
-        doc = {"Товары": [{"Количество": 41, "Цена": 5740, "ЦенаЗакупа": 3190.16, "СуммаСНДС": 287114.8},
-                          {"Отменено": True, "Цена": 999, "ЦенаЗакупа": 920}]}
+    def test_tender_928_uses_stored_amounts_including_separate_gross(self):
+        doc = {"Товары": [{"Количество": 41, "Цена": 5740, "ЦенаЗакупа": 3190.16, "Сумма": 235340,
+                           "СуммаЗакупа": 130796.56, "СуммаСНДС": 287114.8}]}
         fields = sync.amount_update("tender", doc, {})
-        self.assertEqual((fields[SALE], fields[UNIT_COST], fields["opportunity"]),
-                         ("5740.00", "3190.16", "287114.80"))
+        self.assertEqual((fields[SALE], fields[PURCHASE_TOTAL], fields["opportunity"]),
+                         ("235340.00", "130796.56", "287114.80"))
 
-    def test_conflicting_line_prices_preserve_existing_field(self):
-        doc = {"Товары": [{"Цена": 2, "ЦенаЗакупа": 1}, {"Цена": 3, "ЦенаЗакупа": 1}]}
-        self.assertEqual(sync.amount_update("tender", doc, {SALE: "10.00"}), {UNIT_COST: "1.00"})
-        doc["Товары"][0]["Цена"] = 3
-        self.assertEqual(sync.amount_update("tender", doc, {UNIT_COST: 1}), {SALE: "3.00"})
-
-    def test_kp_inclusive_unit_price_uses_its_own_vat_rate(self):
-        doc = {"ЦенаВключаетНДС": True, "Товары": [{"Цена": 120, "ЦенаЗакупа": 71, "СтавкаНДС": "vat20"}]}
-        with patch("app.crm_exchange_preview._pages", return_value=[{"Ref_Key": "vat20", "Ставка": 20}]):
-            load_offer_vat_rates(None, "kp", [doc])
-        self.assertEqual(sync.amount_update("kp", doc, {}), {SALE: "100.00", UNIT_COST: "71.00"})
-        doc["Товары"][0]["СтавкаНДС"] = "unknown"
-        self.assertEqual(sync.amount_update("kp", doc, {}), {UNIT_COST: "71.00"})
+    def test_multiple_lines_sum_stored_values_for_each_document_kind(self):
+        doc = {"ЦенаВключаетНДС": True, "Товары": [
+            {"Количество": 3, "Сумма": 1200.45, "СуммаЗакупа": 900.29},
+            {"Количество": 2, "Сумма": 500.12, "СуммаЗакупа": 300.81},
+            {"Отменено": True, "Сумма": 875.22, "СуммаЗакупа": 270}]}
+        for kind in ("kp", "tender"):
+            with self.subTest(kind=kind):
+                self.assertEqual(sync.amount_update(kind, doc, {}), {SALE: "1700.57", PURCHASE_TOTAL: "1201.10"})
+                self.assertEqual(sync.amount_update(kind, doc, {SALE: 1700.57, PURCHASE_TOTAL: "1201.1"}), {})
 
     def test_linked_tender_loads_gross_from_active_lines(self):
         ref = "10000000-0000-4000-8000-000000000001"
