@@ -14,9 +14,9 @@ class SupplyTrialTest(unittest.TestCase):
         self.cfg = {"onec": {"base_url": "http://test/base"}, "bitrix24": {"webhook": "https://crm.invalid/rest/"}}
         self.request = {"Number": "З-1", trial.PARENT: "parent", "ДокументОснования_Type":
                         "StandardODATA." + trial.DOCUMENTS["kp"], "Менеджер_Key": "person",
-                        "СтатусЗаявки": "Поступила", "ТаблицаТовары": [], "Комментарий": ""}
+                        "СтатусЗаявки": "Отработана", "ТаблицаТовары": [], "Комментарий": ""}
         self.card = {"ID": 123, "CATEGORY_ID": 5, "STAGE_ID": trial.PREPARED}
-        self.choice = self.patch("candidate", return_value=(
+        self.choice = Mock(return_value=(
             "kp", {"Ref_Key": "parent", "Менеджер_Key": "person"}, "request", 123))
         self.patch("read_one", return_value=self.request)
         self.patch("supplier_refs", return_value=([], []))
@@ -35,7 +35,25 @@ class SupplyTrialTest(unittest.TestCase):
         return p.start()
 
     def tick(self):
-        return trial.tick(self.con, self.cfg, self.api, Mock())
+        with patch.object(trial, "candidate", self.choice):
+            return trial.tick(self.con, self.cfg, self.api, Mock())
+
+    def test_candidate_selects_processed_request_for_its_parent(self):
+        self.api.list_all.return_value = [self.card]
+        self.patch("read_links", return_value={})
+        self.patch("load_snapshot")
+        for kind in ("kp", "tender"):
+            with self.subTest(kind=kind):
+                root = {"Ref_Key": "parent", trial.MANAGER[kind]: "person", "Number": "123", "Date": "2026-11-25"}
+                self.card.update(TITLE="123", **{trial.NUMBER: "123"})
+                header = {**self.request, "ДокументОснования_Type": "StandardODATA." + trial.DOCUMENTS[kind],
+                          "Date": root["Date"]}
+                self.patch("_pages", return_value=[{**header, "Ref_Key": "1", "СтатусЗаявки": "Поступила"},
+                                                   {**header, "Ref_Key": "2", trial.PARENT: "other"},
+                                                   {**header, "Ref_Key": "3"}])
+                self.patch("read_one", return_value=root)
+                self.patch("plan_matches", return_value=[(kind, root, "Связать", [self.card], "")])
+                self.assertEqual(trial.candidate(self.cfg, self.api, Mock()), (kind, root, "3", 123))
 
     def test_empty_request_then_independent_enrichment_and_no_second_deal(self):
         self.tick()
@@ -52,11 +70,13 @@ class SupplyTrialTest(unittest.TestCase):
         self.choice.assert_called_once()
         self.assertEqual(len(self.writes), 3)
 
-    def test_request_already_in_work_does_not_move(self):
-        self.request["СтатусЗаявки"] = "ВРаботе"
-        self.tick()
-        self.assertFalse(self.writes)
-        self.assertIsNone(self.con.execute("SELECT * FROM trial").fetchone())
+    def test_status_rechecked_before_move(self):
+        for status in ("Поступила", "ВРаботе", "Отменена"):
+            with self.subTest(status=status):
+                self.request["СтатусЗаявки"] = status
+                self.tick()
+                self.assertFalse(self.writes)
+                self.assertIsNone(self.con.execute("SELECT * FROM trial").fetchone())
 
     def test_lost_move_response_is_reconciled_without_moving_again(self):
         def lost(*args):
