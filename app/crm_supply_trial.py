@@ -17,6 +17,7 @@ from .onec_operations import DOCUMENTS, EMPTY, TYPES, _pages
 
 
 CALCULATED = "C5:PREPAYMENT_INVOICE"
+PROCESSED_REQUEST_STATUS = "Отработана"
 COST = "UF_CRM_1791189254"
 SUPPLIERS = "UF_CRM_1791189003"
 COMMENT = "UF_CRM_1791190249"
@@ -50,7 +51,7 @@ def candidate(cfg, api, onec):
     daily = {}
     for h in sorted(headers, key=lambda r: (r["Date"], r["Ref_Key"])):
         kind = TYPES.get(h[PARENT + "_Type"])
-        if h["СтатусЗаявки"] != "Поступила" or kind not in MANAGER:
+        if h["СтатусЗаявки"] != PROCESSED_REQUEST_STATUS or kind not in MANAGER:
             continue
         key = (kind, h[PARENT])
         root = read_one(onec, DOCUMENTS[kind], key[1])
@@ -199,12 +200,12 @@ def tick(con, cfg, api, onec):
     if not trial:
         choice = candidate(cfg, api, onec)
         if not choice:
-            return "Ожидается связанная заявка в статусе Поступила"
+            return f"Ожидается связанная заявка в отдел снабжения со значением «{PROCESSED_REQUEST_STATUS}» в поле «Статус заявки»"
         kind, root, ref, deal = choice
         req = read_one(onec, DOCUMENTS["supply"], ref, "Number,СтатусЗаявки,ДокументОснования,"
                        "ДокументОснования_Type,Менеджер_Key")
         card = api.call("crm.deal.get", {"id": deal})["result"]
-        if (req.get("СтатусЗаявки") != "Поступила" or not same_source(req, kind, root)
+        if (req.get("СтатусЗаявки") != PROCESSED_REQUEST_STATUS or not same_source(req, kind, root)
                 or str(card["CATEGORY_ID"]) != "5" or card["STAGE_ID"] != PREPARED):
             return "Изменились условия перехода"
         with con:
