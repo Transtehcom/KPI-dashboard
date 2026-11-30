@@ -1,6 +1,7 @@
 import sqlite3
 import unittest
 from unittest.mock import Mock, patch
+from app.crm_exchange_preview import LOGISTICS
 
 from app import crm_supply_trial as trial
 
@@ -110,6 +111,8 @@ class SupplyTrialTest(unittest.TestCase):
     def test_logistics_requires_processed_transport_with_both_typed_parents(self):
         self.tick()
         transport = {"Статус": "Отработана", "ДокументОснование": "parent",
+                     "РезультатыРасчета": [{"СтоимостьСНДС": 50000, "Флаг": True},
+                                           {"СтоимостьСНДС": 420000, "Флаг": False}],
                      "ДокументОснование_Type": self.request["ДокументОснования_Type"],
                      "ДокументОснование2": self.choice.return_value[2],
                      "ДокументОснование2_Type": "StandardODATA." + trial.DOCUMENTS["supply"]}
@@ -119,10 +122,18 @@ class SupplyTrialTest(unittest.TestCase):
             self.transport.return_value = [{**transport, **change}]
             self.tick()
             self.assertEqual(self.card["STAGE_ID"], trial.CALCULATED)
+            self.assertNotIn(LOGISTICS, self.card)
         self.transport.return_value = [transport]
         self.tick()
         self.tick()
-        self.assertEqual(self.writes, [{"stageId": trial.CALCULATED}, {"stageId": "C5:EXECUTING"}])
+        self.assertEqual(self.writes, [{"stageId": trial.CALCULATED}, {LOGISTICS: "50000.00"},
+                                      {"stageId": "C5:EXECUTING"}])
+        transport["РезультатыРасчета"][1]["Флаг"] = True
+        self.tick()
+        self.assertEqual(self.card[LOGISTICS], "470000.00")
+        self.card[LOGISTICS] = "480000.00"
+        self.tick()
+        self.assertEqual(self.card[LOGISTICS], "480000.00")
 
     def test_lost_move_response_is_reconciled_without_moving_again(self):
         def lost(*args):

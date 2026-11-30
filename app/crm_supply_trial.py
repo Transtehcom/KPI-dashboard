@@ -10,7 +10,7 @@ from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import database_file, read_links, scope
 from .crm_exchange_pilot import write_item
-from .crm_exchange_preview import NOTICE, NUMBER, PREPARED, in_title, load_snapshot, plan_matches
+from .crm_exchange_preview import LOGISTICS, NOTICE, NUMBER, PREPARED, in_title, load_snapshot, logistics_total, plan_matches
 from .crm_exchange_watch import company_ids, now
 from .onec import OneC
 from .onec_operations import DOCUMENTS, EMPTY, TYPES, _pages
@@ -124,36 +124,45 @@ def supplier_refs(onec, api, req):
 
 
 def comparable(field, value):
-    if value in (None, "", [], False):
+    if value is False or value in (None, "", []):
         return None
-    if field == COST:
+    if field in (COST, LOGISTICS):
         return Decimal(str(value))
     if field == SUPPLIERS:
         return tuple(sorted(value))
     return str(value).replace("\r\n", "\n")
 
 
-def has_processed_transport(onec, trial):
+def processed_transports(onec, trial):
     bases = ("ДокументОснование", "ДокументОснование2")
     supply = f"cast(guid'{UUID(trial['ref'])}', '{DOCUMENTS['supply']}')"
     by_supply = " or ".join(f"{base} eq {supply}" for base in bases)
     columns = [name for base in bases for name in (base, base + "_Type")]
     rows = _pages(onec, DOCUMENTS["transport"], {
-        "$select": ",".join(["Ref_Key", "Статус", *columns]),
+        "$select": ",".join(["Ref_Key", "Статус", "РезультатыРасчета", *columns]),
         "$filter": f"DeletionMark eq false and ({by_supply})",
     })
     expected = {(trial["kind"], trial["parent"]), ("supply", trial["ref"])}
+    matched = []
     for row in rows:
         parents = {(TYPES.get(row.get(base + "_Type")), row.get(base)) for base in bases}
         if parents == expected and row["Статус"] == PROCESSED_REQUEST_STATUS:
-            return True
-    return False
+            matched.append(row)
+    return matched
 
 
-def enrich(con, trial, req, api, onec):
+def enrich(con, trial, req, api, onec, transports):
     last = json.loads(trial["sent"])
     notes = []
     values = {}
+    if len(transports) == 1:
+        total = logistics_total(transports[0])
+        if total is not None:
+            values[LOGISTICS] = format(total, ".2f")
+        else:
+            notes.append("Стоимость логистики: нет однозначной суммы в результатах расчёта")
+    elif transports:
+        notes.append("Стоимость логистики: несколько отработанных заявок, требуется сверка")
     if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS:
         if (req.get("Комментарий") or "").strip():
             values[COMMENT] = req["Комментарий"]
@@ -182,7 +191,7 @@ def enrich(con, trial, req, api, onec):
         if actual == comparable(field, value):
             continue
         if field != SUPPLIERS and actual is not None and actual != comparable(field, last.get(field)):
-            notes.append("Вручную заполнено: " + {COST: "стоимость", COMMENT: "комментарий"}[field])
+            notes.append("Вручную заполнено: " + {COST: "стоимость закупа", LOGISTICS: "стоимость логистики", COMMENT: "комментарий"}[field])
             continue
         fields[field] = value
     if fields:
@@ -240,9 +249,9 @@ def tick(con, cfg, api, onec):
     req = read_one(onec, DOCUMENTS["supply"], trial["ref"])
     if req.get(PARENT) != trial["parent"] or TYPES.get(req.get(PARENT + "_Type")) != trial["kind"]:
         return "Проверьте связь заявки с документом-основанием"
-    message = enrich(con, trial, req, api, onec)
-    if (card["STAGE_ID"] == CALCULATED and req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS
-            and has_processed_transport(onec, trial)):
+    transports = processed_transports(onec, trial) if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS else []
+    message = enrich(con, trial, req, api, onec, transports)
+    if card["STAGE_ID"] == CALCULATED and transports:
         with con:
             con.execute("BEGIN IMMEDIATE")
             current = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
