@@ -136,9 +136,9 @@ def enrich(con, trial, req, api, onec):
     last = json.loads(trial["sent"])
     notes = []
     values = {}
-    if (req.get("Комментарий") or "").strip():
-        values[COMMENT] = req["Комментарий"]
     if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS:
+        if (req.get("Комментарий") or "").strip():
+            values[COMMENT] = req["Комментарий"]
         try:
             cost = gross_cost(req.get("ТаблицаТовары") or [])
             if cost:

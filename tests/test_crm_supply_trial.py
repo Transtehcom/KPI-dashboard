@@ -58,12 +58,14 @@ class SupplyTrialTest(unittest.TestCase):
     def test_empty_request_then_independent_enrichment_and_no_second_deal(self):
         self.tick()
         self.assertEqual(self.writes, [{"stageId": trial.CALCULATED}])
-        self.request.update(СтатусЗаявки="ВРаботе", Комментарий="Первая строка\nВторая строка")
+        self.request.update(СтатусЗаявки="ВРаботе", Комментарий="Первая строка\n\nВторая строка")
+        self.tick()
+        self.assertNotIn(trial.COMMENT, self.card)
+        self.request["СтатусЗаявки"] = "Отработана"
         self.tick()
         self.assertEqual(self.writes[-1], {trial.COMMENT: self.request["Комментарий"]})
         self.patch("gross_cost", return_value="5546926.98")
         self.patch("supplier_refs", return_value=(["CO_7"], ["На сверке"]))
-        self.request["СтатусЗаявки"] = "Отработана"
         self.request["Комментарий"] = ""
         self.tick()
         self.assertEqual(self.writes[-1], {trial.COST: "5546926.98", trial.SUPPLIERS: ["CO_7"]})
