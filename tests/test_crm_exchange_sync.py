@@ -1,12 +1,11 @@
 import sqlite3
 import unittest
-from decimal import Decimal
 from unittest.mock import Mock, patch
 
 from app import crm_exchange_sync as sync
 from app.crm_exchange_sync import linked_amounts
 from app.crm_exchange_links import open_links
-from app.crm_exchange_preview import NUMBER, PREPARED, STATUS
+from app.crm_exchange_preview import NUMBER, PREPARED, SALE, STATUS, UNIT_COST, load_offer_vat_rates
 
 
 class SyncTest(unittest.TestCase):
@@ -23,7 +22,7 @@ class SyncTest(unittest.TestCase):
         self.headers = {(kind, kind): {**self.doc, "Ref_Key": kind} for kind in ("kp", "tender")}
         self.start_patch("documents", return_value=self.headers)
         self.start_patch("linked_amounts", side_effect=lambda onec, kind, refs:
-                         [(ref, sync.offer_gross(kind, self.headers[kind, ref])) for ref in refs])
+                         [(ref, self.headers[kind, ref]) for ref in refs])
         sync.initialize(self.con, self.cfg)
         self.headers["kp", "new"] = self.doc
         self.deals = []
@@ -85,12 +84,47 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(self.run_tick())
         self.assertEqual((card["OPPORTUNITY"], self.updates, card["STAGE_ID"]), ("3000000.18", 2, PREPARED))
 
+    def test_unit_prices_are_independent_of_gross_total_and_stage(self):
+        self.doc["Товары"] = [{"Цена": 5740, "Количество": 41}]
+        self.assertTrue(self.run_tick())
+        card = self.deals[0]
+        self.assertEqual(card[SALE], "5740.00")
+        self.assertNotIn(UNIT_COST, card)
+        card["STAGE_ID"] = "C5:UC_39RB33"
+        self.doc["Товары"][0].update(Цена=0, ЦенаЗакупа=3190.16)
+        self.assertTrue(self.run_tick())
+        self.assertTrue(self.run_tick())
+        self.assertEqual((card[SALE], card[UNIT_COST], self.updates), ("5740.00", "3190.16", 1))
+        self.assertNotIn("OPPORTUNITY", card)
+
+    def test_tender_928_uses_unit_prices(self):
+        doc = {"Товары": [{"Количество": 41, "Цена": 5740, "ЦенаЗакупа": 3190.16, "СуммаСНДС": 287114.8},
+                          {"Отменено": True, "Цена": 999, "ЦенаЗакупа": 920}]}
+        fields = sync.amount_update("tender", doc, {})
+        self.assertEqual((fields[SALE], fields[UNIT_COST], fields["opportunity"]),
+                         ("5740.00", "3190.16", "287114.80"))
+
+    def test_conflicting_line_prices_preserve_existing_field(self):
+        doc = {"Товары": [{"Цена": 2, "ЦенаЗакупа": 1}, {"Цена": 3, "ЦенаЗакупа": 1}]}
+        self.assertEqual(sync.amount_update("tender", doc, {SALE: "10.00"}), {UNIT_COST: "1.00"})
+        doc["Товары"][0]["Цена"] = 3
+        self.assertEqual(sync.amount_update("tender", doc, {UNIT_COST: 1}), {SALE: "3.00"})
+
+    def test_kp_inclusive_unit_price_uses_its_own_vat_rate(self):
+        doc = {"ЦенаВключаетНДС": True, "Товары": [{"Цена": 120, "ЦенаЗакупа": 71, "СтавкаНДС": "vat20"}]}
+        with patch("app.crm_exchange_preview._pages", return_value=[{"Ref_Key": "vat20", "Ставка": 20}]):
+            load_offer_vat_rates(None, "kp", [doc])
+        self.assertEqual(sync.amount_update("kp", doc, {}), {SALE: "100.00", UNIT_COST: "71.00"})
+        doc["Товары"][0]["СтавкаНДС"] = "unknown"
+        self.assertEqual(sync.amount_update("kp", doc, {}), {UNIT_COST: "71.00"})
+
     def test_linked_tender_loads_gross_from_active_lines(self):
         ref = "10000000-0000-4000-8000-000000000001"
         root = {"Ref_Key": ref, "СуммаДокумента": 0, "Товары": [
             {"СуммаСНДС": "100.10"}, {"СуммаСНДС": "245.97"}, {"СуммаСНДС": "99", "Отменено": True}]}
         with patch.object(sync, "_pages", return_value=[root]) as pages:
-            self.assertEqual(list(linked_amounts(None, "tender", [ref])), [(ref, Decimal("346.07"))])
+            self.assertEqual(list(linked_amounts(None, "tender", [ref])), [(ref, root)])
+        self.assertEqual(sync.amount_update("tender", root, {})["opportunity"], "346.07")
         self.assertIn("Товары", pages.call_args.args[2]["$select"])
         self.assertIn(ref, pages.call_args.args[2]["$filter"])
 

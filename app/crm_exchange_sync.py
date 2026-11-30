@@ -13,7 +13,7 @@ from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, scope
 from .crm_exchange_pilot import IntakeReview, amount_update, payload, write_item
-from .crm_exchange_preview import GROSS_COLUMN, NOTICE, NUMBER, PREPARED, load_snapshot, offer_gross, plan_matches
+from .crm_exchange_preview import OFFER_COLUMNS, NOTICE, NUMBER, PREPARED, load_offer_vat_rates, load_snapshot, plan_matches
 from .crm_exchange_watch import CARD_KEYS, documents, equivalent, now
 from .onec import OneC
 from .onec_operations import DOCUMENTS, _pages
@@ -145,21 +145,23 @@ def verify(con, api, key, namespace):
 def linked_amounts(onec, kind, refs):
     for start in range(0, len(refs), 25):
         clause = " or ".join(f"Ref_Key eq guid'{UUID(ref)}'" for ref in refs[start:start + 25])
-        for doc in _pages(onec, DOCUMENTS[kind], {"$select": "Ref_Key," + GROSS_COLUMN[kind],
-                          "$filter": f"DeletionMark eq false and ({clause})"}):
-            yield doc["Ref_Key"], offer_gross(kind, doc)
+        docs = _pages(onec, DOCUMENTS[kind], {"$select": "Ref_Key," + OFFER_COLUMNS[kind],
+                      "$filter": f"DeletionMark eq false and ({clause})"})
+        load_offer_vat_rates(onec, kind, docs)
+        for doc in docs:
+            yield doc["Ref_Key"], doc
 
 
 def refresh_amounts(con, cfg, api, namespace, errors):
     onec = OneC(cfg["onec"])
-    for kind in GROSS_COLUMN:
+    for kind in OFFER_COLUMNS:
         linked = {ref: (deal, number) for ref, deal, number in
                   con.execute("""SELECT d.ref,d.deal,d.number FROM sync_docs d JOIN links l
                         ON l.kind=d.kind AND l.ref=d.ref AND l.deal=d.deal
                         WHERE l.scope=? AND d.kind=? AND d.state='done'""", (namespace, kind))}
         try:
-            for ref, gross in linked_amounts(onec, kind, list(linked)):
-                if gross <= 0:
+            for ref, doc in linked_amounts(onec, kind, list(linked)):
+                if not amount_update(kind, doc, {}):
                     continue
                 deal, number = linked[ref]
                 try:
@@ -168,7 +170,7 @@ def refresh_amounts(con, cfg, api, namespace, errors):
                         if (card.get(NUMBER) or "").strip().casefold() not in ("", number.casefold()):
                             errors.append(f"Сумма сделки {deal}: изменился номер документа")
                             continue
-                        fields = amount_update(gross, card)
+                        fields = amount_update(kind, doc, card)
                         if fields:
                             write_item(api, "crm.item.update", fields, deal)
                 except Exception as exc:

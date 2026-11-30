@@ -9,7 +9,7 @@ from .bitrix24 import Bitrix24
 from .common import load_config
 from .crm_exchange_links import bind, database_file, open_links, read_links, scope
 from .crm_exchange_preview import (
-    MANAGER_FIELD, NOTICE, NUMBER, PREPARED, company_name, load_snapshot, offer_amount_fields, plan_matches, proposed_values,
+    MANAGER_FIELD, NOTICE, NUMBER, PREPARED, company_name, load_snapshot, offer_fields, plan_matches, proposed_values,
 )
 
 
@@ -21,8 +21,8 @@ AMOUNT_ITEM_KEYS = {"OPPORTUNITY": "opportunity", "CURRENCY_ID": "currencyId",
                     "IS_MANUAL_OPPORTUNITY": "isManualOpportunity"}
 
 
-def amount_update(gross, card):
-    return {AMOUNT_ITEM_KEYS[key]: value for key, value in offer_amount_fields(gross, card).items()}
+def amount_update(kind, doc, card):
+    return {AMOUNT_ITEM_KEYS.get(key, key): value for key, value in offer_fields(kind, doc, card).items()}
 
 
 def company_ids(api, doc):

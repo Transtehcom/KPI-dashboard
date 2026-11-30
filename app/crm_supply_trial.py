@@ -12,7 +12,7 @@ from .crm_exchange_links import database_file, read_links, scope
 from .crm_exchange_pilot import amount_update, write_item
 from .crm_exchange_preview import (
     CARRIER, LOGISTICS, LOGISTICS_COMMENT, NOTICE, NUMBER, PREPARED, company_name, in_title, load_snapshot,
-    GROSS_COLUMN, logistics_total, offer_gross, plan_matches,
+    OFFER_COLUMNS, load_offer_vat_rates, logistics_total, offer_gross, plan_matches,
 )
 from .crm_exchange_watch import company_ids, now
 from .onec import OneC
@@ -323,18 +323,19 @@ def tick(con, cfg, api, onec):
         if stage == CALCULATED and transports:
             transition = LOGISTICS_CALCULATED, "Рассчитана логистика"
     kind = trial["kind"]
-    root = read_one(onec, DOCUMENTS[kind], trial["parent"], "Статус," + GROSS_COLUMN[kind])
+    root = read_one(onec, DOCUMENTS[kind], trial["parent"], "Статус," + OFFER_COLUMNS[kind])
+    load_offer_vat_rates(onec, kind, [root])
     gross = offer_gross(kind, root)
     if stage in (LOGISTICS_CALCULATED, OFFER_PREPARED):
         transition = offer_transition(kind, root.get("Статус"), gross, stage)
-    if not transition and not amount_update(gross, card):
+    if not transition and not amount_update(kind, root, card):
         return message
     with con:
         con.execute("BEGIN IMMEDIATE")
         current = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
         if str(current["CATEGORY_ID"]) != "5" or current["STAGE_ID"] != card["STAGE_ID"]:
             return message
-        fields = amount_update(gross, current)
+        fields = amount_update(kind, root, current)
         if transition:
             fields["stageId"] = transition[0]
             message = f"Переход на стадию «{transition[1]}». " + message
