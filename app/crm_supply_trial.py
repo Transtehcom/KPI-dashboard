@@ -21,6 +21,7 @@ from .onec_operations import DOCUMENTS, EMPTY, TYPES, _pages
 
 CALCULATED = "C5:PREPAYMENT_INVOICE"
 LOGISTICS_CALCULATED = "C5:EXECUTING"
+OFFER_PREPARED = "C5:FINAL_INVOICE"
 OFFER_SUBMITTED = "C5:UC_39RB33"
 PROCESSED_REQUEST_STATUS = "Отработана"
 COST = "UF_CRM_1791189254"
@@ -264,6 +265,27 @@ def reconcile_fields(con, card, last, pending):
         con.execute("UPDATE trial SET sent=?,pending='{}' WHERE id=1", (json.dumps(last, ensure_ascii=False),))
 
 
+def offer_transition(onec, trial, stage):
+    kind = trial["kind"]
+    columns = "Статус"
+    if stage == LOGISTICS_CALCULATED:
+        columns += ",СуммаДокумента" if kind == "kp" else ",Товары"
+    root = read_one(onec, DOCUMENTS[kind], trial["parent"], columns)
+    status = root.get("Статус")
+    if status == "Действует":
+        return OFFER_SUBMITTED, "КП направлено/лот подан"
+    if stage == OFFER_PREPARED or not (status == "Черновик" or (kind == "kp" and status == "Подготавливается")):
+        return None
+    if kind == "kp":
+        gross = Decimal(str(root.get("СуммаДокумента") or 0))
+    else:
+        gross = sum(Decimal(str(line.get("СуммаСНДС") or 0)) for line in root.get("Товары") or []
+                    if not line.get("Отменено"))
+    if gross > 0:
+        return OFFER_PREPARED, "Подготовлено КП"
+    return None
+
+
 def tick(con, cfg, api, onec):
     namespace = scope(cfg)
     trial = con.execute("SELECT * FROM trial WHERE id=1").fetchone()
@@ -296,26 +318,29 @@ def tick(con, cfg, api, onec):
             con.execute("UPDATE trial SET moved=1 WHERE id=1")
     if str(card["CATEGORY_ID"]) == "5" and card["STAGE_ID"] == OFFER_SUBMITTED:
         return "Карточка на стадии «КП направлено/лот подан»"
-    if card["STAGE_ID"] not in (CALCULATED, LOGISTICS_CALCULATED) or str(card["CATEGORY_ID"]) != "5":
-        return "Карточка вне стадий расчёта стоимости и логистики"
+    stage = card["STAGE_ID"]
+    if stage not in (CALCULATED, LOGISTICS_CALCULATED, OFFER_PREPARED) or str(card["CATEGORY_ID"]) != "5":
+        return "Карточка вне стадий расчёта и подготовки КП"
     pending = json.loads(trial["pending"])
     if pending:
         reconcile_fields(con, card, json.loads(trial["sent"]), pending)
         trial = con.execute("SELECT * FROM trial WHERE id=1").fetchone()
-    req = read_one(onec, DOCUMENTS["supply"], trial["ref"])
-    if req.get(PARENT) != trial["parent"] or TYPES.get(req.get(PARENT + "_Type")) != trial["kind"]:
-        return "Проверьте связь заявки с документом-основанием"
-    transports = processed_transports(onec, trial) if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS else []
-    message = enrich(con, trial, req, api, onec, transports)
-    if card["STAGE_ID"] == LOGISTICS_CALCULATED:
-        root = read_one(onec, DOCUMENTS[trial["kind"]], trial["parent"], "Статус")
-        if root.get("Статус") != "Действует":
+    message = "Проверено"
+    if stage != OFFER_PREPARED:
+        req = read_one(onec, DOCUMENTS["supply"], trial["ref"])
+        if req.get(PARENT) != trial["parent"] or TYPES.get(req.get(PARENT + "_Type")) != trial["kind"]:
+            return "Проверьте связь заявки с документом-основанием"
+        transports = processed_transports(onec, trial) if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS else []
+        message = enrich(con, trial, req, api, onec, transports)
+        if stage == CALCULATED and not transports:
             return message
-        target, label = OFFER_SUBMITTED, "КП направлено/лот подан"
-    elif transports:
+    if stage == CALCULATED:
         target, label = LOGISTICS_CALCULATED, "Рассчитана логистика"
     else:
-        return message
+        transition = offer_transition(onec, trial, stage)
+        if not transition:
+            return message
+        target, label = transition
     with con:
         con.execute("BEGIN IMMEDIATE")
         current = api.call("crm.deal.get", {"id": trial["deal"]})["result"]

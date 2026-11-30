@@ -157,7 +157,8 @@ class SupplyTrialTest(unittest.TestCase):
                 def read(onec, entity, ref, columns=None):
                     if entity == trial.DOCUMENTS["supply"]:
                         return self.request
-                    self.assertEqual((entity, ref, columns), (trial.DOCUMENTS[kind], "parent", "Статус"))
+                    self.assertEqual((entity, ref), (trial.DOCUMENTS[kind], "parent"))
+                    self.assertIn("Статус", columns.split(","))
                     return root
                 with patch.object(trial, "read_one", side_effect=read):
                     self.card["STAGE_ID"] = trial.LOGISTICS_CALCULATED
@@ -171,6 +172,36 @@ class SupplyTrialTest(unittest.TestCase):
                     self.card["STAGE_ID"] = "C5:UC_JMQI3Q"
                     self.tick()
                     self.assertEqual(self.card["STAGE_ID"], "C5:UC_JMQI3Q")
+
+    def test_priced_draft_then_active_offer(self):
+        self.tick()
+        for kind, status in (("kp", "Черновик"), ("kp", "Подготавливается"), ("tender", "Черновик")):
+            with self.subTest(kind=kind, status=status):
+                with self.con:
+                    self.con.execute("UPDATE trial SET kind=?", (kind,))
+                self.request["ДокументОснования_Type"] = "StandardODATA." + trial.DOCUMENTS[kind]
+                root = {"Статус": status, "СуммаДокумента": 0, "Товары": [{"СуммаСНДС": 0}]}
+                def read(onec, entity, ref, columns=None):
+                    if entity == trial.DOCUMENTS["supply"]:
+                        return self.request
+                    return {k: root[k] for k in columns.split(",") if k in root}
+                with patch.object(trial, "read_one", side_effect=read):
+                    self.card["STAGE_ID"] = trial.LOGISTICS_CALCULATED
+                    self.writes.clear()
+                    self.tick()
+                    self.assertFalse(self.writes)
+                    if kind == "kp":
+                        root["СуммаДокумента"] = 2417375.10
+                    else:
+                        root["Товары"][0]["СуммаСНДС"] = 2416.94
+                    self.tick()
+                    self.tick()
+                    self.assertEqual(self.writes, [{"stageId": "C5:FINAL_INVOICE"}])
+                    root["Статус"] = "Действует"
+                    self.tick()
+                    self.tick()
+                    self.assertEqual(self.writes[-1], {"stageId": "C5:UC_39RB33"})
+                    self.assertEqual(len(self.writes), 2)
 
     def test_transport_carrier_from_checked_rows_only(self):
         company = {"ID": "2657", "TITLE": "Деловые линии, ООО"}
