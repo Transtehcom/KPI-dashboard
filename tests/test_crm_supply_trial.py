@@ -17,7 +17,8 @@ class SupplyTrialTest(unittest.TestCase):
                         "СтатусЗаявки": "Отработана", "ТаблицаТовары": [], "Комментарий": ""}
         self.card = {"ID": 123, "CATEGORY_ID": 5, "STAGE_ID": trial.PREPARED}
         self.choice = Mock(return_value=(
-            "kp", {"Ref_Key": "parent", "Менеджер_Key": "person"}, "request", 123))
+            "kp", {"Ref_Key": "parent", "Менеджер_Key": "person"}, "00000000-0000-0000-0000-000000000001", 123))
+        self.transport = self.patch("_pages", return_value=[])
         self.patch("read_one", return_value=self.request)
         self.patch("supplier_refs", return_value=([], []))
         self.api = Mock()
@@ -105,6 +106,23 @@ class SupplyTrialTest(unittest.TestCase):
                 self.tick()
                 self.assertFalse(self.writes)
                 self.assertIsNone(self.con.execute("SELECT * FROM trial").fetchone())
+
+    def test_logistics_requires_processed_transport_with_both_typed_parents(self):
+        self.tick()
+        transport = {"Статус": "Отработана", "ДокументОснование": "parent",
+                     "ДокументОснование_Type": self.request["ДокументОснования_Type"],
+                     "ДокументОснование2": self.choice.return_value[2],
+                     "ДокументОснование2_Type": "StandardODATA." + trial.DOCUMENTS["supply"]}
+        for change in ({"Статус": "Поступила"}, {"Статус": "ВРаботе"}, {"ДокументОснование": "другое КП"},
+                       {"ДокументОснование2": "другая заявка"}, {"ДокументОснование2": None},
+                       {"ДокументОснование_Type": "StandardODATA." + trial.DOCUMENTS["tender"]}):
+            self.transport.return_value = [{**transport, **change}]
+            self.tick()
+            self.assertEqual(self.card["STAGE_ID"], trial.CALCULATED)
+        self.transport.return_value = [transport]
+        self.tick()
+        self.tick()
+        self.assertEqual(self.writes, [{"stageId": trial.CALCULATED}, {"stageId": "C5:EXECUTING"}])
 
     def test_lost_move_response_is_reconciled_without_moving_again(self):
         def lost(*args):

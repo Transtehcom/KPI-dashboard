@@ -17,6 +17,7 @@ from .onec_operations import DOCUMENTS, EMPTY, TYPES, _pages
 
 
 CALCULATED = "C5:PREPAYMENT_INVOICE"
+LOGISTICS_CALCULATED = "C5:EXECUTING"
 PROCESSED_REQUEST_STATUS = "Отработана"
 COST = "UF_CRM_1791189254"
 SUPPLIERS = "UF_CRM_1791189003"
@@ -132,6 +133,23 @@ def comparable(field, value):
     return str(value).replace("\r\n", "\n")
 
 
+def has_processed_transport(onec, trial):
+    bases = ("ДокументОснование", "ДокументОснование2")
+    supply = f"cast(guid'{UUID(trial['ref'])}', '{DOCUMENTS['supply']}')"
+    by_supply = " or ".join(f"{base} eq {supply}" for base in bases)
+    columns = [name for base in bases for name in (base, base + "_Type")]
+    rows = _pages(onec, DOCUMENTS["transport"], {
+        "$select": ",".join(["Ref_Key", "Статус", *columns]),
+        "$filter": f"DeletionMark eq false and ({by_supply})",
+    })
+    expected = {(trial["kind"], trial["parent"]), ("supply", trial["ref"])}
+    for row in rows:
+        parents = {(TYPES.get(row.get(base + "_Type")), row.get(base)) for base in bases}
+        if parents == expected and row["Статус"] == PROCESSED_REQUEST_STATUS:
+            return True
+    return False
+
+
 def enrich(con, trial, req, api, onec):
     last = json.loads(trial["sent"])
     notes = []
@@ -154,8 +172,8 @@ def enrich(con, trial, req, api, onec):
         except Exception as exc:
             notes.append("Поставщики: " + type(exc).__name__)
     card = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
-    if str(card["CATEGORY_ID"]) != "5" or card["STAGE_ID"] != CALCULATED:
-        return "Карточка вне стадии «Рассчитаны стоимость и сроки»"
+    if str(card["CATEGORY_ID"]) != "5" or card["STAGE_ID"] not in (CALCULATED, LOGISTICS_CALCULATED):
+        return "Карточка вне стадий расчёта стоимости и логистики"
     fields = {}
     for field, value in values.items():
         actual = comparable(field, card.get(field))
@@ -213,8 +231,8 @@ def tick(con, cfg, api, onec):
             return "Переход не подтверждён. Требуется сверка"
         with con:
             con.execute("UPDATE trial SET moved=1 WHERE id=1")
-    if card["STAGE_ID"] != CALCULATED or str(card["CATEGORY_ID"]) != "5":
-        return "Карточка вне стадии «Рассчитаны стоимость и сроки»"
+    if card["STAGE_ID"] not in (CALCULATED, LOGISTICS_CALCULATED) or str(card["CATEGORY_ID"]) != "5":
+        return "Карточка вне стадий расчёта стоимости и логистики"
     pending = json.loads(trial["pending"])
     if pending:
         reconcile_fields(con, card, json.loads(trial["sent"]), pending)
@@ -222,7 +240,16 @@ def tick(con, cfg, api, onec):
     req = read_one(onec, DOCUMENTS["supply"], trial["ref"])
     if req.get(PARENT) != trial["parent"] or TYPES.get(req.get(PARENT + "_Type")) != trial["kind"]:
         return "Проверьте связь заявки с документом-основанием"
-    return enrich(con, trial, req, api, onec)
+    message = enrich(con, trial, req, api, onec)
+    if (card["STAGE_ID"] == CALCULATED and req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS
+            and has_processed_transport(onec, trial)):
+        with con:
+            con.execute("BEGIN IMMEDIATE")
+            current = api.call("crm.deal.get", {"id": trial["deal"]})["result"]
+            if str(current["CATEGORY_ID"]) == "5" and current["STAGE_ID"] == CALCULATED:
+                write_item(api, "crm.item.update", {"stageId": LOGISTICS_CALCULATED}, trial["deal"])
+                return "Переход на стадию «Рассчитана логистика». " + message
+    return message
 
 
 def schema(con):
