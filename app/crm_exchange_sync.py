@@ -101,9 +101,11 @@ def prepare(con, cfg, api, key, header, namespace):
             con.execute("INSERT INTO links VALUES (?,?,?,NULL,'pending')", (namespace, *key))
         else:
             bind(con, namespace, *key, target, "sync")
+        note = "Создание" if target is None else "Сопоставление"
+        if target is None and doc.get("company_review"):
+            note += ". Компания для ручного выбора. " + doc["company_review"]
         con.execute("UPDATE sync_docs SET state='verify',expected=?,deal=?,changed=?,note=? WHERE kind=? AND ref=?",
-                    (json.dumps(fields, ensure_ascii=False), target, now(),
-                     "Создание" if target is None else "Сопоставление", *key))
+                    (json.dumps(fields, ensure_ascii=False), target, now(), note, *key))
     if fields:
         result = write_item(api, "crm.item.add" if target is None else "crm.item.update", fields, target)
         with con:

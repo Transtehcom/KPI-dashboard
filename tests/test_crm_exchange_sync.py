@@ -73,7 +73,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM sync_docs WHERE state='baseline'").fetchone()[0], 2)
         self.assertEqual(self.deals[0]["STAGE_ID"], PREPARED)
         fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.add")
-        self.assertEqual(set(fields), {NUMBER, STATUS, "companyId", "assignedById", "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(set(fields), {NUMBER, STATUS, "title", "companyId", "assignedById", "categoryId", "stageId", "originatorId", "originId"})
+        self.assertEqual(fields["title"], "КП-1")
         self.assertEqual(fields[NUMBER], self.doc["Number"].strip())
         self.assertEqual(fields["companyId"], 3)
         self.assertEqual(fields["assignedById"], 27)
@@ -88,7 +89,7 @@ class SyncTest(unittest.TestCase):
         self.run_tick()
         self.assertEqual((self.adds, self.updates), (0, 1))
         fields = next(c.args[1]["fields"] for c in self.api.call.call_args_list if c.args[0] == "crm.item.update")
-        self.assertEqual(fields, {"stageId": PREPARED, STATUS: "413", "assignedById": 27, NUMBER: "КП-1"})
+        self.assertEqual(fields, {"stageId": PREPARED, STATUS: "413", NUMBER: "КП-1"})
 
     def test_unmapped_status_goes_to_review_without_writes(self):
         self.doc["Статус"] = "Неизвестное состояние"
@@ -96,8 +97,32 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((self.adds, self.updates), (0, 0))
         self.assertEqual(sync.lookup(self.con, ("kp", "new"))["state"], "review")
 
-    def test_unresolved_company_goes_to_review_without_writes(self):
+    def check_manual_company_creation(self, reason):
+        self.doc.update(crm_company_id=None, company_review=reason)
+        self.lost_reply = True
+        self.run_tick()
+        self.assertEqual(self.adds, 1)
+        self.assertNotIn("COMPANY_ID", self.deals[0])
+        self.assertEqual(self.deals[0]["STAGE_ID"], PREPARED)
+        self.deals[0]["COMPANY_ID"] = "2929"
+        self.run_tick()
+        self.run_tick()
+        self.assertEqual((self.adds, self.updates), (1, 0))
+        row = sync.lookup(self.con, ("kp", "new"))
+        self.assertEqual(row["state"], "done")
+        self.assertIn(reason, row["note"])
+        self.assertEqual(self.deals[0]["COMPANY_ID"], "2929")
+
+    def test_missing_company_can_be_filled_manually(self):
+        self.check_manual_company_creation("Нет компании с этой парой реквизитов")
+
+    def test_ambiguous_branch_can_be_filled_manually(self):
+        self.check_manual_company_creation("Филиал по комментарию не определён")
+
+    def test_unresolved_company_does_not_override_deal_review(self):
         self.doc.update(crm_company_id=None, company_review="Филиал по комментарию не определён")
+        self.deals.append({"ID": "44", "TITLE": "КП-1", "CATEGORY_ID": 5, "COMPANY_ID": 3,
+                           "STAGE_ID": "C5:NEW", "DATE_CREATE": self.doc["Date"]})
         self.run_tick()
         self.assertEqual((self.adds, self.updates), (0, 0))
         row = sync.lookup(self.con, ("kp", "new"))

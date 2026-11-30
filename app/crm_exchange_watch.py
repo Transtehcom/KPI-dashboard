@@ -169,7 +169,7 @@ def tick(con, cfg):
         if (kind, ref) not in matches:
             continue
         _, doc, action, candidates, reason = matches[kind, ref]
-        if doc.get("company_review"):
+        if action == "Проверить" and doc.get("company_review"):
             with con:
                 con.execute("UPDATE pilot_seen SET state='review' WHERE kind=? AND ref=?", (kind, ref))
                 con.execute("UPDATE pilot_run SET phase='review',kind=?,ref=?,number=? WHERE id=1",
@@ -182,7 +182,7 @@ def tick(con, cfg):
                 event(con, f"{header['Number'].strip()}: пропущен. {reason}")
             continue
         fields = payload(api, kind, doc, s[1].get(ref, []), None, s[4], s[5][5])
-        company = fields["companyId"]
+        company = fields.get("companyId")
         fields.update(categoryId=5, stageId=PREPARED, originatorId="TTK_1C",
                       originId=row["scope"].split("/",1)[1]+":"+kind+":"+ref)
         notice = (doc.get("НомерИзвещения") or "").strip()

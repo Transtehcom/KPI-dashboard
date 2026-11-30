@@ -348,7 +348,12 @@ def plan_matches(snapshot, links):
             action = "Проверить"
             reason += ". Номер извещения пуст"
         if doc.get("company_review"):
-            action, reason = "Проверить", doc["company_review"] + ". " + reason
+            if action == "Создать":
+                reason += ". Компания будет заполнена вручную. " + doc["company_review"]
+            elif action == "Связать" and (kind, doc["Ref_Key"]) in links:
+                reason += ". Компания остаётся на усмотрение сотрудника. " + doc["company_review"]
+            else:
+                action, reason = "Проверить", doc["company_review"] + ". " + reason
         elif action == "Связать" and candidates:
             existing = str(candidates[0].get("COMPANY_ID") or "0")
             if existing not in ("0", str(doc.get("crm_company_id"))):

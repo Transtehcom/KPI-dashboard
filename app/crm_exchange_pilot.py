@@ -50,24 +50,22 @@ def payload(api, kind, doc, group, deal, definitions, visible):
     fields = {("stageId" if key == "STAGE_ID" else key): value for key, _, value in changes}
     current = deal or {}
     company = doc.get("crm_company_id")
-    if not company:
-        raise IntakeReview(doc.get("company_review") or "Компания по реквизитам 1С не определена")
     existing = str(current.get("COMPANY_ID") or "0")
-    if existing == "0":
+    if company and existing == "0":
         fields["companyId"] = company
-    elif existing != str(company):
+    elif company and existing != str(company):
         raise IntakeReview("Компания в сделке отличается от выбранной по документу 1С")
+    if deal is not None:
+        return fields
+    number = doc["Number"].strip()
     if kind == "tender":
-        number = doc["Number"].strip()
         lot = (doc.get("Наименование") or "").strip()
         if not re.fullmatch(r"Т-[0-9]{6}", number, re.I) or not lot:
             raise IntakeReview("Для названия сделки нужны номер тендера Т-хххххх и заполненный лот")
-        title = f"т{number[-3:]} - {lot}"
-        if current.get("TITLE") != title:
-            fields["title"] = title
-    assigned = manager_id(api, kind, doc)
-    if str(current.get("ASSIGNED_BY_ID")) != str(assigned):
-        fields["assignedById"] = assigned
+        fields["title"] = f"т{number[-3:]} - {lot}"
+    else:
+        fields["title"] = number
+    fields["assignedById"] = manager_id(api, kind, doc)
     return fields
 
 
@@ -81,22 +79,26 @@ def write_item(api, method, fields, deal_id=None):
     return int(item["id"])
 
 
-def apply_one(api, con, namespace, match, group, definitions, visible, *, expected_deal=None, company_id=None):
+def apply_one(api, con, namespace, match, group, definitions, visible, *, expected_deal=None, company_id=None,
+              create_without_company=False):
     kind, doc, action, candidates, _ = match
     key = (namespace, kind, doc["Ref_Key"])
     if company_id is not None and company_id != doc.get("crm_company_id"):
         raise IntakeReview(doc.get("company_review") or "Выбранная компания не совпадает с реквизитами и филиалом из 1С")
-    if (expected_deal is None) == (company_id is None):
-        raise ValueError("Выберите существующую сделку или создание для конкретной компании")
+    if sum((expected_deal is not None, company_id is not None, create_without_company)) != 1:
+        raise ValueError("Выберите один вариант сопоставления или создания сделки")
+    if create_without_company and doc.get("crm_company_id"):
+        raise IntakeReview("По документу 1С уже найдена компания")
     with con:
         con.execute("BEGIN IMMEDIATE")
         saved = con.execute("SELECT deal,origin FROM links WHERE scope=? AND kind=? AND ref=?", key).fetchone()
-        if company_id is not None:
+        if expected_deal is None:
             external = namespace.split("/", 1)[-1] + ":" + kind + ":" + doc["Ref_Key"]
             existing = api.list_all("crm.deal.list", {"filter": {"=ORIGINATOR_ID": "TTK_1C", "=ORIGIN_ID": external},
                                                   "select": ["ID", "COMPANY_ID", "ORIGIN_ID", "ORIGINATOR_ID"]})
             if existing:
-                if (len(existing) != 1 or str(existing[0].get("COMPANY_ID") or "0") not in ("0", str(company_id))
+                if (len(existing) != 1 or (company_id is not None and
+                        str(existing[0].get("COMPANY_ID") or "0") not in ("0", str(company_id)))
                         or existing[0].get("ORIGIN_ID") != external or existing[0].get("ORIGINATOR_ID") != "TTK_1C"):
                     raise ValueError("Конфликт внешнего идентификатора")
                 expected_deal = int(existing[0]["ID"])
@@ -138,6 +140,7 @@ def main():
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--deal", type=int, help="ID существующей сделки")
     target.add_argument("--create-for-company", type=int, help="ID компании Б24 для новой сделки")
+    target.add_argument("--create-without-company", action="store_true", help="Создать сделку для ручного выбора компании")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     cfg = load_config()
@@ -154,7 +157,7 @@ def main():
     with closing(open_links(database_file(cfg))) as con:
         deal_id, state = apply_one(api, con, scope(cfg), match, snapshot[1].get(str(args.ref), []),
                                    snapshot[4], snapshot[5][5], expected_deal=args.deal,
-                                   company_id=args.create_for_company)
+                                   company_id=args.create_for_company, create_without_company=args.create_without_company)
     print(f"№{deal_id} · {state}")
 
 
