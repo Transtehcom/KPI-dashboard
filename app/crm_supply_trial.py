@@ -11,7 +11,8 @@ from .common import load_config
 from .crm_exchange_links import database_file, read_links, scope
 from .crm_exchange_pilot import write_item
 from .crm_exchange_preview import (
-    LOGISTICS, LOGISTICS_COMMENT, NOTICE, NUMBER, PREPARED, in_title, load_snapshot, logistics_total, plan_matches,
+    CARRIER, LOGISTICS, LOGISTICS_COMMENT, NOTICE, NUMBER, PREPARED, company_name, in_title, load_snapshot,
+    logistics_total, plan_matches,
 )
 from .crm_exchange_watch import company_ids, now
 from .onec import OneC
@@ -125,12 +126,41 @@ def supplier_refs(onec, api, req):
     return refs, unresolved
 
 
+def transport_carriers(api, transport, previous):
+    names = {}
+    for line in transport.get("РезультатыРасчета") or []:
+        if not line.get("Флаг"):
+            continue
+        title = (line.get("ТранспортнаяКомпания") or "").strip()
+        words = company_name(title)
+        if not words:
+            return None, "Перевозчик: в отмеченной строке отсутствует название компании"
+        names.setdefault("".join(words), (title, words[0]))
+    if not names and not previous:
+        return None, ""
+
+    fields = api.list_all("crm.deal.userfield.list", {"filter": {"FIELD_NAME": CARRIER}})
+    if (len(fields) != 1 or fields[0].get("USER_TYPE_ID") != "crm" or fields[0].get("MULTIPLE") != "Y"
+            or not all(fields[0].get("SETTINGS", {}).get(kind) == "Y" for kind in ("COMPANY", "CONTACT"))):
+        titles = ", ".join(title for title, _ in names.values())
+        return None, f"Перевозчик: требуется множественное поле для компаний и контактов. Выбрано в 1С: {titles}"
+    refs = []
+    for key, (title, first_word) in names.items():
+        # A short substring also finds CRM names with different word spacing.
+        hits = api.list_all("crm.company.list", {"filter": {"%TITLE": first_word[:5]}, "select": ["ID", "TITLE"]})
+        ids = {hit["ID"] for hit in hits if "".join(company_name(hit["TITLE"])) == key}
+        if len(ids) != 1:
+            return None, f"Перевозчик на сверке: {title}, совпадений в Б24 — {len(ids)}"
+        refs.append(f"CO_{ids.pop()}")
+    return refs, ""
+
+
 def comparable(field, value):
     if value is False or value in (None, "", []):
         return None
     if field in (COST, LOGISTICS):
         return Decimal(str(value))
-    if field == SUPPLIERS:
+    if field == SUPPLIERS or (field == CARRIER and isinstance(value, list)):
         return tuple(sorted(value))
     return str(value).replace("\r\n", "\n")
 
@@ -159,6 +189,14 @@ def enrich(con, trial, req, api, onec, transports):
     values = {}
     if len(transports) == 1:
         transport = transports[0]
+        try:
+            carriers, note = transport_carriers(api, transport, last.get(CARRIER))
+            if carriers is not None:
+                values[CARRIER] = carriers
+            if note:
+                notes.append(note)
+        except Exception as exc:
+            notes.append("Перевозчик: " + type(exc).__name__)
         if (transport.get("Комментарий") or "").strip():
             values[LOGISTICS_COMMENT] = transport["Комментарий"]
         total = logistics_total(transport)
@@ -167,7 +205,7 @@ def enrich(con, trial, req, api, onec, transports):
         else:
             notes.append("Стоимость логистики: нет однозначной суммы в результатах расчёта")
     elif transports:
-        notes.append("Стоимость и комментарий отдела логистики: несколько отработанных заявок, требуется сверка")
+        notes.append("Данные логистики: несколько отработанных заявок, требуется сверка")
     if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS:
         if (req.get("Комментарий") or "").strip():
             values[COMMENT] = req["Комментарий"]
@@ -191,13 +229,21 @@ def enrich(con, trial, req, api, onec, transports):
     fields = {}
     for field, value in values.items():
         actual = comparable(field, card.get(field))
+        previous = comparable(field, last.get(field))
+        if field == CARRIER:
+            current_refs = card.get(field) or []
+            contacts = [ref for ref in current_refs if ref.startswith("C_")]
+            value = [*contacts, *value]
+            # Contacts are entered by employees; only compare companies for manual overrides.
+            previous = comparable(field, [*contacts, *(r for r in last.get(field, []) if r.startswith("CO_"))])
         if field == SUPPLIERS:
             value = list(dict.fromkeys([*(card.get(field) or []), *value]))
         if actual == comparable(field, value):
             continue
-        if field != SUPPLIERS and actual is not None and actual != comparable(field, last.get(field)):
+        if field != SUPPLIERS and actual is not None and actual != previous:
             label = {COST: "стоимость закупа", LOGISTICS: "стоимость логистики",
-                     COMMENT: "комментарий закупки", LOGISTICS_COMMENT: "комментарий отдела логистики"}[field]
+                     COMMENT: "комментарий закупки", LOGISTICS_COMMENT: "комментарий отдела логистики",
+                     CARRIER: "перевозчик"}[field]
             notes.append("Вручную заполнено: " + label)
             continue
         fields[field] = value
