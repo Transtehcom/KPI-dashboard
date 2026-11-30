@@ -146,6 +146,43 @@ class SupplyTrialTest(unittest.TestCase):
         self.assertEqual(self.update.call_count, 1)
         self.assertEqual(self.con.execute("SELECT moved FROM trial").fetchone()[0], 1)
 
+    def test_transport_carrier_from_checked_rows_only(self):
+        company = {"ID": "2657", "TITLE": "Деловые линии, ООО"}
+        field = "UF_CRM_TTK_CARRIERS"
+        settings = {"CONTACT": "Y"}
+        def lookup(method, params):
+            if method == "crm.deal.userfield.list":
+                return [{"FIELD_NAME": field, "USER_TYPE_ID": "crm", "MULTIPLE": "Y", "SETTINGS": settings}]
+            self.assertEqual(method, "crm.company.list")
+            return [company, {"ID": "27", "TITLE": "Другая компания, ООО"}]
+        self.api.list_all.side_effect = lookup
+        rows = [{"ТранспортнаяКомпания": "ати", "Флаг": False},
+                {"ТранспортнаяКомпания": "деловые линии", "Флаг": True},
+                {"ТранспортнаяКомпания": "деловыелинии ", "Флаг": True}]
+        transport = {"Статус": "Отработана", "ДокументОснование": "parent",
+                     "ДокументОснование_Type": self.request["ДокументОснования_Type"],
+                     "ДокументОснование2": self.choice.return_value[2],
+                     "ДокументОснование2_Type": "StandardODATA." + trial.DOCUMENTS["supply"],
+                     "РезультатыРасчета": rows}
+        self.transport.return_value = [transport]
+        self.assertIn("Перевозчик", self.tick())
+        self.assertNotIn(field, self.card)
+        settings["COMPANY"] = "Y"
+        self.card[field] = ["C_23"]
+        self.tick()
+        self.assertEqual(self.card[field], ["C_23", "CO_2657"])
+        rows.append({"ТранспортнаяКомпания": "Другая компания", "Флаг": True})
+        self.tick()
+        self.assertEqual(self.card[field], ["C_23", "CO_2657", "CO_27"])
+        for line in rows:
+            line["Флаг"] = False
+        self.tick()
+        self.assertEqual(self.card[field], ["C_23"])
+        rows[1]["Флаг"] = True
+        self.card[field] = ["C_23", "CO_99"]
+        self.tick()
+        self.assertEqual(self.card[field], ["C_23", "CO_99"])
+
     def test_logistics_comment_from_single_processed_transport(self):
         field = "UF_CRM_1791190267"
         comment = "Поставщик 1 — маршрут А\nПоставщик 2 — маршрут Б"
