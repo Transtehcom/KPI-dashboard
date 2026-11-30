@@ -85,6 +85,17 @@ class SupplyTrialTest(unittest.TestCase):
         suppliers.assert_called_once()
         self.assertEqual(self.card[trial.SUPPLIERS], ["CO_2443", "CO_3656"])
 
+    def test_cost_uses_processed_request_net_total_times_1_22(self):
+        for amounts, expected in [([123774.33], "151004.68"), ([130796.56], "159571.80"),
+                                  ([10.02, 0, 20.02], "36.65")]:
+            with self.subTest(amounts=amounts):
+                self.request["ТаблицаТовары"] = [{"СуммаТекущегоПоставщика": a} for a in amounts]
+                self.tick()
+                self.assertEqual(self.card.get(trial.COST), expected)
+        self.request.update(СтатусЗаявки="ВРаботе", ТаблицаТовары=[{"СуммаТекущегоПоставщика": 9000}])
+        self.tick()
+        self.assertEqual(self.card[trial.COST], "36.65")
+
     def test_status_rechecked_before_move(self):
         for status in ("Поступила", "ВРаботе", "Отменена"):
             with self.subTest(status=status):

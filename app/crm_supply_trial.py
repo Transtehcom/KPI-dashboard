@@ -75,28 +75,16 @@ def candidate(cfg, api, onec):
     return None
 
 
-def gross_cost(onec, lines):
-    if not lines:
-        return None
-    rates = {}
-    items = {}
-    total = Decimal(0)
+def gross_cost(lines):
+    net_total = Decimal(0)
     for line in lines:
-        net = Decimal(str(line.get("СуммаТекущегоПоставщика") or 0))
-        item = line.get("Номенклатура_Key")
-        if net <= 0 or not item or item == EMPTY or line.get("ТекущийПоставщик_Key") in (None, "", EMPTY):
+        amount = line.get("СуммаТекущегоПоставщика")
+        if amount in (None, ""):
             return None
-        if item not in items:
-            items[item] = read_one(onec, "Catalog_Номенклатура", item, "СтавкаНДС_Key").get("СтавкаНДС_Key")
-        rate = items[item]
-        if not rate or rate == EMPTY:
-            return None
-        if rate not in rates:
-            record = read_one(onec, "Catalog_СтавкиНДС", rate, "Ставка,РасчетнаяСтавка")
-            if record.get("Ставка") is None or record.get("РасчетнаяСтавка") is not False:
-                return None
-            rates[rate] = Decimal(str(record["Ставка"]))
-        total += (net * (1 + rates[rate] / 100)).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+        net_total += Decimal(str(amount))
+    if net_total <= 0:
+        return None
+    total = (net_total * Decimal("1.22")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return format(total, ".2f")
 
 
@@ -150,13 +138,13 @@ def enrich(con, trial, req, api, onec):
     values = {}
     if (req.get("Комментарий") or "").strip():
         values[COMMENT] = req["Комментарий"]
-    try:
-        cost = gross_cost(onec, req.get("ТаблицаТовары") or [])
-        if cost:
-            values[COST] = cost
-    except Exception as exc:
-        notes.append("Стоимость: " + type(exc).__name__)
     if req.get("СтатусЗаявки") == PROCESSED_REQUEST_STATUS:
+        try:
+            cost = gross_cost(req.get("ТаблицаТовары") or [])
+            if cost:
+                values[COST] = cost
+        except Exception as exc:
+            notes.append("Стоимость: " + type(exc).__name__)
         try:
             refs, unresolved = supplier_refs(onec, api, req)
             if refs:
