@@ -23,7 +23,8 @@ class SyncTest(unittest.TestCase):
         sync.initialize(self.con, self.cfg)
         self.headers["kp", "new"] = self.doc
         self.deals = []
-        defs = {NUMBER: {"type": "string"}, STATUS: {"type": "enumeration", "items": [{"VALUE": "Черновик", "ID": "413"}]}, "STAGE_ID": {}}
+        self.status_options = [{"VALUE": "Черновик", "ID": "413"}, {"VALUE": "Действует", "ID": "417"}]
+        defs = {NUMBER: {"type": "string"}, STATUS: {"type": "enumeration", "items": self.status_options}, "STAGE_ID": {}}
         snap = ([("kp", self.doc)], {}, self.deals, {"3": "Компания АО"}, defs, {5: set(defs)}, "demo.invalid")
         self.start_patch("load_snapshot", return_value=snap)
         self.api = Mock()
@@ -66,6 +67,7 @@ class SyncTest(unittest.TestCase):
         sync.tick(self.con, self.cfg)
 
     def test_only_new_and_lost_create_reply_is_reconciled_without_second_add(self):
+        self.doc["Статус"] = "Действует"
         self.doc["Date"] = "2026-11-12T17:00:12"
         self.lost_reply = True
         self.run_tick()
@@ -88,7 +90,7 @@ class SyncTest(unittest.TestCase):
 
     def test_unique_existing_deal_moves_only_from_initial_stage(self):
         self.deals.append({"ID": "44", "TITLE": "КП-1", "COMPANY_ID": 3, "CATEGORY_ID": 5,
-                           "BEGINDATE": "2026-11-01",
+                           "BEGINDATE": "2026-11-01", STATUS: "417",
                            "STAGE_ID": "C5:NEW", "DATE_CREATE": self.doc["Date"]})
         self.run_tick()
         self.run_tick()
@@ -97,8 +99,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(fields, {"stageId": PREPARED, STATUS: "413", NUMBER: "КП-1"})
         self.assertEqual(self.deals[0]["BEGINDATE"], "2026-11-01")
 
-    def test_unmapped_status_goes_to_review_without_writes(self):
-        self.doc["Статус"] = "Неизвестное состояние"
+    def test_missing_draft_option_goes_to_review_without_writes(self):
+        self.status_options.pop(0)
         self.run_tick()
         self.assertEqual((self.adds, self.updates), (0, 0))
         self.assertEqual(sync.lookup(self.con, ("kp", "new"))["state"], "review")

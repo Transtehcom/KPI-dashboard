@@ -188,25 +188,12 @@ def proposed_values(doc, related, deal, definitions, visible):
     field = definitions.get(STATUS, {})
     if STATUS not in visible or field.get("type") != "enumeration" or field.get("isMultiple"):
         return [], ["Проверьте доступность поля «Статус 1С» и тип одиночного списка"]
-    by_kind = collections.defaultdict(list)
-    for kind, row in related:
-        by_kind[kind].append(row)
-    status = doc["Статус"]
-    # Later departmental milestones take precedence over the root's draft.
-    if status == "Черновик" and related:
-        if len(by_kind["transport"]) == 1 and by_kind["transport"][0]["Статус"] == "Отработана":
-            status = "Отработано (логистика)"
-        elif len(by_kind["supply"]) == 1:
-            status = {"Поступила": "Поступила", "Отработана": "Отработано (снабжение)"}.get(
-                by_kind["supply"][0]["СтатусЗаявки"])
-        else:
-            status = None
-    ids = [str(item["ID"]) for item in field.get("items", []) if item.get("VALUE") == status and item.get("ID")]
+    ids = [str(item["ID"]) for item in field.get("items", []) if item.get("VALUE") == "Черновик" and item.get("ID")]
     if len(ids) != 1:
-        return [], ["Нет однозначного варианта списка «Статус 1С» для состояния: " + str(status or "не определено")]
+        return [], ["В списке «Статус 1С» нужен один вариант «Черновик»"]
     current = str((deal or {}).get(STATUS) or "")
-    if current and current != ids[0]:
-        return [], ["Заполненный «Статус 1С» расходится с исходным состоянием — требуется сверка"]
+    if current and current != ids[0] and deal["STAGE_ID"] == PREPARED:
+        return [], ["На стадии «Заявка обработана» уже выбран другой «Статус 1С» — требуется сверка"]
     changes = [] if current == ids[0] else [(STATUS, current or None, ids[0])]
     if not saved_number:
         changes.append((NUMBER, None, number))
@@ -244,8 +231,8 @@ FIELD_MAP = [
      "Ref_Key связывает документ со сделкой. На стадии «Заявка обработана» статус передаётся по ID варианта списка."),
     ("Тендер/№ КП", "Number", NUMBER,
      "Полный номер документа 1С при первом сохранении, включая черновик. Расхождение с уже заполненным номером — на сверку."),
-    ("Состояние документа", "Статус КП / тендера; СтатусЗаявки ОС; Статус расчёта ТР", STATUS,
-     "Сопоставление со значениями списка CRM. Конфликт с заполненным статусом — на сверку."),
+    ("Статус 1С", "Начальное значение при создании или переходе", STATUS,
+     "При входе на стадию «Заявка обработана» выбирается вариант списка «Черновик»."),
     ("Номенклатура и количество", "Заявка ОС → ТаблицаТовары → Номенклатура_Key, Количество", "",
      "Товарные строки. Требуется сопоставление товаров и единиц 1С с каталогом CRM."),
     ("Цена и срок по позиции", "ТаблицаТовары → ЦенаТекущегоПоставщика, СрокТекущегоПоставщика", "",

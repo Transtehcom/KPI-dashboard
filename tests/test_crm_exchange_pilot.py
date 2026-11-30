@@ -91,6 +91,12 @@ class PilotTest(unittest.TestCase):
         self.assertNotIn("title", fields)
         self.assertNotIn("assignedById", fields)
 
+    def test_related_supply_request_does_not_change_initial_status(self):
+        self.fields[STATUS]["items"].append({"VALUE": "Поступила", "ID": "417"})
+        group = [("supply", {"СтатусЗаявки": "Поступила"})]
+        fields = payload(self.api, "tender", self.doc, group, None, self.fields, self.fields)
+        self.assertEqual(fields[STATUS], "413")
+
     def test_tender_created_without_company_preserves_manual_selection_on_replay(self):
         self.doc.update(crm_company_id=None, company_review="Несколько филиалов")
         self.api.call.side_effect = [{"result": {"item": {"id": 1119}}}]
