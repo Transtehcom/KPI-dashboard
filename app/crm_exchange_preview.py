@@ -31,6 +31,23 @@ PREPARED = "C5:PREPARATION"
 LABEL = {"kp": "КП", "tender": "Тендер", "supply": "Заявка ОС",
          "transport": "Расчёт ТР", "order": "Заказ клиента"}
 MANAGER_FIELD = {"tender": "ВедущийМенеджер", "kp": "Менеджер"}
+GROSS_COLUMN = {"kp": "СуммаДокумента", "tender": "Товары"}
+
+
+def offer_gross(kind, doc):
+    if kind == "kp":
+        return Decimal(str(doc.get("СуммаДокумента") or 0))
+    return sum((Decimal(str(line.get("СуммаСНДС") or 0)) for line in doc.get("Товары") or []
+                if not line.get("Отменено")), Decimal(0))
+
+
+def offer_amount_fields(gross, card):
+    if gross <= 0:
+        return {}
+    if (Decimal(str(card.get("OPPORTUNITY") or 0)) == gross and card.get("CURRENCY_ID") == "RUB"
+            and card.get("IS_MANUAL_OPPORTUNITY") == "Y"):
+        return {}
+    return {"OPPORTUNITY": format(gross, ".2f"), "CURRENCY_ID": "RUB", "IS_MANUAL_OPPORTUNITY": "Y"}
 
 
 def company_name(value):
@@ -149,7 +166,7 @@ def load_snapshot(cfg, start, end, *, include_related=True):
         manager = MANAGER_FIELD[kind]
         select += f",{manager}/Description,Контрагент/ИНН,Контрагент/КПП,{COMMENTS[kind]}"
         if kind == "tender":
-            select += ",НомерИзвещения,Наименование"
+            select += ",НомерИзвещения,Наименование,Товары"
         rows = _pages(onec, DOCUMENTS[kind], {"$select": select, "$expand": f"Клиент,Валюта,{manager},Контрагент",
                        "$filter": "DeletionMark eq false and " + _period(start, end)})
         roots.extend((kind, row) for row in rows)
@@ -159,7 +176,7 @@ def load_snapshot(cfg, start, end, *, include_related=True):
         layout = b24.call("crm.deal.details.configuration.get", {"scope": "C", "extras": {"dealCategoryId": category}})["result"]
         layouts[category] = {field["name"] for section in layout for field in section.get("elements", [])}
     fields = ["ID", "TITLE", "ASSIGNED_BY_ID", "CATEGORY_ID", "STAGE_ID", "COMPANY_ID", "DATE_CREATE",
-              NUMBER, NOTICE, STATUS, LOGISTICS, SALE, ORDER]
+              "OPPORTUNITY", "CURRENCY_ID", "IS_MANUAL_OPPORTUNITY", NUMBER, NOTICE, STATUS, LOGISTICS, SALE, ORDER]
     deals = b24.list_all("crm.deal.list", {"select": fields, "order": {"ID": "ASC"}})
     companies = {}
     identify_companies(b24, roots, companies)
@@ -200,6 +217,9 @@ def proposed_values(kind, doc, deal, definitions, visible):
     changes = [] if current == ids[0] else [(STATUS, current or None, ids[0])]
     if not saved_number:
         changes.append((NUMBER, None, number))
+    card = deal or {}
+    for key, value in offer_amount_fields(offer_gross(kind, doc), card).items():
+        changes.append((key, card.get(key), value))
     if deal is None:
         try:
             start_date = dt.datetime.fromisoformat(doc.get("Date") or "").date()
@@ -235,6 +255,8 @@ def proposed_fields(kind, doc, deal, definitions, visible):
 # The sales funnel attachment on the Holst board distinguishes manual fields from
 # integration fields. A plausible label is insufficient to approve a conversion.
 FIELD_MAP = [
+    ("Сумма и валюта", "Сумма с НДС в КП или тендере", "OPPORTUNITY / CURRENCY_ID",
+     "Положительная сумма документа передаётся в рублях при появлении и обновляется при изменении в 1С."),
     ("Дата начала", "Дата КП или дата создания тендера", "BEGINDATE",
      "При создании сделки передаётся календарная дата из 1С. При переходе сделки Тендерплана сохраняется её дата начала."),
     ("Первое сохранение КП или тендера", "Ref_Key", "",
