@@ -82,9 +82,22 @@ class PilotTest(unittest.TestCase):
 
     def test_tender_title_keeps_three_digits_and_uses_lot(self):
         self.doc.update(Number="Т-001004", Наименование=" ОГК-10 ")
-        fields = payload(self.api, "tender", self.doc, [], self.deal, self.fields, self.fields)
+        fields = payload(self.api, "tender", self.doc, [], None, self.fields, self.fields)
         self.assertEqual(fields["title"], "т004 - ОГК-10")
+        self.deal.update(TITLE="Свое название Тендерплана", ASSIGNED_BY_ID="57")
+        fields = payload(self.api, "tender", self.doc, [], self.deal, self.fields, self.fields)
+        self.assertNotIn("title", fields)
         self.assertNotIn("assignedById", fields)
+
+    def test_tender_created_without_company_preserves_manual_selection_on_replay(self):
+        self.doc.update(crm_company_id=None, company_review="Несколько филиалов")
+        self.api.call.side_effect = [{"result": {"item": {"id": 1119}}}]
+        self.assertEqual(self.apply("Создать", [], create_without_company=True), (1119, "Создана"))
+        fields = self.api.call.call_args.args[1]["fields"]
+        self.assertNotIn("companyId", fields)
+        self.hits = [{"ID": "1119", "COMPANY_ID": "19", "ORIGINATOR_ID": "TTK_1C", "ORIGIN_ID": fields["originId"]}]
+        self.api.call.side_effect = [{"result": {**self.deal, "COMPANY_ID": "19", NUMBER: self.doc["Number"], STATUS: "413"}}]
+        self.assertEqual(self.apply("Связать", [self.deal], create_without_company=True), (1119, "Уже совпадает"))
 
     def test_fill_empty_company_on_matched_card(self):
         self.doc["crm_company_id"] = 19
