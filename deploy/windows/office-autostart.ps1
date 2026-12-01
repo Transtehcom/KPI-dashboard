@@ -3,10 +3,11 @@
 # Запускается при входе в Windows ярлыком из папки «Автозагрузка» (см. README, «Дашборд в офисе, вход через VPS»).
 # Журнал: data\office-autostart.log
 param(
-    [string]$Vps = "2.26.103.191",
+    [string]$Vps = "212.80.7.109",
     [string]$TunnelUser = "kpitunnel",
     [int]$RemotePort = 18081,
-    [string]$Key = "$env:USERPROFILE\.ssh\kpi_tunnel_ed25519"
+    [string]$Key = "$env:USERPROFILE\.ssh\kpi_tunnel_ed25519",
+    [int]$RunningDashboardId = 0
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -62,8 +63,15 @@ function Start-Tunnel {
 }
 
 Log "старт"
-$dash = Start-Dashboard
-Start-Sleep -Seconds 3
+if ($RunningDashboardId) {
+    # При замене туннеля продолжаем следить за уже работающим веб-сервером.
+    $dash = Get-Process -Id $RunningDashboardId -ErrorAction Stop | Keep-Handle
+    $listener = Get-NetTCPConnection -State Listen -LocalPort $port -OwningProcess $RunningDashboardId -ErrorAction Stop
+    if (!$listener -or $dash.Path -ne $py) { throw 'Указанный процесс не является веб-сервером дашборда' }
+} else {
+    $dash = Start-Dashboard
+    Start-Sleep -Seconds 3
+}
 $tun = Start-Tunnel
 while ($true) {
     Start-Sleep -Seconds 15
