@@ -49,6 +49,35 @@ class AgentTest(unittest.TestCase):
         self.assertIsNone(self.service.sessions.state(chat)["active_message"])
         self.assertIn('"tool": "employees"', self.service.preview("boss", chat, reply["id"])["outbound"])
 
+    def test_source_choice_uses_confirmed_public_topic_without_internal_tools(self):
+        chat = self.service.shared_chat("boss")["id"]
+        recap = ("Понял, нужны 10 транспортных компаний для перевозки металлоконструкций. "
+                 "Искать новых перевозчиков на рынке или выбрать лучших из тех, с кем вы уже работаете, по данным 1С?")
+        for role, content in [("user", "Не поставщиков, а логистов"), ("assistant", recap)]:
+            self.con.execute("INSERT INTO gpt_messages(chat_id,role,status,content) VALUES (?,?,'completed',?)",
+                             (chat, role, content))
+        self.con.commit()
+        url = "https://example.org/transport"
+        result = {"status":"searched","pages":[{"url":url,"title":"Перевозчик","finding":"Возит металлоконструкции"}]}
+        with patch("app.gpt_web.public_run", return_value=(result,{url},True)) as web, \
+             patch.object(self.service, "user_tools", side_effect=AssertionError("internal lookup")):
+            _, reply = self.request("boss", "В интернете", None, chat)
+        self.assertEqual(reply["status"], "completed")
+        self.assertEqual(reply["content"], "Возит металлоконструкции")
+        self.assertEqual(web.call_args.args[1], {"query":"Найди в интернете 10 транспортных компаний для перевозки металлоконструкций"})
+        self.assertFalse(self.calls)
+
+    def test_source_choice_without_subject_asks_one_question_without_running_tools(self):
+        for runtime in ("appserver", "legacy"):
+            self.service.config["ttkgpt_runtime"] = runtime
+            with self.subTest(runtime=runtime), patch("app.gpt_web.public_run") as web, patch.object(self.service, "user_tools") as internal:
+                _, reply = self.request("lead", "В интернете", None)
+                self.assertEqual(reply["status"], "completed")
+                self.assertIn("Что именно найти", reply["content"])
+                web.assert_not_called()
+                internal.assert_not_called()
+        self.assertFalse(self.calls)
+
     def test_work_master_excludes_internal_classification_instructions(self):
         def behavior(args, payload):
             self.assertNotIn("Верни только классификацию", args["master"])

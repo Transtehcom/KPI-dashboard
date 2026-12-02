@@ -7,6 +7,40 @@ from app.bitrix_bot import _answer_parts
 
 
 class WebSearchTest(unittest.TestCase):
+    def test_source_selection_and_retry_never_search_the_two_word_reply(self):
+        def message(role, content, **extra):
+            return dict(role=role, content=content, status='completed', **extra)
+        ask = message('user','Подбери 5 компаний по изготовлению упаковки с ИНН и почтой')
+        reply = message('assistant','Искать в интернете или в нашей базе?')
+        source = message('user','Да, по открытым источникам, пожалуйста.')
+        privacy = PrivacyContext(documents_only=True)
+        # Existing shared chats may have indexed the common noun from "Группа компаний".
+        with privacy.document('', force=True):
+            privacy.register('КОМПАНИЯ', 'Компаний')
+            private_brand = privacy.register('КОМПАНИЯ','ЛокальныйКонтрагент')
+        privacy.alias(private_brand,'ЗакрытыйБренд')
+        for choice in ('В интернете', 'На рынке', source['content'], 'Поищи в сети!'):
+            self.assertTrue(gpt_web.source_choice(choice))
+            self.assertIsNone(gpt_web.standalone_web_query(choice))
+        self.assertFalse(gpt_web.source_choice('В интернете найди правила перевозки'))
+        for history in ([ask,reply,source], [ask,reply,source,message('assistant',gpt_web.OUT_OF_SCOPE),source]):
+            q = gpt_web.confirmed_web_query(history,privacy)
+            self.assertEqual(q,'Найди в интернете 5 компаний по изготовлению упаковки с ИНН и почтой')
+            self.assertEqual(gpt_web.directory_size(q),5)
+        for topic in ('ИНН ПАО «Ростелеком»', '10 перевозчиков с тралами из Перми'):
+            q = gpt_web.confirmed_web_query([message('user','Найди '+topic),reply,source],privacy)
+            self.assertEqual(q,'Найди в интернете '+topic)
+        for history in ([source], [ask,message('assistant','Уточни регион?'),source],
+                        [ask,message('assistant','Искать в интернете?',has_sources=True),source],
+                        [message('user','Возьми остатки из 1С'),reply,source],
+                        [message('user','Найди телефон +7 (999) 123-45-67'),reply,source],
+                        [message('user','Найди информацию о нём'),reply,source],
+                        [message('user','Найди контакты Кирилла Бартова'),reply,source],
+                        [message('user','Найди 5 компаний ЗакрытыйБренд'),reply,source],
+                        [message('user','Не поставщиков, а логистов'),
+                         message('assistant','Нужны перевозчики для заказа 00ЦБ-000151. Искать в интернете?'),source]):
+            self.assertIsNone(gpt_web.confirmed_web_query(history,privacy))
+
     def test_directory_requires_inn_and_email_and_keeps_internal_queries_internal(self):
         q = 'Найди в интернете 10 производителей упаковки с ИНН и почтой'
         self.assertEqual(gpt_web.directory_size(q), 10)

@@ -47,8 +47,92 @@ def public_only(question):
                                   r'(?:создай|поставь) задачу|(?:отправь|перешли) сотрудник', question, re.I))
 
 
+def source_choice(text):
+    words = re.sub(r'[.,!?;:—–]+', ' ', text.casefold()).split()
+    phrase = ' '.join(w for w in words if w not in ('да', 'лучше', 'только', 'пожалуйста', 'давай'))
+    return bool(re.fullmatch(r'(?:(?:ищи|ищем|поищи|найди|проверь|посмотри|искать)\s+)?'
+                             r'(?:в интернете|из интернета|через интернет|в сети|на рынке|по открытым источникам|'
+                             r'в открытых источниках|из открытых источников)', phrase))
+
+
+MISSING_WEB_TOPIC = 'Что именно найти в интернете? Напиши, какие компании, товары или сведения тебя интересуют.'
+OUT_OF_SCOPE = 'Этот критерий подбора выходит за рамки делового веб-поиска. Для поиска компаний укажите отрасль, продукцию или регион.'
+
+# An assistant clarification can supply generic category terms. Names, places and
+# other details must come from the user's own immediately preceding request.
+_CATEGORY_WORD = re.compile(r'(?:\d{1,2}|для|по|и|с|без|на|из|от|в|к|или|о|до|'
+                            r'(?:компани|организаци|транспортн|логист|экспедитор|перевоз|груз|достав|'
+                            r'металлоконструкци|металлическ|конструкци|поставщик|производител|подрядчик|'
+                            r'российск|оптов|промышленн|новы|лучш|реквизит|источник|ссылк|почт)[а-яё]*|инн)')
+
+
+def confirmed_web_query(history, privacy):
+    """Resolve a source selection locally. Never pass the conversation to public search."""
+    preceding = history[:-1]
+    while (len(preceding) >= 2 and preceding[-1]['role'] == 'assistant'
+           and preceding[-1]['content'] == OUT_OF_SCOPE and preceding[-2]['role'] == 'user'
+           and source_choice(preceding[-2]['content'])):
+        preceding = preceding[:-2]
+    if len(preceding) < 2:
+        return None
+    request, reply = preceding[-2:]
+    if (request['role'] != 'user' or reply['role'] != 'assistant' or reply['status'] != 'completed'
+            or reply.get('has_sources')):
+        return None
+    text = (reply.get('masked_content') or reply['content']).replace('**', '').strip()
+    if not text.endswith('?'):
+        return None
+    source_question = re.split(r'[.!?\n]', text[:-1])[-1]
+    if not re.search(r'интернет|открыты[хме] источник|на рынке|сайт|в сети', source_question, re.I):
+        return None
+    asked = request['content'].strip()
+    if not asked or len(asked) > 1500 or source_choice(asked):
+        return None
+    if re.match(r'^(?:(?:найди|поищи|подбери|проверь|покажи|собери|сравни|узнай|какие|какой|'
+                r'сколько|где|кто|что такое)\b|(?:(?:мне|нам) )?нуж(?:ен|на|ны|но)\b|'
+                r'(?:' + _COUNT + r')\s+[а-яё])', asked, re.I):
+        topic = re.sub(r'^(?:найди|поищи|подбери|покажи|собери)\s+(?:(?:нам|мне)\s+)?', '', asked, flags=re.I)
+    else:
+        # Use only the stated subject before the question offering the two sources.
+        recap = re.match(r'^(?:(?:понял[аи]?|хорошо|итак)[.,:! —]+)?'
+                         r'(?:нужны|нужен|нужна|нужно найти|ищем|подбираем|речь о)\s+([^.!?\n]+)[.!]\s+\S', text, re.I)
+        if not recap:
+            return None
+        topic = recap[1].strip()
+        words = set(re.findall(r'\w+', asked.casefold()))
+        if (not re.fullmatch(r'[\w ,«»"-]+', topic)
+                or any(w not in words and not _CATEGORY_WORD.fullmatch(w) for w in re.findall(r'\w+', topic.casefold()))):
+            return None
+    query = 'Найди в интернете ' + topic.rstrip('.?!')
+    if (len(topic.split()) < 2 or not public_only(query)
+            or re.search(r'\b(?:наш\w*|внутренн\w*|сотрудник\w*|заказ\w* №|письм\w*|клиентск\w* баз\w*)\b|'
+                         r'\b(?:эти[хм]?|эту|них|н[её]м|не[её]|него|того|предыдущ\w*|конфиденциал\w*|секрет\w*|парол\w*)\b|'
+                         r'\b(?:улиц[аеыу]|переул[ок]\w*|адрес проживания|домашн\w* адрес)\b|'
+                         r'https?://|[№@/\\\n]|\d{5,}', topic, re.I)):
+        return None
+    with privacy.document('', force=True):
+        masked = privacy.mask(query)
+        # Old CRM dictionaries can contain a standalone "Компаний" taken from a name.
+        # Accept only that literal common noun, never an alias for a counterparty.
+        for label in set(re.findall(r'\[КОМПАНИЯ_\d+\]', masked)):
+            literal = privacy.values.get(label, '').casefold()
+            if (re.fullmatch(r'(?:компани|организаци)(?:я|и|й|ю|ей|ям|ями|ях)', literal)
+                    and label not in privacy.aliases.values()
+                    and len(re.findall(r'\b' + literal + r'\b', query, re.I)) == masked.count(label)):
+                masked = masked.replace(label, literal)
+        # Cities and legal entities can be the explicit public search subject.
+        # The original phrasing is used only when every other privacy check passed.
+        if '[' in re.sub(r'\[(?:МЕСТО|ОРГ)_\d+\]', '', masked) or '[' in query:
+            return None
+    try:
+        validate_query(query, query, privacy)
+    except ValueError:
+        return None
+    return query
+
+
 def standalone_web_query(question):
-    if (public_only(question) and len(question) <= 1500 and
+    if (public_only(question) and not source_choice(question) and len(question) <= 1500 and
             not re.search(r'\b(?:ещ[её]|предыдущ\w*|вышеперечислен\w*|этих|этим|них|него|неё|наш\w*)\b|'
                           r'как (?:раньше|выше)|(?:этой|той|этот|эту) (?:компани|организаци|товар|таблиц)', question, re.I)):
         return question
@@ -91,6 +175,9 @@ def search(query, question, config, model, privacy, *, compose=False):
     if compose:
         schema = call_analysis._object_schema({**SCHEMA['properties'], 'answer':{'type':'string'}})
         prompt += ('\nВ answer дай готовый ответ на весь запрос по подтверждённым страницам в запрошенном формате. '
+                   'Для подборки компаний найди запрошенное количество разных компаний с подтверждением подходящей '
+                   'услуги на сайте каждой. В finding укажи название и конкретную услугу. Если удалось проверить '
+                   'только часть, укажи фактическое количество. '
                    'Ссылки на страницы прикрепляет приложение. Текст answer должен содержать сами найденные сведения.')
     if compose:
         try:
@@ -104,7 +191,7 @@ def search(query, question, config, model, privacy, *, compose=False):
     else:
         result, visited, used = public_run(prompt, {'query':query}, schema, config, model)
     if result.get('status') == 'out_of_scope':
-        return {'pages':[], 'status':'Этот критерий подбора выходит за рамки делового веб-поиска. Для поиска компаний укажите отрасль, продукцию или регион.'}
+        return {'pages':[], 'status':OUT_OF_SCOPE}
     pages = []
     for page in result.get('pages', [])[:12]:
         url = public_url(page.get('url'))
@@ -130,7 +217,7 @@ _COUNT = r'(?:\d{1,2}|' + '|'.join(_COUNT_WORDS) + ')'
 
 def directory_size(question):
     count = re.search(r'\b(' + _COUNT + r')\s+(?:[а-яё-]+\s+){0,3}(?:компани|организаци|предприяти|'
-                      r'клиент|заказчик|покупател|подрядчик|издательств|поставщик|производител|фабрик|типограф|фирм)', question, re.I)
+                      r'клиент|заказчик|покупател|подрядчик|издательств|поставщик|производител|фабрик|типограф|фирм|перевозчик|экспедитор|логист)', question, re.I)
     standalone = public_only(question) or (re.match(r'^\s*(?:(?:найди|подбери|покажи|собери|дай)(?: мне)?|мне нужны)\s+' + _COUNT + r'\b', question, re.I)
                                           and not re.search(r'наши|наш[а-яё]* баз|приложен|файл|письм|списк[ае]|сотрудник|из чата', question, re.I))
     if not count:

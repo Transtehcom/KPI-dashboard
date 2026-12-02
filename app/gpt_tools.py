@@ -24,6 +24,13 @@ SEARCH = {
 }
 
 
+def page_offset(parameters):
+    offset = parameters.get("offset", 0)
+    if type(offset) is not int or offset < 0 or offset > 2**63-1:
+        raise ValueError("offset должен быть неотрицательным целым числом")
+    return offset
+
+
 class DataTools:
     def __init__(self, con, config, rules, access=None):
         self.access = access if access and not access.admin else None
@@ -165,18 +172,49 @@ class DataTools:
             except (TypeError,ValueError):
                 raise ValueError('Укажите kind sales/supply и даты date_from/date_to в формате ГГГГ-ММ-ДД') from None
             who=self.employee(employee)['login'] if employee else 'Все'
+            offset = page_offset(parameters)
+            section = parameters.get('section', 'all')
+            if section not in ('all', 'records', 'events'):
+                raise ValueError('section должна быть all, records или events')
             with db_lock():
                 report=operations_views.build(self.con,self.config,kind,first,last,who)
-                rows=[]
-                for row in report['records'][:40]:
-                    source=privacy.source('operations:'+row['id'],row.get('title') or row['id'],
-                                          row.get('url') or '#metrics-'+kind,'1С / Битрикс24')
-                    rows.append({key:row.get(key) for key in ('id','title','client','owner','owner_name','status','due','closed_at','late_seconds','timeliness','item_count','filled_count','required_count','completeness')} | {'source':source})
-                result={key:report[key] for key in ('kind','date_from','date_to','cutoff','history_start','coverage','tiles','results','warnings')}
-                result.update(records=rows,total_records=len(report['records']),limit=40,
-                              events=report['events'][:60],total_events=len(report['events']),
-                              source=privacy.source('operations:'+kind+':'+first+':'+last,'Панель '+('продаж' if kind=='sales' else 'снабжения')+' '+first+' — '+last,'#metrics-'+kind,'Дашборд'))
-            return self.protect(result,privacy)
+            result={key:report[key] for key in ('kind','date_from','date_to','cutoff','history_start','coverage','results','warnings')}
+            memberships = {}
+            tiles = []
+            for tile in report['tiles']:
+                tiles.append({k:v for k,v in tile.items() if k not in ('record_ids','event_ids')})
+                for group, ids in [('records', tile.get('record_ids', [])), ('events', tile.get('event_ids', []))]:
+                    for identity in ids:
+                        memberships.setdefault((group,identity), []).append(tile['key'])
+            result.update(records=[],events=[],tiles=tiles,total_records=len(report['records']),total_events=len(report['events']),
+                          next_offset=None,source=privacy.source('operations:'+kind+':'+first+':'+last,'Панель '+('продаж' if kind=='sales' else 'снабжения')+' '+first+' — '+last,'#metrics-'+kind,'Дашборд'))
+            result = self.protect(result, privacy)
+            size = len(json.dumps(result, ensure_ascii=False))
+            position = 0
+            for group in ('records','events'):
+                if section not in ('all',group):
+                    continue
+                entries = report[group]
+                if group == 'records':
+                    entries = sorted(entries, key=lambda row:row['id'])
+                for index in range(max(0,offset-position), len(entries)):
+                    row = entries[index]
+                    if group == 'records':
+                        item = {key:row.get(key) for key in ('id','title','client','owner','owner_name','status','due','closed_at','late_seconds','timeliness','item_count','filled_count','required_count','completeness')}
+                        item['source'] = privacy.source('operations:'+row['id'],row.get('title') or row['id'],row.get('url') or '#metrics-'+kind,'1С / Битрикс24')
+                    else:
+                        item = dict(row)
+                    item['tile_keys'] = memberships.get((group,row['id']), [])
+                    item = self.protect(item,privacy)
+                    size += len(json.dumps(item,ensure_ascii=False)) + 2
+                    if size > 54000:
+                        if position + index == offset:
+                            raise ValueError('Отдельная запись отчёта превышает размер ответа инструмента')
+                        result['next_offset'] = position + index
+                        return result
+                    result[group].append(item)
+                position += len(entries)
+            return result
         if tool == "calendar":
             return self.calendar(query or "", employee, privacy)
         if tool in LIVE_TOOLS:
@@ -211,6 +249,13 @@ class DataTools:
                                                    "KPI " + e["name"] + " за " + month, "#emp-" + e["login"])
                 privacy.sources[result["source"]]["month"] = month
             elif tool == "search":
+                offset = 0
+                if query.lstrip().startswith("{"):
+                    params = json.loads(query)
+                    offset = page_offset(params)
+                    query = params.get("text","")
+                    if not isinstance(query,str):
+                        raise ValueError("text должен быть строкой")
                 if not query.strip() or len(query) > 300:
                     raise ValueError("Укажите имя, компанию или номер документа (до 300 символов)")
                 rows, totals = [], {}
@@ -224,8 +269,8 @@ class DataTools:
                     if self.access:
                         where += " AND emp=?"
                         parameters.append(self.access.login)
-                    sql = f"SELECT {columns} FROM {table} WHERE " + where + " LIMIT 12"
-                    found = self.con.execute(sql, parameters).fetchall()
+                    sql = f"SELECT {columns} FROM {table} WHERE " + where + " ORDER BY id LIMIT 12 OFFSET ?"
+                    found = self.con.execute(sql, [*parameters,offset]).fetchall()
                     count_sql=f"SELECT COUNT(*) FROM {table} WHERE " + where
                     totals[table]=self.con.execute(count_sql,parameters).fetchone()[0]
                     for row in found:
@@ -235,11 +280,23 @@ class DataTools:
                                              "Битрикс24" if table in ("clients", "crm_deals") else "1С")
                         data["id"] = privacy.register("ОБЪЕКТ", raw_id)
                         rows.append({"dataset": table, "source": sid, **data})
-                result = {"rows": rows, "totals":totals,"period":"Все сохранённые периоды; поиск не ограничен выбранным месяцем", "limit_per_dataset": 12, "note": "Поиск по сохранённым данным; список может быть неполным"}
+                result = {"rows": rows, "totals":totals,"period":"Все сохранённые периоды; поиск не ограничен выбранным месяцем", "limit_per_dataset":12,
+                          "next_offset":offset+12 if any(total>offset+12 for total in totals.values()) else None}
             elif tool in ("calls", "call_detail"):
+                offset = 0
+                if tool == "calls" and query.lstrip().startswith("{"):
+                    params = json.loads(query)
+                    offset = page_offset(params)
+                    query = params.get("client", "")
+                    if not isinstance(query, str):
+                        raise ValueError("client должен быть строкой")
+                    first = dt.date.fromisoformat(params.get("date_from", first.isoformat()))
+                    last = dt.date.fromisoformat(params.get("date_to", last.isoformat()))
+                    if first > last:
+                        raise ValueError("Проверьте начало и конец периода звонков")
                 args = []
-                where = "c.id=?" if tool == "call_detail" else "c.dt>=? AND c.dt<=?"
-                args += [query] if tool == "call_detail" else [first.isoformat(), last.isoformat() + "T23:59:59"]
+                where = "c.id=?" if tool == "call_detail" else "c.dt>=? AND c.dt<?"
+                args += [query] if tool == "call_detail" else [first.isoformat(), (last+dt.timedelta(days=1)).isoformat()]
                 if employee:
                     where += " AND c.emp=?"
                     args.append(self.employee(employee)["login"])
@@ -248,7 +305,7 @@ class DataTools:
                     args.append("%" + query.casefold() + "%")
                 rows = []
                 for row in self.con.execute("SELECT c.id,c.emp,c.dt,c.direction,c.duration,c.client,c.client_ref,c.crm_activity_id,c.purged "
-                                            "FROM call_records c WHERE " + where + " ORDER BY c.dt DESC LIMIT 20", args):
+                                            "FROM call_records c WHERE " + where + " ORDER BY c.dt DESC,c.id DESC LIMIT 20 OFFSET ?", [*args,offset]):
                     data = dict(row)
                     rid = data["id"]
                     sid = privacy.source("call:" + rid, "Звонок " + data["dt"], record_url(self.config, "call_records", data), "Битрикс24")
@@ -268,7 +325,8 @@ class DataTools:
                     data.pop("client_ref", None)
                     data.update(id=privacy.register("ОБЪЕКТ", rid), source=sid)
                     rows.append(data)
-                result = {"calls": rows,"total_count":self.con.execute("SELECT COUNT(*) FROM call_records c WHERE "+where,args).fetchone()[0], "limit": 20}
+                count,seconds,known = self.con.execute("SELECT COUNT(*),COALESCE(SUM(c.duration),0),COUNT(c.duration) FROM call_records c WHERE "+where,args).fetchone()
+                result = {"calls":rows,"total_count":count,"total_duration_seconds":seconds,"calls_with_duration":known,"limit":20}
             elif tool == "money":
                 report = money.build(self.con, date_from=first.isoformat(), date_to=last.isoformat())
                 # Full calendar is not useful in a prompt; keep scalar summaries and bounded lists.
@@ -282,7 +340,25 @@ class DataTools:
         if tool in ("calls", "call_detail"):
             with privacy.document("Расшифровки звонков", force=True):
                 self.seed(privacy)
-                return self.protect(result, privacy)
+                result = self.protect(result, privacy)
+                if tool == "calls":
+                    page = []
+                    size = 0
+                    for item in result["calls"]:
+                        length = len(json.dumps(item, ensure_ascii=False)) + 2
+                        if length > 53000:
+                            item = {**item, "analysis":None, "analysis_in_call_detail":True}
+                            length = len(json.dumps(item, ensure_ascii=False)) + 2
+                        if size + length > 53000:
+                            if not page:
+                                raise ValueError("Отдельная запись звонка превышает размер ответа инструмента")
+                            break
+                        size += length
+                        page.append(item)
+                    result["calls"] = page
+                    end = offset + len(page)
+                    result["next_offset"] = end if end < count else None
+                return result
         return self.protect(result, privacy)
 
     def protect(self, value, privacy):
