@@ -17,6 +17,7 @@ OWNER_TYPES = {"LEAD": 1, "DEAL": 2, "CONTACT": 3, "COMPANY": 4}
 
 # встречу ставят универсальным «Делом» — узнаём её по теме: встреча, переговоры, ВКС/ЗВКС, видеоконференция, визит, выезд…
 MEETING_RE = (r"встре[чт]|переговор|\bз?вкс|видео\W?(конф|связ|звон|встреч)|конференц|\bвизит|\bвыезд|\bприезд"
+              r"|^\s*посещение\s+(?!(?:сайта?|портала?|страницы|веб[- ]?сайта?)\b)\S"
               r"|\bzoom\b|\bзум\b|телемост|\bteams\b|контур\W?толк|\bmeet\b")
 # …но не дело-напоминание «назначить/согласовать/перенести встречу»
 MEETING_NOT_RE = (r"\b(назначить|назначь|договориться|договорись|согласовать|перенести|перенос|запланировать"
@@ -440,24 +441,8 @@ class Bitrix24:
             is_lpr, _, client = entity_info(etype, a["OWNER_ID"])
             if etype not in ("CONTACT", "LEAD"):
                 is_lpr = 1  # встреча по сделке или компании
-            files = a.get("STORAGE_ELEMENT_IDS") or a.get("FILES")
-            description = str(a.get("DESCRIPTION") or "").strip()
-            calendar = {}
-            if not files or len(description) < 20:
-                calendar = meeting_calendar(a.get("RESPONSIBLE_ID"), a.get("SUBJECT"), str(a.get("START_TIME") or "")[:10]) or {}
-            files = files or calendar.get("UF_WEBDAV_CAL_EVENT")
-            if len(description) < 20:
-                description = str(calendar.get("DESCRIPTION") or description).strip()
-            done = a.get("COMPLETED") == "Y"
-            rows.append({"id": "act" + str(a["ID"]), "emp": login, "dt": self.iso(a.get("START_TIME")), "kind": "meeting",
-                         "direction": "out", "duration": 0, "is_lpr": is_lpr, "secretary": 0, "next_step": 1,
-                         "status": "done" if done else "planned", "has_protocol": int(bool(files)),
-                         "has_summary": int(len(description) >= 20),
-                         # точной даты закрытия дела в REST нет — берём дату последнего изменения
-                         "closed_dt": self.iso(a.get("LAST_UPDATED")) if done else None,
-                         "subject": a.get("SUBJECT"), "client": client,
-                         "contact": f"{etype}:{a['OWNER_ID']}" if etype else None,
-                         "client_ref": client_reference(etype,a["OWNER_ID"])})
+            rows.append(self.meeting_row(a, login, etype, is_lpr, client,
+                                         client_reference(etype, a["OWNER_ID"]), meeting_calendar))
         out["activities"] = rows
 
         # исходящие письма с КП и вложением в карточках сделок — подтверждение отправки КП (ПМ, KPI 4)
@@ -739,6 +724,26 @@ class Bitrix24:
                 "rejected": int(result == "lost" and d.get("STAGE_ID") in set(lc.get("rejected_stages", []))),
                 "price": float(d.get("OPPORTUNITY") or 0), "planned_cost": None, "actual_cost": None})
         return rows
+
+    def meeting_row(self, a, login, etype, is_lpr, client, client_ref, meeting_calendar):
+        files = a.get("STORAGE_ELEMENT_IDS") or a.get("FILES")
+        description = str(a.get("DESCRIPTION") or "").strip()
+        calendar = {}
+        if not files or len(description) < 20:
+            calendar = meeting_calendar(a.get("RESPONSIBLE_ID"), a.get("SUBJECT"), str(a.get("START_TIME") or "")[:10]) or {}
+        files = files or calendar.get("UF_WEBDAV_CAL_EVENT")
+        if len(description) < 20:
+            description = str(calendar.get("DESCRIPTION") or description).strip()
+        done = a.get("COMPLETED") == "Y"
+        return {"id": "act" + str(a["ID"]), "emp": login, "dt": self.iso(a.get("START_TIME")), "kind": "meeting",
+                "direction": "out", "duration": 0, "is_lpr": is_lpr, "secretary": 0, "next_step": 1,
+                "status": "done" if done else "planned", "has_protocol": int(bool(files)),
+                "has_summary": int(len(description) >= 20),
+                # точной даты закрытия дела в REST нет — берём дату последнего изменения
+                "closed_dt": self.iso(a.get("LAST_UPDATED")) if done else None,
+                "subject": a.get("SUBJECT"), "client": client,
+                "contact": f"{etype}:{a['OWNER_ID']}" if etype else None,
+                "client_ref": client_ref}
 
     def _meeting_calendar_files(self, date_from, include_description=False):
         """Файлы встречи, прикреплённые к её событию в календаре (у дела с участниками Б24 создаёт событие,

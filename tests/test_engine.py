@@ -853,10 +853,11 @@ class MeetingDetectionTest(unittest.TestCase):
         from app.bitrix24 import is_meeting
         todo = lambda s: {"TYPE_ID": "6", "PROVIDER_ID": "CRM_TODO", "SUBJECT": s}
         for s in ("Встреча с Транснефть", "Рабочая встреча с ВСМПО", "ВКС Химсталькон", "ЗВКС с заказчиком",
-                  "Видеоконференция", "Переговоры в офисе", "ООО Ромашка, визит к клиенту", "Телемост с АО X"):
+                  "Видеоконференция", "Переговоры в офисе", "ООО Ромашка, визит к клиенту", "Телемост с АО X",
+                  "Посещение БТЭЦ 2 ТПлюс", "Посещение Яйвинской ГРЭС"):
             self.assertTrue(is_meeting(todo(s)), s)
         for s in ("Назначить встречу с ЛПР", "ООО Ромашка — согласовать ВКС", "Перенос встречи", "Позвонить клиенту",
-                  "Изумрудный город"):
+                  "Изумрудный город", "Согласовать посещение БТЭЦ", "Посещение сайта поставщика"):
             self.assertFalse(is_meeting(todo(s)), s)
         self.assertTrue(is_meeting({"TYPE_ID": "1", "SUBJECT": "Без темы"}))
         self.assertFalse(is_meeting({"TYPE_ID": "4", "PROVIDER_ID": "CRM_EMAIL", "SUBJECT": "Встреча"}))
