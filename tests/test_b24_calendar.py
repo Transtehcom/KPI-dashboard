@@ -16,7 +16,7 @@ def todo(id="1", owner_type="1", owner="2414", **changes):
 
 class CRMCalendarTest(unittest.TestCase):
     def setUp(self):
-        self.rows, self.errors = [], set()
+        self.rows, self.tasks, self.errors = [], [], set()
         b24_calendar._cache.clear()
         test = self
 
@@ -35,7 +35,7 @@ class CRMCalendarTest(unittest.TestCase):
                 if method in test.errors:
                     raise B24Error("insufficient_scope")
                 if method == "tasks.task.list":
-                    return []
+                    return test.tasks
                 if method == "crm.activity.list":
                     return test.rows
                 raise AssertionError(method)
@@ -68,6 +68,25 @@ class CRMCalendarTest(unittest.TestCase):
         self.assertEqual({x["card_url"] for x in items}, {
             "https://crm.example.test/crm/lead/details/101/", "https://crm.example.test/crm/deal/details/102/",
             "https://crm.example.test/crm/contact/details/103/", "https://crm.example.test/crm/company/details/104/"})
+
+    def test_crm_task_shown_once_even_when_title_differs_between_sources(self):
+        self.tasks = [{"id": "41", "title": "Уточнить сроки", "dateStart": "2026-11-10T09:00:00",
+                       "deadline": "2026-11-11T16:00:00", "responsibleId": "56", "status": "3"}]
+        self.rows = [todo(PROVIDER_ID="CRM_TASKS_TASK", ASSOCIATED_ENTITY_ID="41"),
+                     todo("2", SUBJECT="Уточнить сроки")]
+        items = self.schedule()["items"]
+        self.assertEqual(len(items), 2)
+        task = next(item for item in items if item["kind"] == "task")
+        self.assertEqual(task["card"], "Лид №2414")
+        self.assertTrue(task["url"].endswith("/tasks/task/view/41/"))
+        self.assertTrue(task["card_url"].endswith("/crm/lead/details/2414/"))
+
+    def test_crm_task_visible_with_only_crm_read_access(self):
+        self.errors = {"tasks.task.list"}
+        self.rows = [todo(PROVIDER_ID="CRM_TASKS_TASK", ASSOCIATED_ENTITY_ID="41")]
+        result = self.schedule()
+        self.assertEqual([x["task_id"] for x in result["items"]], ["41"])
+        self.assertEqual(result["tasks_error"], "scope")
 
     def test_rest_day_bounds_have_offsets_and_include_local_midnight_todos(self):
         day = dt.date(2026, 11, 11)

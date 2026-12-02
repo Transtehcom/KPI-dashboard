@@ -40,6 +40,41 @@ class CRMActivityDatesTest(unittest.TestCase):
 
 
 class NextStepTest(unittest.TestCase):
+    def test_task_meeting_and_lead_plan_use_same_crm_record(self):
+        client = Bitrix24({"webhook": "https://example.test/"}, log=lambda *args: None)
+        row = activity(ID="44", SUBJECT="Встреча на объекте", PROVIDER_ID="CRM_TASKS_TASK",
+                       ASSOCIATED_ENTITY_ID="73", START_TIME="", COMPLETED="Y")
+        ordinary = activity(ID="45", SUBJECT="Уточнить сроки", PROVIDER_ID="CRM_TASKS_TASK",
+                            ASSOCIATED_ENTITY_ID="74")
+        task = {"id": "73", "description": "На встрече согласовали сроки поставки", "ufTaskWebdavFiles": [89],
+                "status": "5", "startDatePlan": "2026-11-03T11:00:00", "closedDate": "2026-11-03T14:00:00"}
+
+        def rest(method, params, key=None):
+            if method == "crm.activity.list":
+                if params["filter"].get("OWNER_TYPE_ID") == 1:
+                    return [ordinary]
+                return [row, ordinary]
+            if method == "tasks.task.list" and "ID" in params["filter"]:
+                self.assertEqual(params["filter"]["ID"], ["73"])
+                return [task]
+            if method == "crm.lead.list" and "ASSIGNED_BY_ID" in params["filter"]:
+                return [{"ID": "2414", "ASSIGNED_BY_ID": "56"}]
+            return []
+
+        client.list_all = rest
+        client.batch = mock.Mock(return_value=({"binding44": [], "binding45": []}, {}))
+        client.resolve_field = mock.Mock(return_value=None)
+        client._legacy_tenders = mock.Mock(return_value=[])
+        client._enum_yes = mock.Mock(return_value={})
+        client.lead_statuses = mock.Mock(return_value={})
+        client._meeting_calendar_files = mock.Mock(return_value=mock.Mock(return_value={}))
+        data = client.fetch({56: "user"}, dt.date(2026, 11, 1))
+        self.assertEqual([r["id"] for r in data["activities"]], ["act44"])
+        meeting = data["activities"][0]
+        self.assertEqual((meeting["dt"], meeting["closed_dt"]), (task["startDatePlan"], task["closedDate"]))
+        self.assertEqual((meeting["status"], meeting["has_summary"], meeting["has_protocol"]), ("done", 1, 1))
+        self.assertEqual(data["leads"][0]["next_step"], 1)
+
     def test_company_open_unexpired_activity_regardless_of_creation(self):
         from app.crm_activities import is_next_step_for_call
         now = dt.datetime(2026, 11, 5, 12)

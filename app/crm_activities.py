@@ -46,12 +46,20 @@ def activity_bindings(activity):
     return out
 
 
+def is_crm_task(activity):
+    return activity.get("PROVIDER_ID") == "CRM_TASKS_TASK" or str(activity.get("TYPE_ID")) == "3"
+
+
+def is_todo_or_task(activity):
+    return activity.get("PROVIDER_ID") == "CRM_TODO" or is_crm_task(activity)
+
+
 def planned_activity(activity):
     """A dated plan, rather than an email or a telephony record."""
     provider = activity.get("PROVIDER_ID")
     kind = str(activity.get("TYPE_ID") or "")
     return bool(activity.get("ID") and provider not in ("VOXIMPLANT_CALL", "CRM_EMAIL")
-                and kind != "4" and (provider in ("CRM_TODO", "CRM_TASKS_TASK") or kind in ("1", "2", "3"))
+                and kind != "4" and (is_todo_or_task(activity) or kind in ("1", "2"))
                 and activity_deadline(activity))
 
 

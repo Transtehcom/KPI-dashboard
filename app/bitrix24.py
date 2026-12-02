@@ -11,7 +11,7 @@ from .client_qualification import qualify_client
 from . import tender_followups
 from .crm_directions import normalize_tags
 from .crm_activities import (activity_bindings, activity_datetime, activity_deadline, call_binding, followup_activity,
-                             is_next_step_for_call, planned_activity)
+                             is_crm_task, is_next_step_for_call, is_todo_or_task, planned_activity)
 
 OWNER_TYPES = {"LEAD": 1, "DEAL": 2, "CONTACT": 3, "COMPANY": 4}
 
@@ -25,10 +25,10 @@ MEETING_NOT_RE = (r"\b(назначить|назначь|договоритьс�
 
 
 def is_meeting(activity, cfg=None):
-    """Дело CRM — встреча: тип «Встреча» (старый) или «Дело» с подходящей темой."""
+    """Тип «Встреча» или дело/задача из карточки CRM с подходящей темой."""
     if str(activity.get("TYPE_ID")) == "1":
         return True
-    if activity.get("PROVIDER_ID") != "CRM_TODO":
+    if not is_todo_or_task(activity):
         return False
     cfg = cfg or {}
     subj = activity.get("SUBJECT") or ""
@@ -290,7 +290,7 @@ class Bitrix24:
             "filter": {">=CREATED": df},
             "select": ["ID", "OWNER_TYPE_ID", "OWNER_ID", "TYPE_ID", "PROVIDER_ID", "DIRECTION", "CREATED", "START_TIME", "DEADLINE",
                        "END_TIME", "COMPLETED", "SUBJECT", "DESCRIPTION", "RESPONSIBLE_ID", "STORAGE_ELEMENT_IDS", "FILES",
-                       "LAST_UPDATED"],
+                       "LAST_UPDATED", "ASSOCIATED_ENTITY_ID"],
             "order": {"ID": "ASC"}})
         # звонки (телефония): исходящие и входящие; в KPI учитываются оба направления
         self.log("Б24: звонки")
@@ -431,18 +431,24 @@ class Bitrix24:
                          "crm_activity_id": str(c.get("CRM_ACTIVITY_ID") or "") or None})
         out["call_records"] = records
         meeting_calendar = self._meeting_calendar_files(df, include_description=True)
-        for a in acts:
-            if not is_meeting(a, self.cfg):
-                continue
+        meetings = [a for a in acts if emp(a.get("RESPONSIBLE_ID")) and is_meeting(a, self.cfg)]
+        task_ids = sorted({str(a["ASSOCIATED_ENTITY_ID"]) for a in meetings
+                           if is_crm_task(a) and a.get("ASSOCIATED_ENTITY_ID")})
+        meeting_tasks = {}
+        for i in range(0, len(task_ids), 50):
+            tasks = self.list_all("tasks.task.list", {"filter": {"ID": task_ids[i:i + 50]},
+                "select": ["ID", "DESCRIPTION", "UF_TASK_WEBDAV_FILES", "START_DATE_PLAN", "DATE_START",
+                           "CLOSED_DATE", "DEADLINE", "STATUS"]}, key="tasks")
+            meeting_tasks.update((str(t["id"]), t) for t in tasks)
+        for a in meetings:
             login = emp(a.get("RESPONSIBLE_ID"))
-            if not login:
-                continue
             etype = type_names.get(int(a.get("OWNER_TYPE_ID") or 0))
             is_lpr, _, client = entity_info(etype, a["OWNER_ID"])
             if etype not in ("CONTACT", "LEAD"):
                 is_lpr = 1  # встреча по сделке или компании
             rows.append(self.meeting_row(a, login, etype, is_lpr, client,
-                                         client_reference(etype, a["OWNER_ID"]), meeting_calendar))
+                                         client_reference(etype, a["OWNER_ID"]), meeting_calendar,
+                                         meeting_tasks.get(str(a.get("ASSOCIATED_ENTITY_ID"))) if is_crm_task(a) else None))
         out["activities"] = rows
 
         # исходящие письма с КП и вложением в карточках сделок — подтверждение отправки КП (ПМ, KPI 4)
@@ -547,8 +553,8 @@ class Bitrix24:
             for a in self.list_all("crm.activity.list", {
                     "filter": {"OWNER_TYPE_ID": 1, "OWNER_ID": ids[i:i + 50], "COMPLETED": "N"},
                     "select": ["ID", "OWNER_ID", "TYPE_ID", "PROVIDER_ID", "DEADLINE", "START_TIME"]}):
-                kind_ok = str(a.get("TYPE_ID")) in ("1", "2") or a.get("PROVIDER_ID") == "CRM_TODO"  # встреча, звонок, дело
-                if kind_ok and (a.get("DEADLINE") or a.get("START_TIME")):
+                kind_ok = str(a.get("TYPE_ID")) in ("1", "2") or is_todo_or_task(a)
+                if kind_ok and activity_deadline(a):
                     planned.add(str(a["OWNER_ID"]))
 
         def has(l, key):
@@ -725,22 +731,31 @@ class Bitrix24:
                 "price": float(d.get("OPPORTUNITY") or 0), "planned_cost": None, "actual_cost": None})
         return rows
 
-    def meeting_row(self, a, login, etype, is_lpr, client, client_ref, meeting_calendar):
+    def meeting_row(self, a, login, etype, is_lpr, client, client_ref, meeting_calendar, task=None):
+        task = task or {}
+        start = a.get("START_TIME")
+        if is_crm_task(a):
+            dates = (start, task.get("startDatePlan"), task.get("dateStart"), task.get("closedDate"),
+                     task.get("deadline"), a.get("DEADLINE"))
+            start = next((v for v in dates if activity_datetime(v)), None)
         files = a.get("STORAGE_ELEMENT_IDS") or a.get("FILES")
+        files = files or task.get("ufTaskWebdavFiles")
         description = str(a.get("DESCRIPTION") or "").strip()
+        if len(description) < 20:
+            description = str(task.get("description") or description).strip()
         calendar = {}
         if not files or len(description) < 20:
-            calendar = meeting_calendar(a.get("RESPONSIBLE_ID"), a.get("SUBJECT"), str(a.get("START_TIME") or "")[:10]) or {}
+            calendar = meeting_calendar(a.get("RESPONSIBLE_ID"), a.get("SUBJECT"), str(start or "")[:10]) or {}
         files = files or calendar.get("UF_WEBDAV_CAL_EVENT")
         if len(description) < 20:
             description = str(calendar.get("DESCRIPTION") or description).strip()
-        done = a.get("COMPLETED") == "Y"
-        return {"id": "act" + str(a["ID"]), "emp": login, "dt": self.iso(a.get("START_TIME")), "kind": "meeting",
+        done = str(task["status"]) == "5" if task.get("status") is not None else a.get("COMPLETED") == "Y"
+        return {"id": "act" + str(a["ID"]), "emp": login, "dt": self.iso(start), "kind": "meeting",
                 "direction": "out", "duration": 0, "is_lpr": is_lpr, "secretary": 0, "next_step": 1,
                 "status": "done" if done else "planned", "has_protocol": int(bool(files)),
                 "has_summary": int(len(description) >= 20),
                 # точной даты закрытия дела в REST нет — берём дату последнего изменения
-                "closed_dt": self.iso(a.get("LAST_UPDATED")) if done else None,
+                "closed_dt": self.iso(task.get("closedDate") or a.get("LAST_UPDATED")) if done else None,
                 "subject": a.get("SUBJECT"), "client": client,
                 "contact": f"{etype}:{a['OWNER_ID']}" if etype else None,
                 "client_ref": client_ref}

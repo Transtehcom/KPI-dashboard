@@ -13,7 +13,7 @@ import threading
 import time
 
 from .bitrix24 import B24Error, Bitrix24
-from .crm_activities import activity_bindings, activity_datetime, activity_deadline
+from .crm_activities import activity_bindings, activity_datetime, activity_deadline, is_crm_task, is_todo_or_task
 from .crm_links import portal_origin, object_url, activity_url
 
 CACHE_SECONDS = 60
@@ -96,7 +96,7 @@ def _tasks(b24, uid, day, portal):
         frm = began.strftime("%H:%M") if frm_shown and began.date() == day else None
         due = deadline.strftime("%H:%M") if deadline.date() == day else None
         out.append({
-            "kind": "task", "title": t.get("title") or "Задача", "all_day": not (frm or due),
+            "kind": "task", "task_id": str(t["id"]), "title": t.get("title") or "Задача", "all_day": not (frm or due),
             "from": frm, "to": due, "status": TASK_STATUS.get(str(t.get("status")), ""),
             "done": bool(closed), "role": "ответственный" if str(t.get("responsibleId")) == str(uid) else "соисполнитель",
             "url": f"{portal}/company/personal/user/{uid}/tasks/task/view/{t['id']}/" if portal else None,
@@ -106,21 +106,21 @@ def _tasks(b24, uid, day, portal):
 
 
 def _crm_activities(b24, uid, day, portal):
-    """Dated CRM_TODO entries, once per activity ID regardless of the number of bound cards."""
+    """Дела и задачи в карточках CRM на выбранную дату."""
     start, end = dt.datetime.combine(day, dt.time()), dt.datetime.combine(day, dt.time(23, 59, 59))
     select = ["ID", "SUBJECT", "OWNER_TYPE_ID", "OWNER_ID", "RESPONSIBLE_ID", "PROVIDER_ID", "TYPE_ID",
-              "CREATED", "DEADLINE", "START_TIME", "COMPLETED"]
+              "CREATED", "DEADLINE", "START_TIME", "COMPLETED", "ASSOCIATED_ENTITY_ID"]
     found = {}
     # Two simple REST filters also cover entries whose deadline is empty but start time is assigned.
     for field in ("DEADLINE", "START_TIME"):
-        for row in b24.list_all("crm.activity.list", {"filter": {"RESPONSIBLE_ID": uid, "PROVIDER_ID": "CRM_TODO",
+        for row in b24.list_all("crm.activity.list", {"filter": {"RESPONSIBLE_ID": uid, "TYPE_ID": [3, 6],
                 ">=" + field: start.astimezone().isoformat(), "<=" + field: end.astimezone().isoformat()}, "select": select}):
             found[str(row["ID"])] = row
     types = {1: ("lead", "Лид"), 2: ("deal", "Сделка"), 3: ("contact", "Контакт"), 4: ("company", "Компания")}
     out = []
     for row in found.values():
         due = activity_deadline(row)
-        if (row.get("PROVIDER_ID") != "CRM_TODO" or str(row.get("RESPONSIBLE_ID")) != str(uid)
+        if (not is_todo_or_task(row) or str(row.get("RESPONSIBLE_ID")) != str(uid)
                 or not due or due.date() != day):
             continue
         bindings = sorted(activity_bindings(row))
@@ -133,7 +133,9 @@ def _crm_activities(b24, uid, day, portal):
         if created and created > end:
             continue
         done = row.get("COMPLETED") in ("Y", True, "1")
-        out.append({"id": str(row["ID"]), "kind": "activity", "title": row.get("SUBJECT") or "Дело CRM",
+        task_id = row.get("ASSOCIATED_ENTITY_ID") if is_crm_task(row) else None
+        out.append({"id": str(row["ID"]), "task_id": str(task_id) if task_id else None,
+                    "kind": "activity", "title": row.get("SUBJECT") or "Дело CRM",
                     "all_day": False, "from": None, "to": due.strftime("%H:%M"), "done": done,
                     "status": "выполнено" if done else "запланировано", "card": f"{label} №{binding[1]}",
                     "url": activity_url({"webhook": portal},row["ID"],kind.upper()+":"+binding[1]) if portal else None,
@@ -160,6 +162,15 @@ def day_schedule(cfg, uid, day, personal_read=None):
             errors[name] = None
         except B24Error as e:
             errors[name] = "scope" if "insufficient_scope" in str(e) else str(e)[:200]
+    # Одна задача может прийти и из списка задач, и из CRM.
+    tasks = {x["task_id"]: x for x in items if x["kind"] == "task" and x.get("task_id")}
+    merged = []
+    for x in items:
+        if x["kind"] == "activity" and x.get("task_id") in tasks:
+            tasks[x["task_id"]].update(card=x["card"], card_url=x["card_url"])
+        else:
+            merged.append(x)
+    items = merged
     # сначала «весь день», потом по времени
     items.sort(key=lambda x: (not x["all_day"], x["sort"] or "", x["title"]))
     for x in items:

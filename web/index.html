@@ -5393,7 +5393,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   }
   const calWhen = (x) => x.all_day ? "весь день" : x.from && x.to ? `${x.from}–${x.to}` : x.from ? `с ${x.from}` : `до ${x.to}`;
   const calType = (x) => x.kind === "activity" ? `Дело CRM · ${x.card} · ${x.done ? "выполнено" : "запланировано"}`
-    : x.kind === "task" ? `Задача · ${x.role} · ${x.done ? "завершена" : x.status}` : `Событие${x.location ? " · " + x.location : ""}`;
+    : x.kind === "task" ? `Задача · ${x.card ? x.card + " · " : ""}${x.role} · ${x.done ? "завершена" : x.status}` : `Событие${x.location ? " · " + x.location : ""}`;
   function calPrintHtml() {  // расписание в печатной версии: все записи, без сворачивания
     const c = state.fCal;
     if (PREVIEW || !(state.fLogins || []).length || !c) return "";
