@@ -1,0 +1,23 @@
+{
+	admin 127.0.0.1:2029
+	auto_https off
+	servers {
+		protocols h1 h2
+	}
+}
+
+(office_https) {
+	bind {$TTK_OFFICE_BIND}
+	tls "{$TTK_OFFICE_CERT_DIR}/fullchain.pem" "{$TTK_OFFICE_CERT_DIR}/privkey.pem"
+	encode gzip
+}
+
+https://kpi.transtehcom.ru:8443 {
+	import office_https
+	reverse_proxy 127.0.0.1:8081
+}
+
+https://360.transtehcom.ru:8443 {
+	import office_https
+	reverse_proxy 127.0.0.1:8082
+}

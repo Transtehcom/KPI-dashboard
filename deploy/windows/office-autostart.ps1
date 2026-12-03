@@ -1,9 +1,6 @@
-﻿# Дашборд KPI на офисном компьютере Windows + туннель на VPS, через который дашборд доступен извне.
-# Держит запущенными дашборд (python manage.py run) и SSH-туннель; если один из них упал, перезапускает.
-# Запускается при входе в Windows ярлыком из папки «Автозагрузка» (см. README, «Дашборд в офисе, вход через VPS»).
-# Журнал: data\office-autostart.log
+﻿# Следит за локальным приложением. Обратный SSH-туннель включается только явным параметром -Vps.
 param(
-    [string]$Vps = "212.80.7.109",
+    [string]$Vps,
     [string]$TunnelUser = "kpitunnel",
     [int]$RemotePort = 18081,
     [string]$Key = "$env:USERPROFILE\.ssh\kpi_tunnel_ed25519",
@@ -21,9 +18,10 @@ function Log($msg) {
     try { Add-Content -Path $log -Value $line -Encoding UTF8 } catch {}  # занятый журнал не должен останавливать сторожа
 }
 
-# второй экземпляр не нужен: порт 8081 и порт туннеля уже заняты первым
+# Один сторож на локальный дашборд
 $mutex = New-Object System.Threading.Mutex($false, "Local\kpi-dashboard-office")
-if (-not $mutex.WaitOne(0)) { exit 0 }
+try { $ownsMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $ownsMutex = $true }
+if (!$ownsMutex) { $mutex.Dispose(); exit 0 }
 
 $port = (Get-Content (Join-Path $root "config.json") -Raw -Encoding UTF8 | ConvertFrom-Json).server.port
 if (-not $port) { $port = 8080 }
@@ -72,13 +70,13 @@ if ($RunningDashboardId) {
     $dash = Start-Dashboard
     Start-Sleep -Seconds 3
 }
-$tun = Start-Tunnel
+if ($Vps) { $tun = Start-Tunnel }
 while ($true) {
     Start-Sleep -Seconds 15
     # любая ошибка внутри цикла (занят журнал, сбой запуска) не должна молча завершать сторожа
     try {
         if ($dash.HasExited) { Log "дашборд остановился (код $($dash.ExitCode)), перезапуск"; $dash = Start-Dashboard }
-        if ($tun.HasExited) { Log "туннель закрылся (код $($tun.ExitCode)), переподключение"; $tun = Start-Tunnel }
+        if ($Vps -and $tun.HasExited) { Log "туннель закрылся (код $($tun.ExitCode)), переподключение"; $tun = Start-Tunnel }
     } catch {
         try { Log "ошибка сторожа: $($_.Exception.Message)" } catch {}
     }
