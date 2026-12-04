@@ -1,5 +1,5 @@
 param(
-    [string]$ListenAddress = '192.168.10.119',
+    [string]$ListenAddress = '192.168.10.21',
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'TTK-Office-HTTPS')
 )
 $ErrorActionPreference = 'Stop'
@@ -16,10 +16,21 @@ try { $ownsMutex = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException]
 if (-not $ownsMutex) { $mutex.Dispose(); exit 0 }
 try {
     while ($true) {
-        if ((Test-Path -LiteralPath $cert) -and (Test-Path -LiteralPath $key)) {
-            # Caddy validates the certificate and key before opening the HTTPS listener.
-            Start-Process -FilePath $caddy -ArgumentList @('run', '--config', ('"{0}"' -f $config), '--adapter', 'caddyfile') `
-                -WindowStyle Hidden -RedirectStandardError (Join-Path $InstallDir 'caddy.log') -Wait
+        $pending = Join-Path $PSScriptRoot 'office-pending.Caddyfile'
+        $proxy = Start-Process -FilePath $caddy -ArgumentList @('run', '--config', ('"{0}"' -f $pending), '--adapter', 'caddyfile') `
+            -WindowStyle Hidden -RedirectStandardError (Join-Path $InstallDir 'caddy.log') -PassThru
+        try {
+            # Only activate the application routes once the signed certificate can be loaded.
+            while (-not $proxy.HasExited) {
+                if ((Test-Path -LiteralPath $cert) -and (Test-Path -LiteralPath $key)) {
+                    $reload = Start-Process -FilePath $caddy -ArgumentList @('reload', '--address', '127.0.0.1:2029', '--config', ('"{0}"' -f $config), '--adapter', 'caddyfile') `
+                        -WindowStyle Hidden -Wait -PassThru -RedirectStandardError (Join-Path $InstallDir 'reload.log')
+                    if ($reload.ExitCode -eq 0) { $proxy.WaitForExit(); break }
+                }
+                if ($proxy.WaitForExit(30000)) { break }
+            }
+        } finally {
+            $proxy.Dispose()
         }
         Start-Sleep -Seconds 30
     }

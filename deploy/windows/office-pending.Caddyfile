@@ -1,0 +1,12 @@
+{
+	admin 127.0.0.1:2029
+	auto_https off
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://:8443 {
+	bind {$TTK_OFFICE_BIND}
+	respond 503
+}
