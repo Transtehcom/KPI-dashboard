@@ -4,6 +4,10 @@
 	auto_https off
 	servers {
 		protocols h1 h2
+		listener_wrappers {
+			http_redirect
+			tls
+		}
 	}
 }
 
