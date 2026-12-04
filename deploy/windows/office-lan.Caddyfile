@@ -1,0 +1,26 @@
+{
+	admin off
+	default_sni {$TTK_LAN_IP}
+	auto_https off
+	servers {
+		protocols h1 h2
+	}
+}
+
+(lan) {
+	bind {$TTK_LAN_IP}
+	tls "{$TTK_LAN_DIR}/server.pem" "{$TTK_LAN_DIR}/server-key.pem"
+	@outside not remote_ip {$TTK_LAN_SUBNET}
+	respond @outside 403
+	encode gzip
+}
+
+https://{$TTK_LAN_IP}:8444 {
+	import lan
+	reverse_proxy 127.0.0.1:8081
+}
+
+https://{$TTK_LAN_IP}:8445 {
+	import lan
+	reverse_proxy 127.0.0.1:8082
+}
