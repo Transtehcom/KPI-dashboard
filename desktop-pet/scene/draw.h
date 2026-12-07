@@ -9,7 +9,9 @@ static V place(Basis b,V a){return add(b.origin,direction(b,a));}
 void draw_init(void);
 void begin_scene(void);
 void set_parent(Basis b,int head);
-void face_material(int enabled);
+typedef enum { MAT_PLAIN, MAT_FACE, MAT_COAT, MAT_CHEST, MAT_HORN, MAT_BAND, MAT_EYE } Material;
+void set_material(Material material);
+void set_eye_direction(float x,float y,float opening);
 void triangle(Vertex a,Vertex b,Vertex c);
 void ellipsoid(V center,V radius,unsigned color);
 void sweep(const V *centers,const float *width,const float *depth,int rings,int sides,unsigned color,float grooves);

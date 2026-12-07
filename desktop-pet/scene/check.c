@@ -17,6 +17,16 @@ int main(void){
     assert(filtered>1000&&silhouette>100&&count<MAX_TRI);
     printf("FXAA: %d changed pixels, %d transparent edge samples.\n",filtered,silhouette);
     const float dt=1.f/60;
+    // On the first tick of a lateral look, the iris leads the heavier head.
+    float initialYaw=pet.yaw;
+    advance(dt,380,160,0,0,0);
+    assert(pet.gazeX>.05f && pet.yaw-initialYaw<.025f);
+    for(int i=0;i<16;i++)advance(dt,130,165,0,0,0);
+    assert(pet.gazeX<-.15f);
+    for(int i=0;i<10;i++)advance(dt,-1000,-1000,0,0,i==0?65:0);
+    assert(pet.gazeY<-.31f);
+    for(int i=0;i<60;i++)advance(dt,-1000,-1000,0,0,0);
+    assert(fabsf(pet.gazeY)<.01f);
     const Key *space=NULL,*escape=NULL,*a=NULL,*l=NULL;
     for(int k=0;k<N(keys);k++){
         const Key *key=&keys[k];
@@ -59,6 +69,6 @@ int main(void){
     assert(right-pet.yaw>.24f);
     for(int i=0;i<60;i++)advance(dt,x,y,0,1,65);
     assert(pet.cover>.99f&&pet.active==0);
-    puts("PASS: 77 reachable keys, fixed limb reach, smooth travel, layout, gaze, hover, strokes, drag and shield.");
+    puts("PASS: independent iris response, keyboard glance, 77 reachable keys, layout, hover, strokes, drag and shield.");
     return 0;
 }

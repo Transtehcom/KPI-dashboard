@@ -9,6 +9,8 @@ enum { COAT=0xd65332, RUST=0xae3928, CREAM=0xffcf98, GOLD=0xf5bd6a, HOOF=0x54394
 typedef struct { V foot,velocity,start; const Key *key,*pending; float age; } Arm;
 static struct {
     float time,yaw,pitch,roll,lean,affection,cover,cursorX,cursorY,stroke,contactTime,cooldown;
+    float gazeX,gazeY,pupil,blinkStart,headAimYaw,headAimPitch;
+    unsigned blinkNumber;
     int wasOnHead, active;
     Arm arms[2];
 } pet;
@@ -39,26 +41,16 @@ static void horn(int side){
         p[i]=bezier(v(side*.31f,.83f,-.045f),v(side*.34f,1.07f,-.065f),
                     v(side*.57f,1.24f,-.22f),v(side*.46f,1.22f,-.36f),t);
         w[i]=.157f*powf(1-t,.72f)*ridge+.002f;d[i]=w[i]*.84f;
-    }sweep(p,w,d,43,32,0xd7a36f,.085f);
+    }
+    set_material(MAT_HORN);
+    sweep(p,w,d,43,32,0xffffff,.025f);
+    set_material(MAT_COAT);
 }
 static void ear(int side){
     float flick=.017f*sinf(pet.time*2.7f+side)+pet.affection*.055f;
     V a=v(side*.47f,.66f,0),b=v(side*.65f,.73f,.02f),c=v(side*.81f,.46f,.04f),d=v(side*.95f,.48f+flick,.065f);
     lock(a,b,c,d,.143f,.084f,COAT);
     lock(v(side*.49f,.565f,.064f),v(side*.64f,.65f,.113f),v(side*.77f,.51f,.11f),v(side*.90f,.50f+flick,.087f),.083f,.028f,0xeea18a);
-}
-static unsigned randomBits(unsigned *state){*state=*state*1664525u+1013904223u;return *state;}
-static float randomUnit(unsigned *state){return (randomBits(state)>>8)*(1.f/16777216);}
-static void fiber(V p,V n,V flow,unsigned coat,float size,float warmth){
-    V along=unit(sub(flow,mul(n,dot(flow,n))));
-    V h=mul(unit(cross(n,along)),size*.15f);
-    V tip=add(p,add(mul(along,size),mul(n,size*.49f)));
-    p=add(p,mul(n,.003f));
-    unsigned red=(unsigned)clamp(((coat>>16)&255)*warmth+4,0,255);
-    unsigned green=(unsigned)clamp(((coat>>8)&255)*warmth+3,0,255);
-    unsigned blue=(unsigned)clamp((coat&255)*warmth+2,0,255);
-    unsigned tint=(red<<16)|(green<<8)|blue;
-    triangle((Vertex){add(p,h),n,tint},(Vertex){sub(p,h),n,tint},(Vertex){tip,n,tint});
 }
 /* Elliptical sections form the continuous velvet head. The shorter muzzle and
    cheeks project out of it. The material moves with this surface in all poses. */
@@ -72,6 +64,39 @@ static V headPoint(float angle,float lat){
         z+=front*front*(.123f*snout+.047f*cheek);
     }
     return v(x,y,z);
+}
+static void drawEye(int side,float closed){
+    Basis socket=attach(head,v(side*.259f,.503f,.476f),side*.43f,-.03f,side*.045f);
+    set_parent(socket,1);
+    enum { COLS=24, ROWS=10 };
+    Vertex mesh[ROWS+1][COLS+1];
+    V lashes[COLS+1];
+    float thickness[COLS+1];
+    set_material(MAT_EYE);
+    for(int col=0;col<=COLS;col++){
+        float x=2.f*col/COLS-1;
+        float arch=sqrtf(fmaxf(0,1-x*x));
+        float smile=.18f*(1-x*x)-.12f;
+        float lower=-.86f*arch+(smile+.86f*arch)*closed;
+        float upper=.86f*arch+(smile-.86f*arch)*closed;
+        for(int row=0;row<=ROWS;row++){
+            float y=lower+(upper-lower)*row/ROWS;
+            float dome=fmaxf(0,1-x*x-y*y);
+            V point=v(.135f*x,.122f*y+side*.009f*x,.012f+.040f*dome-.013f*x*x);
+            V normal=unit(v(.83f*x,.64f*y,1));
+            mesh[row][col]=(Vertex){point,normal,0xffffff,x,y};
+            if(row&&col){
+                triangle(mesh[row-1][col-1],mesh[row-1][col],mesh[row][col]);
+                triangle(mesh[row-1][col-1],mesh[row][col],mesh[row][col-1]);
+            }
+        }
+        lashes[col]=mesh[ROWS][col].p;
+        lashes[col].z+=.002f;
+        thickness[col]=.001f+.006f*arch;
+    }
+    set_material(MAT_PLAIN);
+    sweep(lashes,thickness,thickness,COLS+1,8,0x713e36,0);
+    set_parent(head,1);
 }
 static void face(float closed){
     set_parent(head,1);
@@ -89,27 +114,20 @@ static void face(float closed){
         }
         shaped=1;
     }
-    face_material(1);
+    set_material(MAT_FACE);
     for(int j=1;j<=RINGS;j++)for(int i=1;i<=SLICES;i++){
         triangle(mesh[j-1][i-1],mesh[j-1][i],mesh[j][i]);
         triangle(mesh[j-1][i-1],mesh[j][i],mesh[j][i-1]);
     }
-    face_material(0);
-    for(int s=-1;s<=1;s+=2){
-        Basis e=attach(head,v(s*.246f,.489f,.466f),s*.39f,0,0);
-        set_parent(e,1);
-        float open=1-.96f*closed;
-        float glance=.018f*sinf(pet.yaw);
-        blob(glance,-.02f*pet.pitch,.008f,.077f,.093f*open,.035f,0x38252b);
-        if(open>.24f)blob(glance-.021f,.037f*open,.039f,.018f,.018f*open,.006f,0xffeee0);
-        set_parent(head,1);
-    }
+    set_eye_direction(pet.gazeX,pet.gazeY,pet.pupil);
+    drawEye(-1,closed);drawEye(1,closed);
     blob(0,.325f,.607f,.087f,.049f,.035f,0x6a3b37);
     for(int s=-1;s<=1;s+=2){
         lock(v(0,.287f,.608f),v(s*.012f,.254f,.61f),v(s*.050f,.249f,.605f),v(s*.072f,.266f,.589f),.007f,.006f,0x955445);
     }
     lock(v(-.018f,.096f,.248f),v(-.035f,.045f,.243f),v(-.022f,-.008f,.221f),v(-.010f,-.058f,.209f),.054f,.044f,0xf5bd82);
     // A soft swept tuft sits between the two short horns.
+    set_material(MAT_COAT);
     lock(v(-.20f,.920f,.045f),v(-.22f,1.04f,.04f),v(-.055f,1.11f,-.04f),v(-.07f,1.14f,-.12f),.100f,.104f,0xdd733e);
     lock(v(-.16f,.947f,.08f),v(-.10f,1.085f,.14f),v(.06f,1.085f,.03f),v(.13f,1.12f,-.05f),.105f,.088f,0xf5a04d);
 }
@@ -123,7 +141,9 @@ static void collar(void){
     blob(0,0,0,.325f,.30f,.294f,0xd25a36);
     V p[]={v(0,.005f,0),v(0,.012f,0),v(0,.035f,0),v(0,.106f,0),v(0,.123f,0)};
     float w[]={.327f,.344f,.349f,.345f,.335f},d[]={.301f,.313f,.320f,.316f,.308f};
+    set_material(MAT_BAND);
     sweep(p,w,d,N(p),32,TEAL,0);
+    set_material(MAT_PLAIN);
     Basis badge=attach(neck,v(.208f,.029f,.271f),.62f,0,-.07f);
     set_parent(badge,0);
     blob(0,.022f,.008f,.029f,.04f,.018f,GOLD);
@@ -136,20 +156,17 @@ static void collar(void){
 }
 static void body(void){
     set_parent(torso,0);
+    set_material(MAT_COAT);
     blob(0,.72f,-.16f,.477f,.625f,.44f,RUST);
-    blob(0,.82f,.01f,.423f,.48f,.338f,0xe57242);
-    unsigned seed=103;
-    for(int k=0;k<4500;k++){
-        float h=randomUnit(&seed)*2-1,angle=randomUnit(&seed)*2*PI;
-        float radius=sqrtf(fmaxf(0,1-h*h)); V dir=v(radius*cosf(angle),h,radius*sinf(angle));
-        V pos=v(.423f*dir.x,.82f+.48f*h,.01f+.338f*dir.z);
-        fiber(pos,unit(v(dir.x/.423f,h/.48f,dir.z/.338f)),v(pos.x,-1,-.2f),
-            0xe57242,.019f+.014f*randomUnit(&seed),.92f+randomUnit(&seed)*.20f);
-    }
+    set_material(MAT_CHEST);
+    blob(0,.82f,.01f,.423f,.48f,.338f,0xffffff);
     for(int s=-1;s<=1;s+=2){
+        set_material(MAT_COAT);
         blob(s*.35f,.38f,-.13f,.255f,.285f,.31f,COAT);
+        set_material(MAT_PLAIN);
         blob(s*.36f,.157f,.06f,.183f,.125f,.195f,HOOF);
     }
+    set_material(MAT_COAT);
     float sw=.07f*sinf(pet.time*3);
     lock(v(.35f,.55f,-.27f),v(.63f,.50f,-.45f),v(.70f,.75f,-.57f+sw),v(.71f,.89f,-.62f+sw),.115f,.12f,0xe26134);
     lock(v(.54f,.56f,-.38f),v(.72f,.65f,-.46f),v(.69f,.83f,-.52f+sw),v(.75f,.90f,-.54f+sw),.07f,.08f,0xffa747);
@@ -198,14 +215,16 @@ static void foreleg(int i){
            after,mix(elbow,tip,.65f),mix(elbow,tip,.87f),tip};
     float w[]={.105f,.134f,.112f,.110f,.107f,.106f,.102f,.087f,.076f,.068f};
     float d[]={.114f,.127f,.108f,.105f,.104f,.103f,.099f,.085f,.074f,.064f};
-    set_parent(identity(),0);sweep(p,w,d,N(p),16,0xdb6942,0);
+    set_parent(identity(),0);set_material(MAT_COAT);sweep(p,w,d,N(p),16,0xdb6942,0);
+    set_material(MAT_PLAIN);
     Basis hoof=attach(identity(),tip,0,-.18f+pet.cover*.45f,-s*.035f);set_parent(hoof,0);
     for(int j=-1;j<=1;j+=2)blob(j*.042f,.018f,.012f,.056f,.077f,.087f,HOOF);
     set_parent(identity(),0);
 }
 static void paint(void){
     begin_scene();body();keyboard();
-    float blink=smooth(1-fabsf(fmodf(pet.time+1,4.35f)-.15f)/.12f);
+    float phase=pet.time-pet.blinkStart;
+    float blink=smooth(phase/.093f)*(1-smooth((phase-.12f)/.168f));
     face(fmaxf(blink,fmaxf(pet.affection*.96f,pet.cover)));
     foreleg(0);foreleg(1);finish_scene();
 }
@@ -216,6 +235,8 @@ static void makeHead(void){
 }
 void pet_init(void){
     memset(&pet,0,sizeof pet);draw_init();pet.pitch=-.14f;pet.yaw=.32f;
+    pet.pupil=.65f;pet.blinkStart=2.7f;
+    pet.headAimYaw=pet.yaw;pet.headAimPitch=pet.pitch;
     for(int i=0;i<2;i++){pet.arms[i].foot=home(i?1:-1);pet.arms[i].age=2;}
     makeHead();paint();
 }
@@ -254,17 +275,32 @@ static int advance(float dt,float x,float y,int dragging,int shield,int key){
     float nearby=dragging?0:smooth(1-hypotf((x-255)/410,(y-180)/340));
     float yaw=.32f+.05f*sinf(pet.time*.78f)+nearby*clamp((x-240)/168,-1,1)*.52f;
     float pitch=-.14f+nearby*clamp((y-173)/225,-1,1)*.23f;
+    float gazeX=nearby*clamp((x-255)/102,-1,1)*.42f+.04f*sinf(pet.time*.91f);
+    float gazeY=nearby*clamp((173-y)/100,-1,1)*.32f;
     Arm *latest=pet.arms[0].age<pet.arms[1].age?&pet.arms[0]:&pet.arms[1];
     float lean=0;
     if(latest->key&&latest->age<.54f){
         float intent=1-smooth((latest->age-.27f)/.27f);
         yaw+=(latest->key->x*.32f-yaw)*intent;pitch+=(.51f-pitch)*intent;
         lean=intent*clamp((latest->key->z-.5f)*.29f,0,.24f);
+        gazeX+=(latest->key->x*.32f-gazeX)*intent;
+        gazeY+=(-.40f-gazeY)*intent;
     }else pet.active=0;
     float k=1-expf(-dt*9);
+    float eyeStep=1-expf(-dt*24);
+    pet.gazeX+=(gazeX*(1-pet.cover)-pet.gazeX)*eyeStep;
+    pet.gazeY+=(gazeY*(1-pet.cover)-pet.gazeY)*eyeStep;
+    pet.pupil+=(.64f+.07f*pet.affection-.055f*lean-pet.pupil)*(1-expf(-dt*3));
+    if(pet.time>pet.blinkStart+.30f){
+        static const float intervals[]={3.8f,4.6f,.37f,3.3f,4.2f};
+        pet.blinkStart+=intervals[pet.blinkNumber++%N(intervals)];
+    }
     pet.lean+=(lean*(1-pet.cover)-pet.lean)*k;
-    pet.yaw+=(yaw*(1-pet.cover)-pet.yaw)*k;
-    pet.pitch+=(pitch*(1-pet.cover)-.09f*pet.cover-pet.pitch)*k;
+    float follow=1-expf(-dt*15);
+    pet.headAimYaw+=(yaw*(1-pet.cover)-pet.headAimYaw)*follow;
+    pet.headAimPitch+=(pitch*(1-pet.cover)-.09f*pet.cover-pet.headAimPitch)*follow;
+    pet.yaw+=(pet.headAimYaw-pet.yaw)*k;
+    pet.pitch+=(pet.headAimPitch-pet.pitch)*k;
     pet.roll+=(pet.affection*(.085f*sinf(pet.time*5)-.08f*clamp(dx*.35f,-1,1))-pet.roll)*k;
     makeHead();
     for(int i=0;i<2;i++){

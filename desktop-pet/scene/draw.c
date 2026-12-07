@@ -1,6 +1,7 @@
 #include "draw.h"
 #include <string.h>
 #include <stdlib.h>
+#include "materials.h"
 
 /* Orthographic cameras share one mesh. A depth pass from the key light gives
    the collar, muzzle and fingers contact shadows on the surfaces below. */
@@ -9,7 +10,7 @@ typedef struct {float x,y,z,u,w,d,r,g,b,texX,texY;} P;
 typedef struct {P a,b,c; unsigned char head,textured;} Tri;
 static Tri tris[MAX_TRI];
 static int count,headPart;
-static int textured;
+static Material material;
 
 static Basis parent, eye, lightCam;
 static V keyLight,fillLight,halfVector;
@@ -24,6 +25,7 @@ static Basis camera(V dir){
     Basis b=identity(); b.front=unit(dir); b.right=unit(cross(v(0,1,0),b.front)); b.up=cross(b.front,b.right); return b;
 }
 void draw_init(void){
+    bakeMaterials();
     eye=camera(v(.53f,.45f,1));keyLight=unit(v(-.58f,1,.85f));lightCam=camera(keyLight);
     fillLight=unit(v(.9f,.38f,-.5f)); halfVector=unit(add(eye.front,keyLight));
     for(int i=0;i<=32;i++){sn[i]=sinf(2*PI*i/32);cs[i]=cosf(2*PI*i/32);}
@@ -40,21 +42,20 @@ void draw_init(void){
 }
 void begin_scene(void){count=0;set_parent(identity(),0);}
 void set_parent(Basis b,int head){parent=b;headPart=head;}
-void face_material(int enabled){textured=enabled;}
-static unsigned skin(float u,float y){
-    // Cream chin and a tapered forehead blaze are markings on the curved head.
-    float x=fabsf(u-.5f);
-    float chin=smooth((.165f-hypotf(x*.75f,(y-.68f)*.65f))/.047f);
-    float blaze=smooth((.056f*(1-smooth((y-.14f)/.48f))-x)/.021f)*smooth((.60f-y)/.12f);
-    V c=mix(v(214,81,53),v(255,215,164),chin);
-    c=mix(c,v(255,174,103),blaze*.80f);
-    return ((unsigned)c.x<<16)|((unsigned)c.y<<8)|(unsigned)c.z;
-}static P project(Vertex a){
+void set_material(Material value){material=value;}
+void set_eye_direction(float x,float y,float opening){
+    irisX=x;irisY=y;pupilScale=opening;
+}
+static P project(Vertex a){
     V world=place(parent,a.p), n=direction(parent,a.n);
     V p=sub(world,center);
     float diff=fmaxf(0,dot(n,keyLight)),rim=fmaxf(0,dot(n,fillLight));
     float spec=fmaxf(0,dot(n,halfVector));spec*=spec;spec*=spec;spec*=spec;spec*=spec;
     float sky=.53f+.13f*n.y;
+    if(material==MAT_COAT || material==MAT_FACE || material==MAT_CHEST){
+        float grazing=1-clamp(dot(eye.front,n),0,1);
+        sky+=.11f*grazing*grazing;
+    }
     unsigned col=a.color;
     return (P){PET_W*.5f+dot(p,eye.right)*scale,PET_H*.50f-dot(p,eye.up)*scale,dot(p,eye.front),
         SH*.5f+dot(p,lightCam.right)*124,SH*.5f-dot(p,lightCam.up)*124,dot(p,lightCam.front),
@@ -62,7 +63,7 @@ static unsigned skin(float u,float y){
         ((col>>8)&255)*(sky+.47f*diff+.20f*rim)+19*spec,
         (col&255)*(sky+.44f*diff+.27f*rim)+17*spec,a.u,a.v};
 }
-static void emit(P a,P b,P c){if(count<MAX_TRI) tris[count++]=(Tri){a,b,c,headPart,textured};}
+static void emit(P a,P b,P c){if(count<MAX_TRI) tris[count++]=(Tri){a,b,c,headPart,material};}
 void triangle(Vertex a,Vertex b,Vertex c){emit(project(a),project(b),project(c));}
 void ellipsoid(V c,V r,unsigned color){
     P prev[33],row[33];
@@ -71,7 +72,7 @@ void ellipsoid(V c,V r,unsigned color){
         for(int i=0;i<=32;i+=step){
             V n=v(cs[i]*latC[j],latS[j],sn[i]*latC[j]);
             V p=add(c,v(r.x*n.x,r.y*n.y,r.z*n.z));
-            row[i]=project((Vertex){p,unit(v(n.x/r.x,n.y/r.y,n.z/r.z)),color});
+            row[i]=project((Vertex){p,unit(v(n.x/r.x,n.y/r.y,n.z/r.z)),color,i/32.f,j/16.f});
             if(i && j){emit(prev[i-step],prev[i],row[i]);emit(prev[i-step],row[i],row[i-step]);}
         }
         memcpy(prev,row,sizeof row);
@@ -93,7 +94,7 @@ void sweep(const V *p,const float *w,const float *d,int rings,int sides,unsigned
                 mul(t,-(ca*ca*(w[hi]-w[lo])/fmaxf(.005f,w[j])+sa*sa*(d[hi]-d[lo])/fmaxf(.005f,d[j]))/ds)));
             float grain=grooves*(.5f+.5f*cosf(j*1.6f));
             unsigned tint=((unsigned)(((color>>16)&255)*(1-grain))<<16)|((unsigned)(((color>>8)&255)*(1-grain))<<8)|(unsigned)((color&255)*(1-grain));
-            row[i]=project((Vertex){q,n,tint});
+            row[i]=project((Vertex){q,n,tint,(float)i/sides,(float)j/(rings-1)});
             if(i&&j){emit(prev[i-1],prev[i],row[i]);emit(prev[i-1],row[i],row[i-1]);}
         }
         memcpy(prev,row,(sides+1)*sizeof(P));
@@ -146,8 +147,10 @@ static void raster(const Tri *t,int pass){
             }
             int red=(int)clamp(INTERP(r)*shade,0,255),green=(int)clamp(INTERP(g)*shade,0,255),blue=(int)clamp(INTERP(b)*shade,0,255);
             if(t->textured){
-                unsigned pigment=skin(INTERP(texX),INTERP(texY));
-                red=red*(int)(pigment>>16)/255;green=green*(int)((pigment>>8)&255)/255;blue=blue*(int)(pigment&255)/255;
+                V pigment=surfaceColor(t->textured,INTERP(texX),INTERP(texY));
+                red=(int)clamp(red*pigment.x/255,0,255);
+                green=(int)clamp(green*pigment.y/255,0,255);
+                blue=(int)clamp(blue*pigment.z/255,0,255);
             }
             pixels[k]=0xff000000u|(red<<16)|(green<<8)|blue;ids[k]=t->head;
             #undef INTERP
