@@ -13,6 +13,9 @@
 
 @interface GoatView : NSView
 @property(strong) NSSound *voice;
+@property(strong) NSArray<NSSound *> *clicks;
+@property NSUInteger nextClick;
+@property(strong) NSMutableArray<NSDictionary *> *caps;
 @property BOOL muted,dragged;
 @property CGContextRef surface;
 @end
@@ -24,6 +27,7 @@ static NSTimeInterval now(void) { return NSProcessInfo.processInfo.systemUptime;
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
         pet_init();
+        _caps=[NSMutableArray arrayWithCapacity:8];
         CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
         _surface=CGBitmapContextCreate((void *)pet_pixels(),PET_W,PET_H,8,PET_W*4,color,
             kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Little);
@@ -40,25 +44,72 @@ static NSTimeInterval now(void) { return NSProcessInfo.processInfo.systemUptime;
     CGContextSetInterpolationQuality(ctx,kCGInterpolationHigh);
     CGContextDrawImage(ctx,self.bounds,frame);
     CGImageRelease(frame);
+    NSTimeInterval time=now();
+    [NSGraphicsContext saveGraphicsState];
+    CGContextScaleCTM(ctx,self.bounds.size.width/PET_W,self.bounds.size.height/PET_H);
+    while (self.caps.count && time-[self.caps.firstObject[@"time"] doubleValue]>=.62)
+        [self.caps removeObjectAtIndex:0];
+    for (NSDictionary *cap in self.caps) {
+        double t=(time-[cap[@"time"] doubleValue])/.62;
+        CGFloat alpha=MIN(1,3*(1-t));
+        CGFloat x=[cap[@"x"] doubleValue]-16, y=PET_H-[cap[@"y"] doubleValue]+4+37*t*(2-t);
+        NSRect box=NSMakeRect(x,y,32,28);
+        [[NSColor colorWithSRGBRed:.54 green:.35 blue:.27 alpha:alpha] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(box,0,-3) xRadius:7 yRadius:7] fill];
+        [[NSColor colorWithSRGBRed:1 green:.94 blue:.84 alpha:alpha] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:7 yRadius:7] fill];
+        NSDictionary *style=@{NSFontAttributeName:[NSFont boldSystemFontOfSize:20],
+            NSForegroundColorAttributeName:[NSColor colorWithSRGBRed:.27 green:.20 blue:.25 alpha:alpha]};
+        NSString *label=cap[@"label"];
+        NSSize size=[label sizeWithAttributes:style];
+        [label drawAtPoint:NSMakePoint(NSMidX(box)-size.width/2,NSMidY(box)-size.height/2) withAttributes:style];
+    }
+    [NSGraphicsContext restoreGraphicsState];
 }
 - (void)mouseDown:(NSEvent *)event {
     self.dragged=YES;
     [self.window performWindowDragWithEvent:event];
 }
 @end
-static BOOL passwordField(AXUIElementRef system) {
-    if (IsSecureEventInputEnabled()) return YES;
-    CFTypeRef focus = NULL, role = NULL;
-    BOOL password = NO;
+typedef NS_ENUM(NSInteger, FieldKind) { UnknownField, PlainField, SecretField };
+static FieldKind focusedField(AXUIElementRef system) {
+    if (IsSecureEventInputEnabled()) return SecretField;
+    CFTypeRef focus = NULL, role = NULL, subrole = NULL;
+    FieldKind kind = UnknownField;
     if (AXUIElementCopyAttributeValue(system,kAXFocusedUIElementAttribute,&focus)==kAXErrorSuccess && focus) {
-        if (CFGetTypeID(focus)==AXUIElementGetTypeID() &&
-            AXUIElementCopyAttributeValue((AXUIElementRef)focus,kAXSubroleAttribute,&role)==kAXErrorSuccess && role) {
-            password = CFEqual(role,kAXSecureTextFieldSubrole);
-            CFRelease(role);
+        if (CFGetTypeID(focus)==AXUIElementGetTypeID()) {
+            AXUIElementRef el=(AXUIElementRef)focus;
+            AXError sub=AXUIElementCopyAttributeValue(el,kAXSubroleAttribute,&subrole);
+            if (subrole && CFEqual(subrole,kAXSecureTextFieldSubrole)) kind=SecretField;
+            else if ((sub==kAXErrorSuccess || sub==kAXErrorAttributeUnsupported || sub==kAXErrorNoValue) &&
+                     AXUIElementCopyAttributeValue(el,kAXRoleAttribute,&role)==kAXErrorSuccess &&
+                     role && (CFEqual(role,kAXTextFieldRole) || CFEqual(role,kAXTextAreaRole))) kind=PlainField;
+            if (role) CFRelease(role);
+            if (subrole) CFRelease(subrole);
         }
         CFRelease(focus);
     }
-    return password;
+    return kind;
+}
+
+static NSString *keyCaption(UInt16 code, int key) {
+    NSEventModifierFlags flags=NSEvent.modifierFlags;
+    if (flags & (NSEventModifierFlagCommand|NSEventModifierFlagControl)) return nil;
+    switch(key) {
+        case 8:return @"⌫"; case 9:return @"⇥"; case 13:return @"↵"; case 32:return @"␣";
+        case 37:return @"←"; case 38:return @"↑"; case 39:return @"→"; case 40:return @"↓";
+    }
+    TISInputSourceRef source=TISCopyCurrentKeyboardLayoutInputSource();
+    if (!source) return nil;
+    CFDataRef data=TISGetInputSourceProperty(source,kTISPropertyUnicodeKeyLayoutData);
+    UInt32 modifiers=((flags&NSEventModifierFlagShift)?shiftKey:0) |
+        ((flags&NSEventModifierFlagCapsLock)?alphaLock:0) | ((flags&NSEventModifierFlagOption)?optionKey:0);
+    UniChar chars[4]; UniCharCount length=0; UInt32 dead=0;
+    OSStatus status=data ? UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(data),code,kUCKeyActionDown,
+        modifiers>>8,LMGetKbdType(),0,&dead,4,&length,chars) : paramErr;
+    CFRelease(source);
+    if (status!=noErr || dead || length!=1 || chars[0]>=0xf700 || [NSCharacterSet.controlCharacterSet characterIsMember:chars[0]]) return nil;
+    return [NSString stringWithCharacters:chars length:length];
 }
 
 @interface PetApp : NSObject <NSApplicationDelegate>
@@ -80,7 +131,7 @@ static BOOL passwordField(AXUIElementRef system) {
     NSMutableArray *keys = [NSMutableArray array];
     for (NSString *line in [list componentsSeparatedByString:@"\n"]) {
         NSArray *pair = [line componentsSeparatedByString:@" "];
-        if (pair.count==2) [keys addObject:pair];
+        if (pair.count==4) [keys addObject:pair];
     }
     if (!keys.count) {
         NSAlert *alert = [[NSAlert alloc] init];
@@ -106,6 +157,12 @@ static BOOL passwordField(AXUIElementRef system) {
 
 
     self.pet.voice = [[NSSound alloc] initWithContentsOfFile:[assets stringByAppendingPathComponent:@"voice.wav"] byReference:NO];
+    NSMutableArray *clicks=[NSMutableArray array];
+    for (int i=0;i<4;i++) {
+        NSSound *click=[[NSSound alloc] initWithContentsOfFile:[assets stringByAppendingPathComponent:@"key.wav"] byReference:NO];
+        if (click) [clicks addObject:click];
+    }
+    self.pet.clicks=clicks;
     NSMenu *menu = [[NSMenu alloc] init];
     [menu addItemWithTitle:@"Поиск в интернете" action:@selector(searchWeb:) keyEquivalent:@""].target = self;
     for (NSArray *link in @[@[@"Битрикс24",@"https://crm.transtehcom.ru/"],
@@ -203,7 +260,7 @@ static BOOL passwordField(AXUIElementRef system) {
 - (void)sound:(NSMenuItem *)item {
     self.pet.muted = !self.pet.muted;
     item.state = self.pet.muted ? NSControlStateValueOff : NSControlStateValueOn;
-    if (self.pet.muted) [self.pet.voice stop];
+    if (self.pet.muted) { [self.pet.voice stop]; for (NSSound *click in self.pet.clicks) [click stop]; }
 }
 - (void)access:(id)sender {
     if (!CGPreflightListenEventAccess()) CGRequestListenEventAccess();
@@ -215,7 +272,7 @@ static BOOL passwordField(AXUIElementRef system) {
     if (t >= self.nextFocusCheck) {
         self.nextFocusCheck = t+0.12;
         self.canRead = CGPreflightListenEventAccess();
-        self.shield = passwordField(self.system);
+        self.shield = focusedField(self.system)==SecretField;
     }
     BOOL protect=self.shield || IsSecureEventInputEnabled();
     int key=0;
@@ -228,10 +285,22 @@ static BOOL passwordField(AXUIElementRef system) {
             else if (![self.held containsIndex:code]) {
                 [self.held addIndex:code];
                 key=pair[0].intValue;
+                FieldKind kind=focusedField(self.system);
+                if (kind==SecretField) { self.shield=YES; protect=YES; key=0; break; }
+                NSString *label=kind==PlainField ? keyCaption((UInt16)code,key) : nil;
+                if (label) {
+                    if (self.pet.caps.count==8) [self.pet.caps removeObjectAtIndex:0];
+                    [self.pet.caps addObject:@{@"x":pair[2],@"y":pair[3],@"label":label,@"time":@(t)}];
+                    if (!self.pet.muted && self.pet.clicks.count) {
+                        NSSound *click=self.pet.clicks[self.pet.nextClick++ % self.pet.clicks.count];
+                        [click stop]; [click play];
+                    }
+                }
             }
         }
     }
     NSPoint pos=[self.pet convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    if (protect || !self.canRead) [self.pet.caps removeAllObjects];
     NSSize size=self.pet.bounds.size;
     BOOL bleat=pet_step(t-self.lastFrame,pos.x*PET_W/size.width,(size.height-pos.y)*PET_H/size.height,self.pet.dragged,protect,key);
     self.lastFrame=t; self.pet.dragged=NO;

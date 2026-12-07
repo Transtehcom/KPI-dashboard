@@ -64,6 +64,8 @@ def build():
                     SCENE/"goat.c",SCENE/"draw.c","-o",wasm],check=True,
                    env={**os.environ,"ZIG_GLOBAL_CACHE_DIR":str(BUILD/"zig-cache")})
     fragment = Path(__file__).with_name("preview.html").read_text(encoding="utf-8")
+    fragment = fragment.replace("__KEY_POSITIONS__", (BUILD/"key-positions.json").read_text(encoding="ascii"))
+    fragment = fragment.replace("__KEYCLICK__",data_url("audio/wav",(ROOT/"art/key-tactile.wav").read_bytes()))
     fragment = fragment.replace("__CODEX_PET__",data_url("application/zip",(BUILD/"ttk-fire-goat.zip").read_bytes()))
     fragment = fragment.replace("__LOGO__",data_url("image/svg+xml",(ROOT/"art/ttk.svg").read_bytes()))
     fragment = fragment.replace("__WASM__",base64.b64encode(wasm.read_bytes()).decode("ascii"))

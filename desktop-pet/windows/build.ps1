@@ -17,5 +17,5 @@ $scene = Join-Path $petRoot 'scene'
 $dll = Join-Path $petBuild 'TTKScene.dll'
 & $zig cc -target x86_64-windows-gnu -shared -O2 -ffast-math -s -o $dll (Join-Path $scene 'draw.c') (Join-Path $scene 'goat.c')
 if ($LASTEXITCODE) { throw "3D compiler returned $LASTEXITCODE" }
-& (Join-Path $framework 'csc.exe') /nologo /platform:x64 /target:winexe /optimize+ /utf8output $references /reference:System.IO.Compression.dll /reference:System.Xaml.dll "/resource:$payload,goat.zip" "/resource:$dll,TTKScene.dll" "/out:$petBuild/TTK-Goat-3D.exe" (Join-Path $PSScriptRoot 'Goat.cs') (Join-Path $PSScriptRoot 'NativeScene.cs')
+& (Join-Path $framework 'csc.exe') /nologo /platform:x64 /target:winexe /optimize+ /utf8output $references /reference:System.IO.Compression.dll /reference:System.Xaml.dll "/resource:$payload,goat.zip" "/resource:$dll,TTKScene.dll" "/out:$petBuild/TTK-Goat-3D.exe" (Join-Path $PSScriptRoot 'Goat.cs') (Join-Path $PSScriptRoot 'NativeScene.cs') (Join-Path $PSScriptRoot 'KeyCaps.cs')
 if ($LASTEXITCODE) { throw "Compiler returned $LASTEXITCODE" }

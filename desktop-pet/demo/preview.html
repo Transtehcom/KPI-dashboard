@@ -84,6 +84,48 @@
   const soundButton = root.querySelector('.pet-sound');
   const voice = new Audio('__VOICE__');
   let audible=false, lastVoice=-2000;
+  const keyPositions = __KEY_POSITIONS__;
+  const clickSample = new Audio('__KEYCLICK__');
+  const clickVoices = Array.from({length:4},()=>clickSample.cloneNode());
+  const keyCaps = [];
+  let clickIndex = 0;
+  function showKey(key, label) {
+    const position = keyPositions[key] || keyPositions[32];
+    if (keyCaps.length === 8) keyCaps.shift();
+    keyCaps.push({label, position, born:performance.now()});
+    if (audible) {
+      const sample = clickVoices[clickIndex++ % clickVoices.length];
+      sample.currentTime = 0;
+      sample.play().catch(()=>{});
+    }
+  }
+  function clearKeys() {
+    keyCaps.length = 0;
+    for (const sample of clickVoices) sample.pause();
+  }
+  function paintKeys(time) {
+    while (keyCaps.length && time-keyCaps[0].born >= 620) keyCaps.shift();
+    context.save();
+    context.textAlign='center'; context.textBaseline='middle';
+    context.font='bold 20px system-ui, sans-serif';
+    for (const {label,position:[x,y],born} of keyCaps) {
+      const t = Math.max(0,(time-born)/620);
+      const top = y-32-37*(1-(1-t)**2);
+      context.globalAlpha = Math.min(1,(1-t)*3);
+      keyFace(x,top+3,'#895944');
+      keyFace(x,top,'#fff0d6');
+      context.fillStyle='#453441'; context.fillText(label,x,top+14,28);
+    }
+    context.restore();
+  }
+  function keyFace(x,y,color) {
+    context.fillStyle=color;
+    context.beginPath();
+    context.moveTo(x-9,y);
+    context.arcTo(x+16,y,x+16,y+28,7); context.arcTo(x+16,y+28,x-16,y+28,7);
+    context.arcTo(x-16,y+28,x-16,y,7); context.arcTo(x-16,y,x+16,y,7);
+    context.closePath(); context.fill();
+  }
   function playVoice(time) {
     if (!audible || time-lastVoice<2200) return;
     lastVoice=time;
@@ -94,7 +136,7 @@
     audible=!audible;
     soundButton.setAttribute('aria-pressed',String(audible));
     soundButton.textContent=audible?'Выключить звук':'Включить звук';
-    if (audible) playVoice(performance.now()); else voice.pause();
+    if (audible) playVoice(performance.now()); else {voice.pause(); for (const sample of clickVoices) sample.pause();}
   });
   const width = canvas.width, height = canvas.height;
   const image = context.createImageData(width, height);
@@ -142,6 +184,7 @@
       if (shieldProgress>0) frame=Math.max(1,Math.round(shieldProgress*8));
       drawOfflineFrame(frame);
     }
+    if (!shield) paintKeys(time);
     pendingKey=0;
   }
   function start() {
@@ -166,12 +209,30 @@
     AltLeft:164,AltRight:165,MetaLeft:91,MetaRight:92,Semicolon:186,Equal:187,
     Comma:188,Minus:189,Period:190,Slash:191,Backquote:192,BracketLeft:219,
     Backslash:220,BracketRight:221,Quote:222};
-  text.addEventListener('keydown',event=>{
-    if (event.isComposing || event.repeat) return;
-    pendingKey=/^Key[A-Z]$|^Digit[0-9]$/.test(event.code)?event.code.slice(-1).charCodeAt(0):
-      physical[event.code]||event.keyCode||32;
-  });
-  text.addEventListener('input',()=>{if (!pendingKey) pendingKey=32;});
+  const editing = [text, document.querySelector('.pet-search input[name=q]')];
+  const special = {Backspace:'⌫',Enter:'↵',Tab:'⇥',ArrowLeft:'←',ArrowRight:'→',ArrowUp:'↑',ArrowDown:'↓'};
+  let characterKey = 0;
+  for (const field of editing) {
+    field.addEventListener('keydown',event=>{
+      characterKey = 0;
+      if (event.isComposing || event.metaKey || (event.ctrlKey && !event.getModifierState('AltGraph'))) return;
+      pendingKey = /^Key[A-Z]$|^Digit[0-9]$/.test(event.code) ? event.code.slice(-1).charCodeAt(0) :
+        physical[event.code] || event.keyCode || 32;
+      if (special[event.key]) showKey(pendingKey,special[event.key]);
+      else characterKey = pendingKey;
+    });
+    field.addEventListener('input',event=>{
+      if (event.isComposing || !['insertText','insertCompositionText','insertFromComposition'].includes(event.inputType)) return;
+      const glyphs = Array.from(event.data || '');
+      if (glyphs.length === 1) {
+        pendingKey = characterKey || 32;
+        showKey(pendingKey,glyphs[0] === ' ' ? '␣' : glyphs[0]);
+      }
+      characterKey = 0;
+    });
+    field.addEventListener('blur',()=>{characterKey=0;pendingKey=0;clearKeys();});
+  }
+  password.addEventListener('focus',clearKeys);
   function status() {
     caption.textContent=document.activeElement===password?'Прикрывает глаза копытцами':
       document.activeElement===text?'Готов печатать вместе с вами':'Ждёт вас за клавиатурой';
@@ -281,7 +342,7 @@
   });
   dialog.addEventListener('close', () => {
     trigger.setAttribute('aria-expanded','false');
-    trigger.focus({preventScroll:true});
+    if (document.activeElement===document.body) trigger.focus({preventScroll:true});
   });
   dialog.querySelector('.tools-close').onclick = () => dialog.close();
   dialog.addEventListener('click', event => {

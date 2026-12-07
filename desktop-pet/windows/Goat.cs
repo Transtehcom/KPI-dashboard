@@ -33,6 +33,12 @@ internal sealed class Goat : Window
     readonly HashSet<int> held = new HashSet<int>();
     readonly Image sprite = new Image();
     readonly SoundPlayer voice = new SoundPlayer();
+    readonly SoundPlayer click = new SoundPlayer();
+    readonly KeyCaps caps = new KeyCaps();
+    // Hold only the current frame's candidates until the accessibility worker confirms focus.
+    sealed class KeyPreview { public int Key; public string Label; public IntPtr Window; public long Time; }
+    readonly List<KeyPreview> previews = new List<KeyPreview>();
+    volatile AutomationElement plainField;
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly DispatcherTimer timer = new DispatcherTimer();
     volatile bool stopping;
@@ -59,9 +65,14 @@ internal sealed class Goat : Window
         using (var zip = new ZipArchive(resource))
         {
             using (var reader = new StreamReader(Asset(zip,"keys.txt")))
-                while (!reader.EndOfStream) keys.Add(int.Parse(reader.ReadLine().Split(' ')[0]));
+                while (!reader.EndOfStream) {
+                    var parts=reader.ReadLine().Split(' ');
+                    int key=int.Parse(parts[0]);
+                    keys.Add(key); caps.SetPosition(key,int.Parse(parts[2]),int.Parse(parts[3]));
+                }
             voice.Stream = Asset(zip,"voice.wav");
             voice.Load();
+            click.Stream=Asset(zip,"key.wav"); click.Load();
         }
         Width = 360; Height = Width * NativeScene.Height / NativeScene.Width;
         Title = "Огненная коза · Транстехком";
@@ -70,7 +81,9 @@ internal sealed class Goat : Window
         Topmost = true; ShowInTaskbar = false; ShowActivated = false; Focusable = false;
         Left = SystemParameters.WorkArea.Right - Width - 12;
         Top = SystemParameters.WorkArea.Bottom - Height - 8;
-        Content = sprite;
+        var layers = new Grid { Width=NativeScene.Width, Height=NativeScene.Height };
+        layers.Children.Add(sprite); layers.Children.Add(caps);
+        Content = new Viewbox { Child=layers };
         sprite.Source = scene.Image;
         current = "idle";
         SourceInitialized += delegate {
@@ -97,7 +110,7 @@ internal sealed class Goat : Window
         menu.Items.Add(new Separator());
         var sound = new MenuItem { Header = "Звук", IsCheckable = true, IsChecked = true };
         sound.ToolTip = "Baby Goat Bleating · OBXJohn (Freesound) · CC BY 4.0 · моно, уровень и плавные края";
-        sound.Click += delegate { muted = !sound.IsChecked; if (muted) voice.Stop(); };
+        sound.Click += delegate { muted = !sound.IsChecked; if (muted) {voice.Stop(); click.Stop();} };
         var quit = new MenuItem { Header = "Закрыть питомца" };
         quit.Click += delegate { Close(); };
         menu.Items.Add(sound); menu.Items.Add(quit);
@@ -116,7 +129,7 @@ internal sealed class Goat : Window
             worker.SetApartmentState(ApartmentState.MTA);
             worker.Start(); timer.Start();
         };
-        Closed += delegate { stopping = true; timer.Stop(); voice.Stop(); voice.Dispose(); scene.Dispose(); };
+        Closed += delegate { stopping = true; timer.Stop(); click.Dispose(); voice.Stop(); voice.Dispose(); scene.Dispose(); };
     }
 
     static void Launch(string target)
@@ -211,19 +224,50 @@ internal sealed class Goat : Window
 
     void WatchFocus()
     {
+        var cache=new CacheRequest();
+        cache.Add(AutomationElement.IsPasswordProperty);
+        cache.Add(AutomationElement.ControlTypeProperty);
+        cache.Add(AutomationElement.FrameworkIdProperty);
+        cache.Add(AutomationElement.ClassNameProperty);
         while (!stopping)
         {
+            KeyPreview[] batch;
+            lock (previews) { batch=previews.ToArray(); previews.Clear(); }
             try
             {
-                var element = AutomationElement.FocusedElement;
+                AutomationElement element;
+                using (cache.Activate()) element=AutomationElement.FocusedElement;
                 var value = element == null ? null :
-                    element.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty,true);
+                    element.GetCachedPropertyValue(AutomationElement.IsPasswordProperty,true);
                 shield = value is bool && (bool)value;
+                var previous=plainField;
+                bool plain=false;
+                if (element!=null && !shield) {
+                    var type=element.Cached.ControlType;
+                    // The standard WPF TextBox omits the default false IsPassword property.
+                    bool ordinaryTextBox=type==ControlType.Edit && element.Cached.FrameworkId=="WPF" &&
+                        element.Cached.ClassName=="TextBox" && !element.Cached.IsPassword;
+                    plain=ordinaryTextBox || (value is bool && (type==ControlType.Edit || type==ControlType.Document));
+                }
+                bool same=plain && previous!=null && Automation.Compare(previous,element);
+                if (!same && previous!=null) Dispatcher.BeginInvoke(new Action(caps.Children.Clear));
+                plainField=same ? previous : plain ? element : null;
+                if (same && batch.Length>0) {
+                    var verified=plainField;
+                    Dispatcher.BeginInvoke(new Action(delegate {
+                        if (stopping || shield || plainField==null || !Object.ReferenceEquals(plainField,verified)) return;
+                        var foreground=KeyCaps.GetForegroundWindow();
+                        foreach (var item in batch) if (foreground==item.Window && clock.ElapsedMilliseconds-item.Time<620) {
+                            caps.ShowKey(item.Key,item.Label,item.Time);
+                            if (!muted) click.Play();
+                        }
+                    }));
+                }
                 // Providers without IsPassword may be ordinary, non-editable controls.
                 focusKnown = element != null;
             }
-            catch (Exception) { focusKnown = false; shield = false; }
-            Thread.Sleep(100);
+            catch (Exception) { focusKnown = false; shield = false; plainField=null; }
+            Thread.Sleep(40);
         }
     }
 
@@ -248,8 +292,18 @@ internal sealed class Goat : Window
         {
             bool down = (GetAsyncKeyState(key) & 0x8000) != 0;
             if (!down) held.Remove(key);
-            else if (held.Add(key)) keyPressed = key;
+            else if (held.Add(key)) {
+                keyPressed = key;
+                if (plainField!=null) {
+                    var window=KeyCaps.GetForegroundWindow();
+                    var label=KeyCaps.Caption(key,window);
+                    if (label!=null) lock(previews) {
+                        if(previews.Count<12) previews.Add(new KeyPreview {Key=key,Label=label,Window=window,Time=now});
+                    }
+                }
+            }
         }
+        if (protectedField || plainField==null) caps.Children.Clear(); else caps.Advance(now);
         CursorPoint cursor;
         Point local = GetCursorPos(out cursor) ? PointFromScreen(new Point(cursor.X,cursor.Y)) : new Point(-1000,-1000);
         Point pointer = new Point(local.X*NativeScene.Width/ActualWidth,local.Y*NativeScene.Height/ActualHeight);

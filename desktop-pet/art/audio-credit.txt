@@ -3,3 +3,7 @@ https://freesound.org/people/OBXJohn/sounds/266616/
 Creative Commons Attribution 4.0 International
 https://creativecommons.org/licenses/by/4.0/
 Adapted for playback in the pet: mono mix, adjusted level, short fades, PCM WAV.
+
+Keyboard_Tactile_11 — StavSounds, Freesound (2024). CC0 1.0.
+https://freesound.org/people/StavSounds/sounds/766627/
+Mono mix, trimmed attack, adjusted level and short fade.

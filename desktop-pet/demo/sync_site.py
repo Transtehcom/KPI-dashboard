@@ -25,7 +25,9 @@ def export_site(dist, pet, fragment_path=None):
     for pattern, marker in [
         (r"data:application/zip;base64,[A-Za-z0-9+/=]+", "__CODEX_PET__"),
         (r"data:image/svg\+xml;base64,[A-Za-z0-9+/=]+", "__LOGO__"),
-        (r"data:audio/wav;base64,[A-Za-z0-9+/=]+", "__VOICE__"),
+        (r"(?<=voice = new Audio\(')data:audio/wav;base64,[A-Za-z0-9+/=]+", "__VOICE__"),
+        (r"(?<=clickSample = new Audio\(')data:audio/wav;base64,[A-Za-z0-9+/=]+", "__KEYCLICK__"),
+        (r'(?<=const keyPositions = )\{[0-9\[\]",:]+\}', "__KEY_POSITIONS__"),
         (r"data:image/webp;base64,[A-Za-z0-9+/=]+", "__ATLAS__"),
         (r"(?<=atob\(')[A-Za-z0-9+/=]+(?='\))", "__WASM__"),
     ]:

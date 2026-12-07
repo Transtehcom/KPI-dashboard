@@ -14,6 +14,7 @@ $type = [Reflection.Assembly]::LoadFile($exe).GetType('Goat')
 $flags = [Reflection.BindingFlags]'Instance,NonPublic'
 $pet = [Activator]::CreateInstance($type,$true)
 $field = $type.GetField('current',$flags)
+$caps = $type.GetField('caps',$flags).GetValue($pet)
 $hostWindow = New-Object Windows.Window
 $hostWindow.Title = 'TTK Goat release check'
 $hostWindow.SizeToContent = 'WidthAndHeight'
@@ -49,14 +50,30 @@ try {
     Wait-Pose @('hide')
     [void]$ordinary.Focus()
     Wait-Pose @('idle','blink','breathe')
+    $plainField=$type.GetField('plainField',$flags)
+    $waitForField=[Diagnostics.Stopwatch]::StartNew()
+    while ($null -eq $plainField.GetValue($pet)) {
+        if ($waitForField.ElapsedMilliseconds -gt 3500) { throw 'Accessibility did not confirm the ordinary field.' }
+        $pet.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Background,[Action]{})
+        Start-Sleep -Milliseconds 10
+    }
     if ([PetTestKeyboard]::GetForegroundWindow() -ne $handle -or !$ordinary.IsKeyboardFocused) {
         throw 'Test field did not obtain focus.'
     }
     try {
         [PetTestKeyboard]::keybd_event(65,0,0,[UIntPtr]::Zero)
         Wait-Pose @('k65')
+        $waitForCap = [Diagnostics.Stopwatch]::StartNew()
+        while ($caps.Children.Count -eq 0 -and $waitForCap.ElapsedMilliseconds -lt 2000) {
+            $pet.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Background,[Action]{})
+            Start-Sleep -Milliseconds 10
+        }
+        if ($caps.Children.Count -eq 0 -or !$caps.Children[0].Child.Text) { throw 'Missing floating key.' }
     } finally { [PetTestKeyboard]::keybd_event(65,0,2,[UIntPtr]::Zero) }
-    Write-Output 'PASS: protected field, ordinary field, A key frame, nonactivating overlay.'
+    [void]$secret.Focus()
+    Wait-Pose @('hide')
+    if ($caps.Children.Count -ne 0) { throw 'Floating text still visible in password mode.' }
+    Write-Output 'PASS: protected field, ordinary field, floating key, protected clear, nonactivating overlay.'
 } finally {
     $pet.Close()
     $hostWindow.Close()
