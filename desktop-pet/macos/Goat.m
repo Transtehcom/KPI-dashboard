@@ -9,50 +9,43 @@
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
+#include "scene.h"
+
 @interface GoatView : NSView
-@property(copy) NSDictionary<NSString *, NSImage *> *frames;
-@property(copy) NSString *pose;
 @property(strong) NSSound *voice;
-@property BOOL muted;
-@property NSPoint lastStroke;
-@property NSTimeInterval petUntil, lastSound;
+@property BOOL muted,dragged;
+@property CGContextRef surface;
 @end
 
 static NSTimeInterval now(void) { return NSProcessInfo.processInfo.systemUptime; }
 
 @implementation GoatView
-- (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)setPose:(NSString *)value {
-    if ([_pose isEqualToString:value]) return;
-    _pose = [value copy];
-    self.needsDisplay = YES;
-}
-- (void)drawRect:(NSRect)dirty {
-    [self.frames[self.pose] drawInRect:self.bounds fromRect:NSZeroRect
-        operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
-}
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    for (NSTrackingArea *area in self.trackingAreas.copy) [self removeTrackingArea:area];
-    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
-        options:NSTrackingMouseMoved|NSTrackingActiveAlways|NSTrackingInVisibleRect
-        owner:self userInfo:nil]];
-}
-- (void)mouseMoved:(NSEvent *)event {
-    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    if (!NSPointInRect(p, NSMakeRect(90,44,142,99)) ||
-        hypot(p.x-self.lastStroke.x,p.y-self.lastStroke.y)<4) return;
-    self.lastStroke = p;
-    self.petUntil = now()+0.55;
-    if (!self.muted && ![self.pose isEqualToString:@"hide"] && now()-self.lastSound>1.15) {
-        self.lastSound = now();
-        [self.voice play];
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        pet_init();
+        CGColorSpaceRef color=CGColorSpaceCreateDeviceRGB();
+        _surface=CGBitmapContextCreate((void *)pet_pixels(),PET_W,PET_H,8,PET_W*4,color,
+            kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Little);
+        CGColorSpaceRelease(color);
+        if (!_surface) return nil;
     }
+    return self;
 }
-- (void)mouseDown:(NSEvent *)event { [self.window performWindowDragWithEvent:event]; }
+- (void)dealloc { if (_surface) CGContextRelease(_surface); }
+- (void)drawRect:(NSRect)dirty {
+    CGImageRef frame=CGBitmapContextCreateImage(_surface);
+    CGContextRef ctx=NSGraphicsContext.currentContext.CGContext;
+    CGContextClearRect(ctx,self.bounds);
+    CGContextSetInterpolationQuality(ctx,kCGInterpolationHigh);
+    CGContextDrawImage(ctx,self.bounds,frame);
+    CGImageRelease(frame);
+}
+- (void)mouseDown:(NSEvent *)event {
+    self.dragged=YES;
+    [self.window performWindowDragWithEvent:event];
+}
 @end
-
 static BOOL passwordField(AXUIElementRef system) {
     if (IsSecureEventInputEnabled()) return YES;
     CFTypeRef focus = NULL, role = NULL;
@@ -73,8 +66,8 @@ static BOOL passwordField(AXUIElementRef system) {
 @property(strong) GoatView *pet;
 @property(strong) NSArray<NSArray<NSString *> *> *keys;
 @property(strong) NSMutableIndexSet *held;
-@property(copy) NSString *keyPose;
-@property NSTimeInterval keyUntil, nextFocusCheck;
+
+@property NSTimeInterval lastFrame, nextFocusCheck;
 @property BOOL shield, canRead;
 @property AXUIElementRef system;
 @end
@@ -82,12 +75,6 @@ static BOOL passwordField(AXUIElementRef system) {
 @implementation PetApp
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     NSString *assets = NSBundle.mainBundle.resourcePath;
-    NSMutableDictionary *images = [NSMutableDictionary dictionary];
-    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:assets error:nil]) {
-        if (![name.pathExtension isEqualToString:@"png"]) continue;
-        NSImage *image = [[NSImage alloc] initWithContentsOfFile:[assets stringByAppendingPathComponent:name]];
-        if (image) images[name.stringByDeletingPathExtension] = image;
-    }
     NSString *list = [NSString stringWithContentsOfFile:[assets stringByAppendingPathComponent:@"keys.txt"]
         encoding:NSUTF8StringEncoding error:nil];
     NSMutableArray *keys = [NSMutableArray array];
@@ -95,7 +82,7 @@ static BOOL passwordField(AXUIElementRef system) {
         NSArray *pair = [line componentsSeparatedByString:@" "];
         if (pair.count==2) [keys addObject:pair];
     }
-    if (!images[@"idle"] || !keys.count || images.count!=keys.count+5) {
+    if (!keys.count) {
         NSAlert *alert = [[NSAlert alloc] init];
         alert.messageText = @"Повреждены изображения питомца. Распакуйте приложение заново.";
         [alert runModal]; [NSApp terminate:nil]; return;
@@ -105,7 +92,7 @@ static BOOL passwordField(AXUIElementRef system) {
     self.system = AXUIElementCreateSystemWide();
     AXUIElementSetMessagingTimeout(self.system,0.12);
     NSRect screen = NSScreen.mainScreen.visibleFrame;
-    self.window = [[GoatWindow alloc] initWithContentRect:NSMakeRect(NSMaxX(screen)-336,NSMinY(screen)+8,324,246)
+    self.window = [[GoatWindow alloc] initWithContentRect:NSMakeRect(NSMaxX(screen)-372,NSMinY(screen)+8,360,360.0*PET_H/PET_W)
         styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     self.window.opaque = NO;
@@ -115,9 +102,9 @@ static BOOL passwordField(AXUIElementRef system) {
     self.window.hidesOnDeactivate = NO;
     self.window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;
     self.window.acceptsMouseMovedEvents = YES;
-    self.pet = [[GoatView alloc] initWithFrame:NSMakeRect(0,0,324,246)];
-    self.pet.frames = images;
-    self.pet.pose = @"idle";
+    self.pet = [[GoatView alloc] initWithFrame:NSMakeRect(0,0,360,360.0*PET_H/PET_W)];
+
+
     self.pet.voice = [[NSSound alloc] initWithContentsOfFile:[assets stringByAppendingPathComponent:@"voice.wav"] byReference:NO];
     NSMenu *menu = [[NSMenu alloc] init];
     NSMenuItem *sound = [menu addItemWithTitle:@"Звук" action:@selector(sound:) keyEquivalent:@""];
@@ -148,23 +135,26 @@ static BOOL passwordField(AXUIElementRef system) {
         self.canRead = CGPreflightListenEventAccess();
         self.shield = passwordField(self.system);
     }
-    if (self.shield || IsSecureEventInputEnabled()) {
-        [self.held removeAllIndexes]; self.keyUntil = 0; self.pet.pose = @"hide"; return;
-    }
-    if (self.canRead) {
+    BOOL protect=self.shield || IsSecureEventInputEnabled();
+    int key=0;
+    if (protect || !self.canRead) [self.held removeAllIndexes];
+    if (self.canRead && !protect) {
         for (NSArray<NSString *> *pair in self.keys) {
             NSUInteger code = pair[1].integerValue;
             BOOL down = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,(CGKeyCode)code);
             if (!down) [self.held removeIndex:code];
             else if (![self.held containsIndex:code]) {
                 [self.held addIndex:code];
-                self.keyPose = [@"k" stringByAppendingString:pair[0]];
-                self.keyUntil = t+0.13;
+                key=pair[0].intValue;
             }
         }
     }
-    self.pet.pose = t<self.pet.petUntil ? @"pet" : t<self.keyUntil ? self.keyPose :
-        fmod(t,4.1)<0.145 ? @"blink" : fmod(t,1.6)<0.8 ? @"breathe" : @"idle";
+    NSPoint pos=[self.pet convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    NSSize size=self.pet.bounds.size;
+    BOOL bleat=pet_step(t-self.lastFrame,pos.x*PET_W/size.width,(size.height-pos.y)*PET_H/size.height,self.pet.dragged,protect,key);
+    self.lastFrame=t; self.pet.dragged=NO;
+    if (bleat && !self.pet.muted) [self.pet.voice play];
+    self.pet.needsDisplay=YES;
 }
 - (void)applicationWillTerminate:(NSNotification *)note { if (self.system) CFRelease(self.system); }
 @end

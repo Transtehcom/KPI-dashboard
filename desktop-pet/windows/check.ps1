@@ -9,7 +9,7 @@ public static class PetTestKeyboard {
     [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr info);
 }
 '@
-$exe = (Resolve-Path (Join-Path $PSScriptRoot '../build/TTK-Goat.exe')).Path
+$exe = (Resolve-Path (Join-Path $PSScriptRoot '../build/TTK-Goat-3D.exe')).Path
 $type = [Reflection.Assembly]::LoadFile($exe).GetType('Goat')
 $flags = [Reflection.BindingFlags]'Instance,NonPublic'
 $pet = [Activator]::CreateInstance($type,$true)
@@ -34,10 +34,11 @@ function Wait-Pose([string[]]$Names, [int]$Timeout = 3500) {
     throw "Expected $Names, got $($field.GetValue($pet))"
 }
 try {
-    $hostWindow.Show()
     $pet.Show()
+    $hostWindow.Show()
     [void]$hostWindow.Activate()
     [void]$secret.Focus()
+    if (!$secret.IsKeyboardFocused) { throw 'Test password field did not obtain focus.' }
     Wait-Pose @('hide')
     [void]$ordinary.Focus()
     Wait-Pose @('idle','blink','breathe')

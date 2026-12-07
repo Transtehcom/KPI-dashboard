@@ -21,7 +21,7 @@ internal sealed class Goat : Window
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr window, int index, int value);
 
-    readonly Dictionary<string, BitmapImage> frames = new Dictionary<string, BitmapImage>();
+    readonly NativeScene scene = new NativeScene();
     readonly List<int> keys = new List<int>();
     readonly HashSet<int> held = new HashSet<int>();
     readonly Image sprite = new Image();
@@ -32,10 +32,11 @@ internal sealed class Goat : Window
     volatile bool shield;
     volatile bool focusKnown;
     bool muted;
-    long lastSound = -1200, petUntil, keyUntil;
-    string keyFrame, current;
+    long lastTick;
+    string current;
     Point? press;
-    Point lastStroke;
+    [StructLayout(LayoutKind.Sequential)] struct CursorPoint { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out CursorPoint p);
 
     static Stream Asset(ZipArchive zip, string name)
     {
@@ -50,26 +51,12 @@ internal sealed class Goat : Window
         using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("goat.zip"))
         using (var zip = new ZipArchive(resource))
         {
-            foreach (var entry in zip.Entries)
-            {
-                if (!entry.Name.EndsWith(".png")) continue;
-                var bitmap = new BitmapImage();
-                using (var stream = Asset(zip,entry.Name))
-                {
-                    bitmap.BeginInit();
-                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                    bitmap.StreamSource = stream;
-                    bitmap.EndInit();
-                }
-                bitmap.Freeze();
-                frames.Add(Path.GetFileNameWithoutExtension(entry.Name), bitmap);
-            }
             using (var reader = new StreamReader(Asset(zip,"keys.txt")))
                 while (!reader.EndOfStream) keys.Add(int.Parse(reader.ReadLine().Split(' ')[0]));
             voice.Stream = Asset(zip,"voice.wav");
             voice.Load();
         }
-        Width = 324; Height = 246;
+        Width = 360; Height = Width * NativeScene.Height / NativeScene.Width;
         Title = "Огненная коза · Транстехком";
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true; Background = System.Windows.Media.Brushes.Transparent;
@@ -77,7 +64,8 @@ internal sealed class Goat : Window
         Left = SystemParameters.WorkArea.Right - Width - 12;
         Top = SystemParameters.WorkArea.Bottom - Height - 8;
         Content = sprite;
-        Display("idle");
+        sprite.Source = scene.Image;
+        current = "idle";
         SourceInitialized += delegate {
             var handle = new WindowInteropHelper(this).Handle;
             SetWindowLong(handle,-20,GetWindowLong(handle,-20) | 0x08000000 | 0x80);
@@ -103,7 +91,7 @@ internal sealed class Goat : Window
             worker.SetApartmentState(ApartmentState.MTA);
             worker.Start(); timer.Start();
         };
-        Closed += delegate { stopping = true; timer.Stop(); voice.Stop(); voice.Dispose(); };
+        Closed += delegate { stopping = true; timer.Stop(); voice.Stop(); voice.Dispose(); scene.Dispose(); };
     }
 
     void WatchFocus()
@@ -133,50 +121,36 @@ internal sealed class Goat : Window
             if (delta.Length > 2) { Left += delta.X; Top += delta.Y; }
             return;
         }
-        if (p.X < 90 || p.X > 232 || p.Y < 44 || p.Y > 143 || (p-lastStroke).Length < 4) return;
-        lastStroke = p;
-        petUntil = clock.ElapsedMilliseconds + 550;
-        if (!muted && !shield && clock.ElapsedMilliseconds-lastSound > 1150)
-        {
-            lastSound = clock.ElapsedMilliseconds;
-            voice.Play();
-        }
-    }
-
-    void Display(string frame)
-    {
-        if (frame == current) return;
-        sprite.Source = frames[frame];
-        current = frame;
     }
 
     void Tick()
     {
         long now = clock.ElapsedMilliseconds;
-        if (shield || !focusKnown)
-        {
-            held.Clear(); keyUntil = 0;
-            Display(shield ? "hide" : now < petUntil ? "pet" : "idle");
-            return;
-        }
-        foreach (int key in keys)
+        bool protectedField = shield;
+        int keyPressed = 0;
+        if (protectedField || !focusKnown) held.Clear();
+        else foreach (int key in keys)
         {
             bool down = (GetAsyncKeyState(key) & 0x8000) != 0;
             if (!down) held.Remove(key);
-            else if (held.Add(key)) { keyFrame = "k"+key; keyUntil = now+130; }
+            else if (held.Add(key)) keyPressed = key;
         }
-        Display(now < petUntil ? "pet" : now < keyUntil ? keyFrame :
-                now % 4100 < 145 ? "blink" : now % 1600 < 800 ? "breathe" : "idle");
+        CursorPoint cursor;
+        Point local = GetCursorPos(out cursor) ? PointFromScreen(new Point(cursor.X,cursor.Y)) : new Point(-1000,-1000);
+        Point pointer = new Point(local.X*NativeScene.Width/ActualWidth,local.Y*NativeScene.Height/ActualHeight);
+        bool bleat = scene.Update((now-lastTick)*.001f,pointer,press.HasValue,protectedField,keyPressed);
+        if (bleat && !muted) voice.Play();
+        current = protectedField ? "hide" : scene.ActiveKey!=0 ? "k"+scene.ActiveKey : "idle";
+        lastTick = now;
     }
-
     [STAThread] public static int Main(string[] args)
     {
         var app = new Application();
         var pet = new Goat();
         if (Array.IndexOf(args,"--check-assets") >= 0)
         {
-            foreach (int key in pet.keys) pet.Display("k"+key);
-            foreach (string pose in new[]{"idle","blink","hide","breathe","pet"}) pet.Display(pose);
+            pet.scene.Update(.024f,new Point(-1000,-1000),false,false,65);
+            if(pet.scene.ActiveKey!=65) return 1;
             pet.Close();
             return 0;
         }

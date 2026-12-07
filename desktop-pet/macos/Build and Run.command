@@ -14,8 +14,11 @@ trap 'rm -rf "$stage"' EXIT
 bundle="$stage/TTK Fire Goat.app"
 mkdir -p "$bundle/Contents/"{MacOS,Resources}
 /usr/bin/ditto -x -k "$assets" "$bundle/Contents/Resources"
+scene=scene
+[[ -d "$scene" ]] || scene=../scene
 /usr/bin/xcrun clang -fobjc-arc -O2 -arch x86_64 -arch arm64 -mmacosx-version-min=11.0 \
-    -framework AppKit -framework ApplicationServices -framework Carbon Goat.m -o "$bundle/Contents/MacOS/TTKGoat"
+    -I"$scene" -framework AppKit -framework ApplicationServices -framework Carbon \
+    Goat.m "$scene/goat.c" "$scene/draw.c" -o "$bundle/Contents/MacOS/TTKGoat"
 cp Info.plist "$bundle/Contents/"
 /usr/bin/codesign --force --sign - "$bundle"
 mkdir -p "$HOME/Applications"
