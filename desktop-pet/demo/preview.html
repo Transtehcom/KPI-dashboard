@@ -1,0 +1,167 @@
+<section id="ttk-goat-demo" lang="ru" aria-label="Интерактивный предпоказ новогоднего питомца">
+  <header class="pet-brand"><img src="__LOGO__" width="31" height="22" alt="">Транстехком</header>
+  <div class="pet-layout">
+    <div class="pet-copy">
+      <h1>Огненный <br>козлёнок</h1>
+      <p>Новогодний питомец печатает вместе с вами. Проведите курсором по его голове, чтобы погладить.</p>
+      <label>Попробуйте напечатать
+        <input class="pet-text" type="text" placeholder="Например, «С Новым годом!»" maxlength="160" autocomplete="off">
+      </label>
+      <label>Пробный пароль
+        <input class="pet-secret" type="password" placeholder="Любые вымышленные символы" maxlength="48" autocomplete="off" spellcheck="false" aria-describedby="ttk-password-hint">
+      </label>
+      <p id="ttk-password-hint" class="pet-hint">Щёлкните в поле пароля — козлёнок прикроет глаза. Вернитесь в строку выше, и он снова посмотрит на вас.</p>
+    </div>
+    <figure class="pet-stage">
+      <canvas width="520" height="476" role="img" aria-label="Козлёнок в бирюзовом ошейнике за мини-клавиатурой"></canvas>
+      <figcaption class="pet-state" aria-live="polite">Ждёт вас за клавиатурой</figcaption>
+      <button class="pet-sound" type="button" aria-pressed="false">Включить звук</button>
+    </figure>
+  </div>
+</section>
+<style>
+#ttk-goat-demo {container-type:inline-size;box-sizing:border-box;width:100%;max-width:980px;margin:auto;padding:clamp(18px,4%,54px);color:#322a26;background:#f7f3eb;border-radius:20px;font-family:"Segoe UI",system-ui,sans-serif}
+#ttk-goat-demo * {box-sizing:border-box}
+#ttk-goat-demo .pet-brand {display:flex;align-items:center;gap:10px;font-size:15px;font-weight:600;letter-spacing:.015em}
+#ttk-goat-demo .pet-layout {display:grid;grid-template-columns: minmax(205px,.9fr) minmax(245px,1.15fr);align-items:center;gap:5%;margin-top:24px}
+#ttk-goat-demo h1 {font-family:Georgia,"Times New Roman",serif;font-size:clamp(38px,7cqw,70px);font-weight:normal;line-height:.98;letter-spacing:-.05em;margin:0 0 16px}
+#ttk-goat-demo p {font-size:15px;line-height:1.55;color:#5e514a;margin:0}
+#ttk-goat-demo label {display:block;margin-top:18px;font-size:14px;font-weight:600}
+#ttk-goat-demo input {display:block;width:100%;font:400 16px system-ui,sans-serif;background:#fffdf9;color:#332c29;border:1px solid #aa9d92;border-radius:9px;padding:12px;margin-top:7px;min-height:44px}
+#ttk-goat-demo input:focus {outline:3px solid #538d83;outline-offset:1px}
+#ttk-goat-demo input::placeholder {color:#766a61}
+#ttk-goat-demo .pet-hint {margin-top:10px;font-size:13px}
+#ttk-goat-demo .pet-stage {margin:0;text-align:center;background:radial-gradient(ellipse at 50% 49%,#e6d9c8 0%,#f1e8dc 48%,transparent 72%)}
+#ttk-goat-demo canvas {display:block;width:100%;height:auto;touch-action:pan-y}
+#ttk-goat-demo figcaption {color:#5e514a;font-size:13px;min-height:20px;margin-top:8px}
+#ttk-goat-demo .pet-sound {color:#345c56;background:transparent;border:0;text-decoration:underline;text-underline-offset:3px;padding:8px;font:inherit;font-size:13px}
+@container (max-width:570px) {
+  #ttk-goat-demo .pet-layout {display:flex;flex-direction:column;gap:12px;margin-top:10px}
+  #ttk-goat-demo .pet-stage {order:-1;width:min(78%,300px)}
+  #ttk-goat-demo .pet-copy {width:100%}
+  #ttk-goat-demo h1 {font-size:32px;margin:6px 0 8px}
+  #ttk-goat-demo h1 br {display:none}
+  #ttk-goat-demo h1 br::after {content:" "}
+}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('ttk-goat-demo');
+  const canvas = root.querySelector('canvas');
+  const context = canvas.getContext('2d');
+  const text = root.querySelector('.pet-text');
+  const password = root.querySelector('.pet-secret');
+  const caption = root.querySelector('.pet-state');
+  const soundButton = root.querySelector('.pet-sound');
+  const voice = new Audio('__VOICE__');
+  let audible=false, lastVoice=-2000;
+  function playVoice(time) {
+    if (!audible || time-lastVoice<1400) return;
+    lastVoice=time;
+    voice.currentTime=0;
+    voice.play().catch(()=>{});
+  }
+  soundButton.addEventListener('click',()=>{
+    audible=!audible;
+    soundButton.setAttribute('aria-pressed',String(audible));
+    soundButton.textContent=audible?'Выключить звук':'Включить звук';
+    if (audible) playVoice(performance.now()); else voice.pause();
+  });
+  const width = canvas.width, height = canvas.height;
+  const image = context.createImageData(width, height);
+  const rgba = new Uint32Array(image.data.buffer);
+  const atlas = new Image();
+  atlas.src = '__ATLAS__';
+  let engine, pixels, pendingKey = 0, pointerX = -999, pointerY = -999;
+  let shieldProgress = 0, strikeTime = -1000, lastKey = 0, previousTime = 0;
+  let raf = 0;
+
+  function drawOfflineFrame(index) {
+    if (!atlas.complete || !atlas.naturalWidth) return;
+    const w = atlas.naturalWidth / 4, h = atlas.naturalHeight / 6;
+    context.clearRect(0, 0, width, height);
+    context.drawImage(atlas, (index % 4)*w, Math.floor(index / 4)*h, w, h, 0, 0, width, height);
+  }
+  function paintModel() {
+    // The native renderer emits premultiplied BGRA; canvas expects straight RGBA.
+    for (let i=0; i<pixels.length; i++) {
+      const p=pixels[i], a=p>>>24;
+      if (!a) {rgba[i]=0; continue;}
+      let r=(p>>>16)&255, g=(p>>>8)&255, b=p&255;
+      if (a<255) {r=Math.round(r*255/a); g=Math.round(g*255/a); b=Math.round(b*255/a);}
+      rgba[i]=(a<<24)|(b<<16)|(g<<8)|r;
+    }
+    context.putImageData(image, 0, 0);
+  }
+  function tick(time) {
+    if (!root.isConnected || document.hidden) {raf=0; return;}
+    raf=requestAnimationFrame(tick);
+    if (time-previousTime<32) return;
+    const dt=Math.min(.06,(time-previousTime)/1000);
+    previousTime=time;
+    const shield=document.activeElement===password;
+    if (engine) {
+      if (engine.pet_step(dt,pointerX,pointerY,0,Number(shield),shield?0:pendingKey)) playVoice(time);
+      paintModel();
+    } else {
+      if (pendingKey && !shield) {strikeTime=time; lastKey=pendingKey;}
+      shieldProgress=Math.max(0,Math.min(1,shieldProgress+dt*(shield?2.8:-2.8)));
+      const strike=Math.floor((time-strikeTime)/55);
+      let frame=(time%4100>3950)?19:0;
+      if (strike>=0 && strike<5) frame=(lastKey%2?9:14)+strike;
+      if (time<strokedUntil && !shield) {frame=20;playVoice(time);}
+      if (shieldProgress>0) frame=Math.max(1,Math.round(shieldProgress*8));
+      drawOfflineFrame(frame);
+    }
+    pendingKey=0;
+  }
+  function start() {
+    if (!raf && !document.hidden) raf=requestAnimationFrame(tick);
+  }
+  document.addEventListener('visibilitychange',start);
+  let strokedUntil=0, strokeDistance=0, strokeStart=0, lastStrokeTime=0;
+  canvas.addEventListener('pointermove',event=>{
+    const r=canvas.getBoundingClientRect();
+    const x=(event.clientX-r.left)*width/r.width, y=(event.clientY-r.top)*height/r.height;
+    const dist=Math.hypot(x-pointerX,y-pointerY), now=performance.now();
+    const onHead=Math.hypot((x-275)/60,(y-144)/50)<1;
+    if (!onHead || now-lastStrokeTime>180 || dist>35) {strokeDistance=0; strokeStart=now;}
+    else if (dist>.5) {
+      strokeDistance+=dist;
+      if (strokeDistance>50 && now-strokeStart>200) strokedUntil=now+550;
+    }
+    lastStrokeTime=now;pointerX=x;pointerY=y;
+  });
+  canvas.addEventListener('pointerleave',()=>{pointerX=pointerY=-999;});
+  const physical={ShiftLeft:160,ShiftRight:161,ControlLeft:162,ControlRight:163,
+    AltLeft:164,AltRight:165,MetaLeft:91,MetaRight:92,Semicolon:186,Equal:187,
+    Comma:188,Minus:189,Period:190,Slash:191,Backquote:192,BracketLeft:219,
+    Backslash:220,BracketRight:221,Quote:222};
+  text.addEventListener('keydown',event=>{
+    if (event.isComposing || event.repeat) return;
+    pendingKey=/^Key[A-Z]$|^Digit[0-9]$/.test(event.code)?event.code.slice(-1).charCodeAt(0):
+      physical[event.code]||event.keyCode||32;
+  });
+  text.addEventListener('input',()=>{if (!pendingKey) pendingKey=32;});
+  function status() {
+    caption.textContent=document.activeElement===password?'Прикрывает глаза копытцами':
+      document.activeElement===text?'Готов печатать вместе с вами':'Ждёт вас за клавиатурой';
+  }
+  root.addEventListener('focusin',()=>{pendingKey=0;status();});
+  root.addEventListener('focusout',()=>{pendingKey=0;setTimeout(status,0);});
+  password.addEventListener('blur',()=>{password.value='';});
+  atlas.onload=()=>{if (!engine) drawOfflineFrame(0);};
+  start();
+  (async () => {
+    try {
+      const bytes=Uint8Array.from(atob('__WASM__'),c=>c.charCodeAt(0));
+      const {instance}=await WebAssembly.instantiate(bytes,{});
+      const model=instance.exports;
+      model._initialize(); model.pet_init();
+      pixels=new Uint32Array(model.memory.buffer,model.pet_pixels(),width*height);
+      engine=model;
+      paintModel();
+    } catch {drawOfflineFrame(0);}
+  })();
+})();
+</script>
