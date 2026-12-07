@@ -1,9 +1,5 @@
 """Build the physical keyboard, key legends, enamel logo and audio for both platforms."""
-import io
-import math
 import re
-import struct
-import wave
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
@@ -19,19 +15,6 @@ ROWS = [
     ("Caps A S D F G H J K L : ' Enter", [20,65,83,68,70,71,72,74,75,76,186,222,13], [57,0,1,2,3,5,4,38,40,37,41,39,36]),
     ("Shift Z X C V B N M , . / Shift ↑", [160,90,88,67,86,66,78,77,188,190,191,161,38], [56,6,7,8,9,11,45,46,43,47,44,60,126]),
     ("Ctrl ◆ Alt Space Alt ◆ Ctrl ← ↓ →", [162,91,164,32,165,92,163,37,40,39], [59,55,58,49,61,54,62,123,125,124])]
-
-
-def sound():
-    buf=io.BytesIO()
-    with wave.open(buf,"wb") as wav:
-        wav.setparams((1,2,22050,0,"NONE",""))
-        for i in range(17199):
-            t=i/22050
-            env=math.sin(math.pi*t/.78)**2
-            phase=2*math.pi*(165*t+10*t*t)+.85*math.sin(2*math.pi*9*t)
-            v=(math.sin(phase)+.35*math.sin(phase*2)+.18*math.sin(phase*3))*env
-            wav.writeframesraw(struct.pack("<h",round(v*3900)))
-    return buf.getvalue()
 
 
 def build():
@@ -60,7 +43,13 @@ def build():
     (ROOT/"scene"/"layout.h").write_text(header,encoding="ascii")
     with zipfile.ZipFile(BUILD/"goat.zip","w",zipfile.ZIP_DEFLATED) as z:
         z.writestr("keys.txt","\n".join(codes))
-        z.writestr("voice.wav",sound())
+        z.write(ROOT/"art/baby-goat.wav", "voice.wav")
+        z.write(ROOT/"art/audio-credit.txt", "audio-credit.txt")
+        for name in ("pet.json", "spritesheet.webp"):
+            z.write(ROOT/"art/codex"/name, "codex/"+name)
+    with zipfile.ZipFile(BUILD/"ttk-fire-goat.zip","w",zipfile.ZIP_DEFLATED) as z:
+        for name in ("pet.json", "spritesheet.webp"):
+            z.write(ROOT/"art/codex"/name, "ttk-fire-goat/"+name)
 
 if __name__=="__main__":
     build()

@@ -20,6 +20,20 @@ scene=scene
     -I"$scene" -framework AppKit -framework ApplicationServices -framework Carbon \
     Goat.m "$scene/goat.c" "$scene/draw.c" -o "$bundle/Contents/MacOS/TTKGoat"
 cp Info.plist "$bundle/Contents/"
+if [[ "${1:-}" == "--release" ]]; then
+    : "${SIGNING_IDENTITY:?Укажите Developer ID Application в SIGNING_IDENTITY}"
+    : "${NOTARY_PROFILE:?Укажите профиль связки ключей в NOTARY_PROFILE}"
+    /usr/bin/codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$bundle"
+    /usr/bin/codesign --verify --strict "$bundle"
+    /usr/bin/ditto -c -k --keepParent "$bundle" "$stage/submission.zip"
+    /usr/bin/xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+    /usr/bin/xcrun stapler staple "$bundle"
+    /usr/bin/xcrun stapler validate "$bundle"
+    /usr/sbin/spctl --assess --type execute "$bundle"
+    /usr/bin/ditto -c -k --keepParent "$bundle" "$stage/release.zip"
+    /bin/mv "$stage/release.zip" "TTK-Goat-1.0-macOS.zip"
+    exit 0
+fi
 /usr/bin/codesign --force --sign - "$bundle"
 mkdir -p "$HOME/Applications"
 /usr/bin/ditto "$bundle" "$app"

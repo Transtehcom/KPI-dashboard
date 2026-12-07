@@ -108,8 +108,18 @@ static BOOL passwordField(AXUIElementRef system) {
     self.pet.voice = [[NSSound alloc] initWithContentsOfFile:[assets stringByAppendingPathComponent:@"voice.wav"] byReference:NO];
     NSMenu *menu = [[NSMenu alloc] init];
     [menu addItemWithTitle:@"Поиск в интернете" action:@selector(searchWeb:) keyEquivalent:@""].target = self;
+    for (NSArray *link in @[@[@"Битрикс24",@"https://crm.transtehcom.ru/"],
+                            @[@"Календарь Битрикса",@"https://crm.transtehcom.ru/calendar/"]]) {
+        NSMenuItem *item = [menu addItemWithTitle:link[0] action:@selector(openLink:) keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = [NSURL URLWithString:link[1]];
+    }
+    [menu addItemWithTitle:@"Калькулятор" action:@selector(openCalculator:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Добавить в Codex" action:@selector(installCodexPet:) keyEquivalent:@""].target = self;
+    [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *sound = [menu addItemWithTitle:@"Звук" action:@selector(sound:) keyEquivalent:@""];
     sound.target = self; sound.state = NSControlStateValueOn;
+    sound.toolTip = @"Baby Goat Bleating · OBXJohn (Freesound) · CC BY 4.0 · моно, уровень и плавные края";
     NSMenuItem *access = [menu addItemWithTitle:@"Разрешения для клавиатуры…" action:@selector(access:) keyEquivalent:@""];
     access.target = self;
     [menu addItem:NSMenuItem.separatorItem];
@@ -119,21 +129,75 @@ static BOOL passwordField(AXUIElementRef system) {
     [self.window orderFrontRegardless];
     [NSTimer scheduledTimerWithTimeInterval:0.024 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
 }
+- (void)openLink:(NSMenuItem *)item {
+    if (![NSWorkspace.sharedWorkspace openURL:item.representedObject]) NSBeep();
+}
+- (void)installCodexPet:(id)sender {
+    NSString *home = NSProcessInfo.processInfo.environment[@"CODEX_HOME"];
+    if (!home.length) home = [NSHomeDirectory() stringByAppendingPathComponent:@".codex"];
+    NSString *parent = [home stringByAppendingPathComponent:@"pets"];
+    NSString *target = [parent stringByAppendingPathComponent:@"ttk-fire-goat"];
+    NSString *source = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"codex"];
+    NSString *stage = [parent stringByAppendingPathComponent:[@".ttk-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSError *error = nil;
+    BOOL installed = [fm contentsEqualAtPath:source andPath:target];
+    if (!installed && [fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:&error]
+        && [fm copyItemAtPath:source toPath:stage error:&error])
+        installed = [fm moveItemAtPath:stage toPath:target error:&error];
+    [fm removeItemAtPath:stage error:nil];
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = installed ? @"Козлёнок добавлен" : @"Не удалось добавить козлёнка";
+    alert.informativeText = installed ? @"Откройте настройки питомцев в Codex и выберите «Огненный козлёнок»." : error.localizedDescription;
+    [alert runModal];
+}
+- (void)openCalculator:(id)sender {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    NSURL *app = [workspace URLForApplicationWithBundleIdentifier:@"com.apple.calculator"];
+    if (app) [workspace openApplicationAtURL:app configuration:NSWorkspaceOpenConfiguration.configuration
+                        completionHandler:nil];
+    else NSBeep();
+}
+- (void)chooseProvider:(NSPopUpButton *)picker {
+    NSString *choice = picker.selectedItem.representedObject;
+    if (choice) [NSUserDefaults.standardUserDefaults setObject:choice forKey:@"SearchProvider"];
+}
 - (void)searchWeb:(id)sender {
     NSAlert *prompt = [[NSAlert alloc] init];
     prompt.messageText = @"Поиск в интернете";
-    prompt.informativeText = @"Запрос для Яндекса";
+    prompt.informativeText = @"Выберите поисковую систему и введите запрос.";
     NSSearchField *field = [[NSSearchField alloc] initWithFrame:NSMakeRect(0,0,300,26)];
-    prompt.accessoryView = field;
+    field.placeholderString = @"Поисковый запрос";
+    NSDictionary *providers = @{@"Google":@"https://www.google.com/search?q=",
+                                @"DuckDuckGo":@"https://duckduckgo.com/?q=",
+                                @"Bing":@"https://www.bing.com/search?q="};
+    NSPopUpButton *picker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,36,300,28) pullsDown:NO];
+    [picker addItemWithTitle:@"Выберите поисковую систему"];
+    for (NSString *name in @[@"Google",@"DuckDuckGo",@"Bing"]) {
+        [picker addItemWithTitle:name];
+        picker.lastItem.representedObject = name;
+    }
+    picker.target = self;
+    picker.action = @selector(chooseProvider:);
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"SearchProvider"];
+    if (saved && providers[saved]) [picker selectItemWithTitle:saved];
+    NSView *controls = [[NSView alloc] initWithFrame:NSMakeRect(0,0,300,64)];
+    [controls addSubview:picker]; [controls addSubview:field];
+    prompt.accessoryView = controls;
     [prompt addButtonWithTitle:@"Найти"];
     [prompt addButtonWithTitle:@"Отмена"];
-    prompt.window.initialFirstResponder = field;
+    prompt.window.initialFirstResponder = picker.selectedItem.representedObject ? (NSView *)field : picker;
     [NSApp activateIgnoringOtherApps:YES];
-    if ([prompt runModal] != NSAlertFirstButtonReturn) return;
-    NSString *query = [field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!query.length) return;
+    NSString *query, *address;
+    do {
+        if ([prompt runModal] != NSAlertFirstButtonReturn) return;
+        query = [field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *choice = picker.selectedItem.representedObject;
+        address = choice ? providers[choice] : nil;
+        if (!address || !query.length) NSBeep();
+    } while (!address || !query.length);
     NSString *encoded = [query stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet];
-    NSURL *url = [NSURL URLWithString:[@"https://yandex.ru/search/?text=" stringByAppendingString:encoded]];
+    NSURL *url = [NSURL URLWithString:[address stringByAppendingString:encoded]];
     if (![NSWorkspace.sharedWorkspace openURL:url]) NSBeep();
 }
 - (void)sound:(NSMenuItem *)item {

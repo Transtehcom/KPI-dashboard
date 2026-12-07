@@ -64,6 +64,7 @@ def build():
                     SCENE/"goat.c",SCENE/"draw.c","-o",wasm],check=True,
                    env={**os.environ,"ZIG_GLOBAL_CACHE_DIR":str(BUILD/"zig-cache")})
     fragment = Path(__file__).with_name("preview.html").read_text(encoding="utf-8")
+    fragment = fragment.replace("__CODEX_PET__",data_url("application/zip",(BUILD/"ttk-fire-goat.zip").read_bytes()))
     fragment = fragment.replace("__LOGO__",data_url("image/svg+xml",(ROOT/"art/ttk.svg").read_bytes()))
     fragment = fragment.replace("__WASM__",base64.b64encode(wasm.read_bytes()).decode("ascii"))
     fragment = fragment.replace("__ATLAS__",data_url("image/webp",fallback_atlas()))
@@ -77,7 +78,8 @@ def build():
 <style>html{background:#e8e4dc}body{margin:0;min-height:100vh;display:grid;align-content:center;padding:clamp(8px,4vw,48px);box-sizing:border-box}</style>
 </head><body>"""
     end = "<noscript>Для показа анимации откройте файл в браузере с включённым JavaScript.</noscript></body></html>"
-    (BUILD/"TTK-Goat-Demo.html").write_text(head+fragment+end,encoding="utf-8")
+    for name in ("TTK-Goat.html","TTK-Goat-Demo.html"):
+        (BUILD/name).write_text(head+fragment+end,encoding="utf-8")
 
 
 if __name__=="__main__":

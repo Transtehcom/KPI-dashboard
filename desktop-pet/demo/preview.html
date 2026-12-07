@@ -1,9 +1,10 @@
-<section id="ttk-goat-demo" lang="ru" aria-label="Интерактивный предпоказ новогоднего питомца">
+<section id="ttk-goat-demo" lang="ru" aria-label="Новогодний питомец Транстехкома">
   <header class="pet-brand"><img src="__LOGO__" width="31" height="22" alt="">Транстехком</header>
   <div class="pet-layout">
     <div class="pet-copy">
       <h1>Огненный <br>козлёнок</h1>
-      <p>Новогодний питомец печатает вместе с вами. Проведите курсором по его голове, чтобы погладить.</p>
+      <p>Нажмите на козлёнка, чтобы открыть рабочее меню. Проведите курсором по его голове, чтобы погладить.</p>
+      <details class="pet-reactions"><summary>Попробовать реакции козлёнка</summary>
       <label>Попробуйте напечатать
         <input class="pet-text" type="text" placeholder="Например, «С Новым годом!»" maxlength="160" autocomplete="off">
       </label>
@@ -11,6 +12,8 @@
         <input class="pet-secret" type="password" placeholder="Любые вымышленные символы" maxlength="48" autocomplete="off" spellcheck="false" aria-describedby="ttk-password-hint">
       </label>
       <p id="ttk-password-hint" class="pet-hint">Щёлкните в поле пароля — козлёнок прикроет глаза. Вернитесь в строку выше, и он снова посмотрит на вас.</p>
+      <p class="pet-hint">Голос козлёнка записал <a href="https://freesound.org/people/OBXJohn/sounds/266616/" target="_blank" rel="noopener noreferrer">OBXJohn</a>. Baby Goat Bleating, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Запись сведена в моно, громкость выровнена.</p>
+      </details>
     </div>
     <figure class="pet-stage">
       <button type="button" class="pet-trigger" aria-haspopup="dialog" aria-controls="pet-tools" aria-expanded="false" aria-label="Открыть меню козлёнка"><canvas width="520" height="476" role="img" aria-label="Козлёнок в новогодней шапочке и бирюзовом ошейнике за мини-клавиатурой"></canvas><span>Меню козлёнка</span></button>
@@ -25,26 +28,24 @@
     <button type="button" class="open-search">Поиск в интернете</button>
     <a target="_blank" rel="noopener noreferrer" href="https://crm.transtehcom.ru/">Битрикс24</a>
     <a target="_blank" rel="noopener noreferrer" href="https://crm.transtehcom.ru/calendar/">Календарь Битрикса</a>
-    <button type="button" class="open-ut">1С: Управление торговлей</button>
     <button type="button" class="open-calc">Калькулятор</button>
+    <details class="codex-download"><summary>Добавить в Codex</summary>
+      <p>В настольном козлёнке выберите «Добавить в Codex». Для ручной установки скачайте архив и поместите папку ttk-fire-goat в папку питомцев Codex. Затем выберите «Огненный козлёнок» в настройках питомцев.</p>
+      <a href="__CODEX_PET__" download="ttk-fire-goat.zip">Скачать питомца для Codex</a>
+    </details>
   </div>
-  <form class="pet-search" role="search" action="https://yandex.ru/search/" method="get" target="_blank" rel="noopener noreferrer" hidden>
-    <label>Запрос для Яндекса<input type="search" name="text" maxlength="1024" placeholder="Что найти?" enterkeyhint="search" autocomplete="off" required></label>
-    <button class="ut-primary" type="submit">Найти</button>
+  <form class="pet-search" role="search" method="get" target="_blank" rel="noopener noreferrer" hidden>
+    <label>Поисковая система
+      <select required>
+        <option value="" disabled selected>Выберите один раз</option>
+        <option value="google">Google</option>
+        <option value="duckduckgo">DuckDuckGo</option>
+        <option value="bing">Bing</option>
+      </select>
+    </label>
+    <label>Поисковый запрос<input type="search" name="q" maxlength="1024" placeholder="Что найти?" enterkeyhint="search" autocomplete="off" required></label>
+    <button class="search-submit" type="submit">Найти</button>
   </form>
-  <div class="pet-ut" hidden>
-    <form method="dialog" class="ut-settings">
-      <p>Укажите адрес из рабочего подключения к удалённому столу. Настройки сохраняются в этом браузере.</p>
-      <label>Имя или IP удалённого компьютера<input id="ut-host" required placeholder="Имя компьютера или IP" maxlength="260" autocomplete="off" spellcheck="false"></label>
-      <label>Шлюз RD Gateway, если используется<input id="ut-gateway" placeholder="Адрес шлюза" maxlength="260" autocomplete="off" spellcheck="false"></label>
-      <button class="ut-primary" type="submit">Скачать файл подключения</button>
-    </form>
-    <div class="ut-ready" hidden>
-      <p>Откройте скачанный файл <b>1C-UT.rdp</b>. Войдите в удалённый рабочий стол и выберите в 1С «Управление торговлей».</p>
-      <a class="ut-again" download="1C-UT.rdp">Скачать ещё раз</a>
-      <button class="ut-edit" type="button">Изменить подключение</button>
-    </div>
-  </div>
   <div class="pet-calc" hidden><output aria-label="Результат" aria-live="polite">0</output><div class="calc-keys"></div></div>
 </dialog>
 <style>
@@ -84,7 +85,7 @@
   const voice = new Audio('__VOICE__');
   let audible=false, lastVoice=-2000;
   function playVoice(time) {
-    if (!audible || time-lastVoice<1400) return;
+    if (!audible || time-lastVoice<2200) return;
     lastVoice=time;
     voice.currentTime=0;
     voice.play().catch(()=>{});
@@ -211,14 +212,17 @@
 .calc-keys button {border:1px solid #ddd4c6;border-radius:.6rem;background:#fffcf6;min-height:44px}
 .calc-keys button[data-key="="] {background:#305d54;color:white}
 .calc-keys .wide {grid-column:span 2}
-.pet-ut p {margin:0 0 1rem;line-height:1.5}
-.pet-ut label,.pet-search label {display:block;margin:.9rem 0;font-weight:600}
-.pet-ut input,.pet-search input {width:100%;margin-top:.35rem;padding:.65rem;box-sizing:border-box;font:inherit;border:1px solid #aa9d92;border-radius:.5rem}
-.pet-tools .ut-primary,.pet-ut .ut-edit {display:block;width:100%;padding:.75rem;border-radius:.6rem;border:0}
-.pet-tools .ut-primary {background:#305d54;color:white}
-.pet-ut .ut-edit {margin-top:.8rem;background:#f4eee3}
+.pet-search label {display:block;margin:.9rem 0;font-weight:600}
+.pet-search input,.pet-search select {display:block;width:100%;margin-top:.35rem;padding:.65rem;box-sizing:border-box;font:inherit;color:#322a26;background:#fffdf9;border:1px solid #aa9d92;border-radius:.5rem}
+.pet-tools .search-submit {width:100%;padding:.75rem;border-radius:.6rem;border:0;background:#305d54;color:white}
+.pet-reactions {margin-top:1.25rem}
+.pet-reactions summary {width:fit-content;cursor:pointer;color:#345c56;padding:.5rem 0;font-weight:600}
+.codex-download {margin-top:.65rem}
+.codex-download summary {padding:.75rem 1rem;cursor:pointer}
+.codex-download p {line-height:1.45;margin:.4rem 1rem .75rem}
 
 </style>
+
 <script>
 (() => {
   const trigger = document.querySelector('.pet-trigger');
@@ -227,9 +231,25 @@
   const links = dialog.querySelector('.pet-links');
   const calculator = dialog.querySelector('.pet-calc');
   const openCalc = links.querySelector('.open-calc');
-  const ut = dialog.querySelector('.pet-ut');
   const search = dialog.querySelector('.pet-search');
-  const query = search.elements.namedItem('text');
+  const query = search.elements.namedItem('q');
+  const provider = search.querySelector('select');
+  const providers = new Map([
+    ['google','https://www.google.com/search'],
+    ['duckduckgo','https://duckduckgo.com/'],
+    ['bing','https://www.bing.com/search']
+  ]);
+  const preference = 'ttk-pet-search-provider';
+  try {
+    localStorage.removeItem('ttk-ut-rdp-v1');
+    const saved = localStorage.getItem(preference);
+    if (providers.has(saved)) provider.value = saved;
+  } catch { /* The selection still works for the current page. */ }
+  provider.addEventListener('change', () => {
+    if (!providers.has(provider.value)) return;
+    try { localStorage.setItem(preference, provider.value); } catch {}
+    query.focus();
+  });
   const title = dialog.querySelector('h2');
   const display = calculator.querySelector('output');
   let start, moved;
@@ -253,12 +273,11 @@
     }
     links.hidden = false;
     calculator.hidden = true;
-    ut.hidden = true;
     search.hidden = true;
     title.textContent = 'Меню козлёнка';
     dialog.showModal();
     trigger.setAttribute('aria-expanded','true');
-    links.querySelector('a').focus();
+    links.querySelector('button').focus();
   });
   dialog.addEventListener('close', () => {
     trigger.setAttribute('aria-expanded','false');
@@ -277,10 +296,13 @@
     title.textContent = 'Поиск в интернете';
     query.value = '';
     query.setCustomValidity('');
-    query.focus();
+    (providers.has(provider.value) ? query : provider).focus();
   };
   query.addEventListener('input', () => query.setCustomValidity(''));
   search.addEventListener('submit', event => {
+    const address = providers.get(provider.value);
+    if (!address) { event.preventDefault(); provider.focus(); return; }
+    search.action = address;
     query.value = query.value.trim();
     if (!query.value) {
       event.preventDefault();
@@ -294,69 +316,6 @@
     title.textContent = 'Калькулятор';
     calculator.querySelector('button').focus();
   };
-
-  const settings = ut.querySelector('form');
-  const hostInput = ut.querySelector('#ut-host');
-  const gatewayInput = ut.querySelector('#ut-gateway');
-  const ready = ut.querySelector('.ut-ready');
-  const download = ut.querySelector('a');
-  const storeKey = 'ttk-ut-rdp-v1';
-  let connection;
-  // Only accept a single endpoint. In particular, never interpolate RDP options from a text field.
-  function endpoint(value) {
-    if (typeof value !== 'string' || value.length > 260) return '';
-    const match = /^(\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([0-9]{1,5}))?$/i.exec(value.trim());
-    if (!match || (match[2] && (+match[2] < 1 || +match[2] > 65535))) return '';
-    try { new URL('https://' + match[1]); } catch { return ''; }
-    return match[0];
-  }
-  try {
-    const saved = JSON.parse(localStorage.getItem(storeKey));
-    if (saved && endpoint(saved.host) && (!saved.gateway || endpoint(saved.gateway))) {
-      connection = {host:endpoint(saved.host), gateway:endpoint(saved.gateway)};
-    }
-  } catch { /* Storage is optional in private browsing. */ }
-
-  function editConnection() {
-    ready.hidden = true;
-    settings.hidden = false;
-    hostInput.value = connection?.host || '';
-    gatewayInput.value = connection?.gateway || '';
-    for (const input of [hostInput,gatewayInput]) input.setCustomValidity('');
-    hostInput.focus();
-  }
-  function downloadConnection() {
-    const lines = ['full address:s:' + connection.host, 'authentication level:i:1'];
-    if (connection.gateway) lines.push('gatewayhostname:s:' + connection.gateway, 'gatewayusagemethod:i:1');
-    const bytes = new TextEncoder().encode(lines.join('\r\n')+'\r\n');
-    if (download.href) URL.revokeObjectURL(download.href);
-    download.href = URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
-    settings.hidden = true;
-    ready.hidden = false;
-    download.click();
-    download.focus();
-  }
-  links.querySelector('.open-ut').onclick = () => {
-    links.hidden = true;
-    ut.hidden = false;
-    title.textContent = '1С: Управление торговлей';
-    if (connection) downloadConnection(); else editConnection();
-  };
-  settings.addEventListener('input', event => event.target.setCustomValidity(''));
-  settings.addEventListener('submit', event => {
-    event.preventDefault();
-    for (const input of [hostInput,gatewayInput]) {
-      if (!endpoint(input.value) && (input.required || input.value.trim())) {
-        input.setCustomValidity('Укажите имя компьютера или IP. При необходимости добавьте порт.');
-        input.reportValidity();
-        return;
-      }
-    }
-    connection = {host:endpoint(hostInput.value), gateway:endpoint(gatewayInput.value)};
-    try { localStorage.setItem(storeKey,JSON.stringify(connection)); } catch {}
-    downloadConnection();
-  });
-  ut.querySelector('.ut-edit').onclick = editConnection;
 
   let value = '0', left = null, operator = '', fresh = true;
   const operations = {

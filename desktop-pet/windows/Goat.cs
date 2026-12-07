@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Media;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -14,6 +15,12 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("Огненный козлёнок")]
+[assembly: AssemblyProduct("Огненный козлёнок")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
 
 internal sealed class Goat : Window
 {
@@ -74,7 +81,22 @@ internal sealed class Goat : Window
         var search = new MenuItem { Header = "Поиск в интернете" };
         search.Click += delegate { Dispatcher.BeginInvoke(new Action(SearchWeb)); };
         menu.Items.Add(search);
+        AddAction(menu, "Битрикс24", "https://crm.transtehcom.ru/");
+        AddAction(menu, "Календарь Битрикса", "https://crm.transtehcom.ru/calendar/");
+        AddAction(menu, "Калькулятор", Path.Combine(Environment.SystemDirectory,"calc.exe"));
+        var codex = new MenuItem { Header = "Добавить в Codex" };
+        codex.Click += delegate {
+            try {
+                InstallCodexPet();
+                MessageBox.Show("Откройте настройки питомцев в Codex и выберите «Огненный козлёнок».", "Козлёнок добавлен");
+            } catch (Exception error) {
+                MessageBox.Show("Не удалось добавить козлёнка. " + error.Message, "Codex");
+            }
+        };
+        menu.Items.Add(codex);
+        menu.Items.Add(new Separator());
         var sound = new MenuItem { Header = "Звук", IsCheckable = true, IsChecked = true };
+        sound.ToolTip = "Baby Goat Bleating · OBXJohn (Freesound) · CC BY 4.0 · моно, уровень и плавные края";
         sound.Click += delegate { muted = !sound.IsChecked; if (muted) voice.Stop(); };
         var quit = new MenuItem { Header = "Закрыть питомца" };
         quit.Click += delegate { Close(); };
@@ -97,30 +119,94 @@ internal sealed class Goat : Window
         Closed += delegate { stopping = true; timer.Stop(); voice.Stop(); voice.Dispose(); scene.Dispose(); };
     }
 
+    static void Launch(string target)
+    {
+        try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+        catch (System.ComponentModel.Win32Exception) {
+            MessageBox.Show("Не удалось открыть выбранное приложение.", "Огненный козлёнок");
+        }
+    }
+
+    static void InstallCodexPet()
+    {
+        string home = Environment.GetEnvironmentVariable("CODEX_HOME");
+        if (String.IsNullOrWhiteSpace(home))
+            home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+        string parent = Path.Combine(home, "pets");
+        string destination = Path.Combine(parent, "ttk-fire-goat");
+        string stage = Path.Combine(parent, ".ttk-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        try {
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("goat.zip"))
+            using (var zip = new ZipArchive(stream)) {
+                foreach (string name in new[] {"pet.json", "spritesheet.webp"}) {
+                    using (var input = zip.GetEntry("codex/" + name).Open())
+                    using (var output = File.Create(Path.Combine(stage, name))) input.CopyTo(output);
+                }
+            }
+            if (!Directory.Exists(destination)) { Directory.Move(stage, destination); return; }
+            foreach (string path in Directory.GetFiles(stage)) {
+                var existing = Path.Combine(destination, Path.GetFileName(path));
+                if (!File.Exists(existing) || !File.ReadAllBytes(existing).SequenceEqual(File.ReadAllBytes(path)))
+                    throw new IOException("В папке ttk-fire-goat уже есть другая версия питомца.");
+            }
+        } finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
+    }
+
+    static void AddAction(ContextMenu menu, string title, string target)
+    {
+        var item = new MenuItem { Header = title };
+        item.Click += delegate { Launch(target); };
+        menu.Items.Add(item);
+    }
+
+    static readonly Dictionary<string,string> Providers = new Dictionary<string,string> {
+        {"Google","https://www.google.com/search?q="},
+        {"DuckDuckGo","https://duckduckgo.com/?q="},
+        {"Bing","https://www.bing.com/search?q="}
+    };
+    const string SettingsKey = @"HKEY_CURRENT_USER\Software\Transtehcom\FireGoat";
+    string searchProvider;
+
     void SearchWeb()
     {
         var panel = new StackPanel { Margin = new Thickness(16) };
         var query = new TextBox { MaxLength = 1024, Padding = new Thickness(6) };
+        if (searchProvider == null) {
+            try { searchProvider = Registry.GetValue(SettingsKey,"SearchProvider",null) as string; }
+            catch (System.Security.SecurityException) { }
+        }
+        var provider = new ComboBox { ItemsSource = Providers.Keys, SelectedItem = searchProvider };
         var submit = new Button { Content = "Найти", IsDefault = true, IsEnabled = false,
             Margin = new Thickness(0,12,0,0), Padding = new Thickness(10,4,10,4) };
         var prompt = new Window { Title = "Поиск в интернете", Content = panel, Owner = this,
             Width = 350, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = false };
-        panel.Children.Add(new Label { Content = "Запрос для Яндекса", Target = query });
+        panel.Children.Add(new Label { Content = "Поисковая система", Target = provider });
+        panel.Children.Add(provider);
+        panel.Children.Add(new Label { Content = "Поисковый запрос", Target = query });
         panel.Children.Add(query);
         panel.Children.Add(submit);
-        query.TextChanged += delegate { submit.IsEnabled = !String.IsNullOrWhiteSpace(query.Text); };
+        Action validate = delegate {
+            submit.IsEnabled = provider.SelectedItem != null && !String.IsNullOrWhiteSpace(query.Text);
+        };
+        query.TextChanged += delegate { validate(); };
+        provider.SelectionChanged += delegate {
+            searchProvider = (string)provider.SelectedItem;
+            if (searchProvider != null) {
+                try { Registry.SetValue(SettingsKey,"SearchProvider",searchProvider); }
+                catch (UnauthorizedAccessException) { }
+                catch (System.Security.SecurityException) { }
+            }
+            validate();
+        };
         submit.Click += delegate { prompt.DialogResult = true; };
-        prompt.Loaded += delegate { query.Focus(); };
+        prompt.Loaded += delegate { if (provider.SelectedItem == null) provider.Focus(); else query.Focus(); };
         prompt.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
             if (e.Key == Key.Escape) prompt.DialogResult = false;
         };
         if (prompt.ShowDialog() != true) return;
-        string url = "https://yandex.ru/search/?text=" + Uri.EscapeDataString(query.Text.Trim());
-        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-        catch (System.ComponentModel.Win32Exception) {
-            MessageBox.Show("Не удалось открыть браузер по умолчанию.", "Поиск в интернете");
-        }
+        Launch(Providers[(string)provider.SelectedItem] + Uri.EscapeDataString(query.Text.Trim()));
     }
 
     void WatchFocus()

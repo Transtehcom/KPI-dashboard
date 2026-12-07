@@ -6,7 +6,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/"build"
 scene = sorted((ROOT/"scene").glob("*.h")) + [ROOT/"scene"/n for n in ("draw.c","goat.c")]
 with ZipFile(BUILD/"TTK-Goat-3D-macOS.zip","w") as archive:
-    for path in [*sorted((ROOT/"macos").iterdir()), *scene, ROOT/"README.md", BUILD/"goat.zip"]:
+    host = [ROOT/"macos"/name for name in ("Goat.m","Info.plist","Build and Run.command")]
+    for path in [*host, *scene, ROOT/"README.md", BUILD/"goat.zip"]:
         name = "scene/"+path.name if path in scene else path.name
         entry = ZipInfo("TTK-Goat/"+name)
         entry.create_system = 3

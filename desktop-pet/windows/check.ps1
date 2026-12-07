@@ -15,7 +15,7 @@ $flags = [Reflection.BindingFlags]'Instance,NonPublic'
 $pet = [Activator]::CreateInstance($type,$true)
 $field = $type.GetField('current',$flags)
 $hostWindow = New-Object Windows.Window
-$hostWindow.Title = 'TTK Goat prototype check'
+$hostWindow.Title = 'TTK Goat release check'
 $hostWindow.SizeToContent = 'WidthAndHeight'
 $stack = New-Object Windows.Controls.StackPanel
 $ordinary = New-Object Windows.Controls.TextBox
@@ -37,12 +37,18 @@ try {
     $pet.Show()
     $hostWindow.Show()
     [void]$hostWindow.Activate()
+    $handle = (New-Object Windows.Interop.WindowInteropHelper $hostWindow).Handle
+    $waitForActivation = [Diagnostics.Stopwatch]::StartNew()
+    while ([PetTestKeyboard]::GetForegroundWindow() -ne $handle) {
+        if ($waitForActivation.Elapsed.TotalSeconds -gt 90) { throw 'Test window must be in the foreground.' }
+        $hostWindow.Dispatcher.Invoke([Windows.Threading.DispatcherPriority]::Background,[Action]{})
+        Start-Sleep -Milliseconds 20
+    }
     [void]$secret.Focus()
     if (!$secret.IsKeyboardFocused) { throw 'Test password field did not obtain focus.' }
     Wait-Pose @('hide')
     [void]$ordinary.Focus()
     Wait-Pose @('idle','blink','breathe')
-    $handle = (New-Object Windows.Interop.WindowInteropHelper $hostWindow).Handle
     if ([PetTestKeyboard]::GetForegroundWindow() -ne $handle -or !$ordinary.IsKeyboardFocused) {
         throw 'Test field did not obtain focus.'
     }
