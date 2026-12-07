@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from app.common import connect, db_lock, load_rules, replace_rows
 from app.engine import Engine
@@ -43,3 +44,21 @@ class KpiDecisionApiTest(unittest.TestCase):
         self.user = {"login": "pm", "role": "employee"}
         self.assertEqual(self.post("decision", 1), 403)
         self.assertEqual(self.post("exclusion", True), 403)
+
+    def test_department_kpi_read_access(self):
+        app = self.handler.app
+        self.user = {"login": "viewer", "department": "ОП", "role": "employee"}
+        colleague = {"login": "pm", "position": "pm", "visible": True, "department": "ОП"}
+        def read():
+            return self.handler.api_response("GET", "/api/employee", {"login": "pm"}).code
+        with patch.dict(app.config, employees=[self.user, colleague]), patch.object(app, "employee", return_value={}):
+            self.assertEqual(read(), 403)
+            self.user["view_dept_kpi"] = True
+            self.assertEqual(read(), 200)
+            self.assertEqual(self.post("decision", 1), 403)
+            colleague["visible"] = False
+            self.assertEqual(read(), 403)
+            colleague.update(visible=True, department="ОС")
+            self.assertEqual(read(), 403)
+            self.user["department"] = colleague["department"] = None
+            self.assertEqual(read(), 403)

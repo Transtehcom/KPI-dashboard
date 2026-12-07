@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import re
 
+from .section_access import department_key
 from .common import db_lock
 from .crm_links import object_url
 
@@ -21,6 +22,13 @@ ABSENCE_KINDS = {"vacation": "Отпуск", "sick": "Больничный", "ma
 
 class EmployeeError(ValueError):
     pass
+
+
+def can_view_colleague_kpi(viewer, colleague):
+    department = department_key(viewer.get("department"))
+    return bool(viewer.get("view_dept_kpi") and department and colleague
+                and colleague.get("visible") and colleague.get("position")
+                and department_key(colleague.get("department")) == department)
 
 
 def _from_config(e, rules):
@@ -39,7 +47,7 @@ def _from_config(e, rules):
 def _to_config(r):
     e = {"login": r["login"], "name": r["name"], "role": "manager" if r["admin"] else "employee",
          "department": r["department"], "title": r["title"], "visible": bool(r["visible"]),
-         "listen_dept": bool(r["listen_dept"])}
+         "listen_dept": bool(r["listen_dept"]), "view_dept_kpi": bool(r["view_dept_kpi"])}
     if r["position"]:
         e["position"] = r["position"]
     if r["b24_user_id"]:
@@ -115,6 +123,7 @@ def listing(con, rules):
         has_pwd = {r["login"] for r in con.execute("SELECT login FROM users")}
     for r in rows:
         r["visible"], r["admin"], r["listen_dept"] = bool(r["visible"]), bool(r["admin"]), bool(r["listen_dept"])
+        r["view_dept_kpi"] = bool(r["view_dept_kpi"])
         r["has_password"] = r["login"] in has_pwd
         r["absences"] = json.loads(r["absences"] or "[]")
         r.pop("sort", None)
@@ -165,6 +174,7 @@ def save(con, rules, data, me, is_new, hash_password):
 
     with db_lock():
         exists = con.execute("SELECT * FROM employees WHERE login=?", (login,)).fetchone()
+        view_dept_kpi = int(bool(data.get("view_dept_kpi", exists["view_dept_kpi"] if exists else False)))
         if is_new and exists:
             raise EmployeeError(f"Логин {login} уже занят")
         if not is_new and not exists:
@@ -176,13 +186,13 @@ def save(con, rules, data, me, is_new, hash_password):
         if is_new:
             sort = (con.execute("SELECT MAX(sort) FROM employees").fetchone()[0] or 0) + 1
             con.execute("INSERT INTO employees (login, name, department, title, position, b24_user_id, onec_manager, "
-                        "visible, admin, absences, sort, listen_dept) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "visible, admin, absences, sort, listen_dept, view_dept_kpi) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (login, name, department, title, position, b24, onec, int(visible), int(admin), absences or "[]", sort,
-                         int(listen_dept)))
+                         int(listen_dept), view_dept_kpi))
         else:
             con.execute("UPDATE employees SET name=?, department=?, title=?, position=?, b24_user_id=?, onec_manager=?, "
-                        "visible=?, admin=?, absences=COALESCE(?, absences), listen_dept=? WHERE login=?",
-                        (name, department, title, position, b24, onec, int(visible), int(admin), absences, int(listen_dept), login))
+                        "visible=?, admin=?, absences=COALESCE(?, absences), listen_dept=?, view_dept_kpi=? WHERE login=?",
+                        (name, department, title, position, b24, onec, int(visible), int(admin), absences, int(listen_dept), view_dept_kpi, login))
         if password:
             h, salt = hash_password(password)
             con.execute("INSERT OR REPLACE INTO users (login, pwd_hash, salt) VALUES (?,?,?)", (login, h, salt))

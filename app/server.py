@@ -224,6 +224,11 @@ class App:
             o["login"] == me["login"] for o in mail_credentials.accounts(self.con)))
         # руководителю — все открытые сотрудники, в том числе без KPI (в меню они помечены «KPI не назначен»)
         emps = [e for e in self.config["employees"] if e.get("visible", e.get("role") != "manager")] if is_mgr else [me]
+        visible_sections = list(section_access.SECTIONS) if is_mgr else section_access.visible(self.con, me.get("department"))
+        department_kpi = []
+        if not is_mgr and "kpi" in visible_sections and me.get("view_dept_kpi"):
+            department_kpi = [{"login": e["login"], "name": e["name"], "position": e["position"]} for e in self.config["employees"]
+                              if e["login"] != me["login"] and employees.can_view_colleague_kpi(me, e)]
         cm = current_month()
         last = sync.last_sync(self.con)
         return {
@@ -242,7 +247,8 @@ class App:
                           for k, v in self.rules["positions"].items()},
             "months": [month_add(cm, -k) for k in range(0, 12)],
             "current_month": cm,
-            "visible_sections": (list(section_access.SECTIONS) if is_mgr else section_access.visible(self.con, me.get("department"))) + (["mail"] if own_mail else []),
+            "department_kpi": department_kpi,
+            "visible_sections": visible_sections + (["mail"] if own_mail else []),
             "mode": self.config.get("mode", "demo"),
             "payout_mode": self.rules.get("payout", {}).get("mode", "binary"),
             "criteria_titles": CRITERIA_TITLES,
@@ -1020,7 +1026,7 @@ class Handler(BaseHTTPRequestHandler):
                                                          params=app.config.get("metrics", {}).get("supply")))
                 if path == "/api/kpi-records" and method == "GET":
                     login = q.get("login") or me["login"]
-                    if not is_mgr and login != me["login"]:
+                    if not is_mgr and login != me["login"] and not employees.can_view_colleague_kpi(me, app.user(login)):
                         return JsonResponse({"error": "Нет доступа к дашборду другого сотрудника"}, 403)
                     if not app.engine.employee(login) or not app.engine.employee(login).get("position"):
                         return JsonResponse({"error": "Сотрудник не найден"}, 404)
@@ -1030,7 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise BadRequest(str(e))
                 if path in ("/api/employee", "/api/employee-trend"):
                     login = q.get("login") or me["login"]
-                    if not is_mgr and login != me["login"]:
+                    if not is_mgr and login != me["login"] and not employees.can_view_colleague_kpi(me, app.user(login)):
                         return JsonResponse({"error": "Нет доступа к дашборду другого сотрудника"}, 403)
                     if not app.engine.employee(login) or not app.engine.employee(login).get("position"):
                         return JsonResponse({"error": "Сотрудник не найден"}, 404)

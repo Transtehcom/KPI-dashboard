@@ -379,7 +379,7 @@ CREATE TABLE IF NOT EXISTS help_deliveries (
   sent INTEGER NOT NULL DEFAULT 0, busy INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(sender,request_id));
 CREATE TABLE IF NOT EXISTS employees (
   login TEXT PRIMARY KEY, name TEXT, department TEXT, title TEXT, position TEXT, b24_user_id INTEGER,
-  onec_manager TEXT, visible INTEGER, admin INTEGER, absences TEXT, sort INTEGER, listen_dept INTEGER);
+  onec_manager TEXT, visible INTEGER, admin INTEGER, absences TEXT, sort INTEGER, listen_dept INTEGER, view_dept_kpi INTEGER NOT NULL DEFAULT 0);
 
 -- записи разговоров из телефонии Б24 (app/call_records.py). Не в SYNC_TABLES: синхронизация обновляет сведения
 -- о звонке, но не трогает скачанный файл. id — как у звонка в activities («call» + ID статистики),
@@ -446,7 +446,7 @@ ADDED_COLUMNS = {"activities": [("closed_dt", "TEXT"), ("contact", "TEXT")], "te
                  "crm_deals": [("entity", "TEXT")], "tenders": [("rejected", "INTEGER")],
                  "supply_funnel": [("doc", "TEXT"), ("status", "TEXT"), ("created_at", "TEXT"), ("closed_at", "TEXT"),
                                    ("due_at", "TEXT"), ("order_dt", "TEXT"), ("suppliers", "INTEGER")], "kp": [("doc", "TEXT"), ("ordered", "INTEGER")],
-                 "employees": [("listen_dept", "INTEGER")], "call_analysis": [("secretary", "INTEGER")],
+                 "employees": [("listen_dept", "INTEGER"), ("view_dept_kpi", "INTEGER NOT NULL DEFAULT 0")], "call_analysis": [("secretary", "INTEGER")],
                  "transport_requests": [("history", "TEXT"), ("route", "TEXT"), ("carrier", "TEXT"), ("cost", "REAL"), ("due_at", "TEXT")],
                  "forwarder_orders": [("fact_sum", "REAL"), ("dop", "TEXT"), ("dof", "TEXT"), ("dpp", "TEXT"), ("dfp", "TEXT"),
                                       ("carrier_key", "TEXT"), ("carrier_card", "TEXT")],
