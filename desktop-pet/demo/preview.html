@@ -13,12 +13,40 @@
       <p id="ttk-password-hint" class="pet-hint">Щёлкните в поле пароля — козлёнок прикроет глаза. Вернитесь в строку выше, и он снова посмотрит на вас.</p>
     </div>
     <figure class="pet-stage">
-      <canvas width="520" height="476" role="img" aria-label="Козлёнок в бирюзовом ошейнике за мини-клавиатурой"></canvas>
+      <button type="button" class="pet-trigger" aria-haspopup="dialog" aria-controls="pet-tools" aria-expanded="false" aria-label="Открыть меню козлёнка"><canvas width="520" height="476" role="img" aria-label="Козлёнок в новогодней шапочке и бирюзовом ошейнике за мини-клавиатурой"></canvas><span>Меню козлёнка</span></button>
       <figcaption class="pet-state" aria-live="polite">Ждёт вас за клавиатурой</figcaption>
       <button class="pet-sound" type="button" aria-pressed="false">Включить звук</button>
     </figure>
   </div>
 </section>
+<dialog class="pet-tools" id="pet-tools" aria-labelledby="tools-title">
+  <header><h2 id="tools-title">Меню козлёнка</h2><button class="tools-close" type="button" aria-label="Закрыть">×</button></header>
+  <div class="pet-links">
+    <button type="button" class="open-search">Поиск в интернете</button>
+    <a target="_blank" rel="noopener noreferrer" href="https://crm.transtehcom.ru/">Битрикс24</a>
+    <a target="_blank" rel="noopener noreferrer" href="https://crm.transtehcom.ru/calendar/">Календарь Битрикса</a>
+    <button type="button" class="open-ut">1С: Управление торговлей</button>
+    <button type="button" class="open-calc">Калькулятор</button>
+  </div>
+  <form class="pet-search" role="search" action="https://yandex.ru/search/" method="get" target="_blank" rel="noopener noreferrer" hidden>
+    <label>Запрос для Яндекса<input type="search" name="text" maxlength="1024" placeholder="Что найти?" enterkeyhint="search" autocomplete="off" required></label>
+    <button class="ut-primary" type="submit">Найти</button>
+  </form>
+  <div class="pet-ut" hidden>
+    <form method="dialog" class="ut-settings">
+      <p>Укажите адрес из рабочего подключения к удалённому столу. Настройки сохраняются в этом браузере.</p>
+      <label>Имя или IP удалённого компьютера<input id="ut-host" required placeholder="Имя компьютера или IP" maxlength="260" autocomplete="off" spellcheck="false"></label>
+      <label>Шлюз RD Gateway, если используется<input id="ut-gateway" placeholder="Адрес шлюза" maxlength="260" autocomplete="off" spellcheck="false"></label>
+      <button class="ut-primary" type="submit">Скачать файл подключения</button>
+    </form>
+    <div class="ut-ready" hidden>
+      <p>Откройте скачанный файл <b>1C-UT.rdp</b>. Войдите в удалённый рабочий стол и выберите в 1С «Управление торговлей».</p>
+      <a class="ut-again" download="1C-UT.rdp">Скачать ещё раз</a>
+      <button class="ut-edit" type="button">Изменить подключение</button>
+    </div>
+  </div>
+  <div class="pet-calc" hidden><output aria-label="Результат" aria-live="polite">0</output><div class="calc-keys"></div></div>
+</dialog>
 <style>
 #ttk-goat-demo {container-type:inline-size;box-sizing:border-box;width:100%;max-width:980px;margin:auto;padding:clamp(18px,4%,54px);color:#322a26;background:#f7f3eb;border-radius:20px;font-family:"Segoe UI",system-ui,sans-serif}
 #ttk-goat-demo * {box-sizing:border-box}
@@ -164,4 +192,224 @@
     } catch {drawOfflineFrame(0);}
   })();
 })();
+</script>
+
+<style>
+.pet-trigger {display:block;position:relative;width:100%;padding:0;border:0;background:transparent;color:#365c55;cursor:pointer;font:600 .94rem system-ui,sans-serif}
+.pet-trigger span {display:inline-block;padding:.45rem 1rem;border:1px solid #b5c6bf;border-radius:2rem;background:#fffaf0}
+.pet-trigger:hover span,.pet-trigger:focus-visible span {background:#e2eee8}
+.pet-tools {width:min(21rem,calc(100% - 2rem));padding:1.2rem;background:#fffaf1;color:#322a26;border:1px solid #d5c9b8;border-radius:1.2rem;box-shadow:0 12px 50px #39251f33;font:1rem system-ui,sans-serif}
+.pet-tools::backdrop {background:#31261e55}
+.pet-tools header {display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem}
+.pet-tools h2 {margin:0;font:normal 1.65rem Georgia,serif}
+.pet-tools button,.pet-tools a {font:inherit;color:inherit;cursor:pointer}
+.pet-tools .tools-close {border:0;background:transparent;font-size:1.6rem;width:44px;height:44px}
+.pet-links a,.pet-links button {display:block;width:100%;text-align:left;background:#f4eee3;text-decoration:none;border:0;border-radius:.65rem;padding:.85rem 1rem;margin:.38rem 0}
+.pet-links a:hover,.pet-links button:hover,.calc-keys button:hover {background:#e1eae3}
+.pet-calc output {display:block;text-align:right;padding:.8rem;margin-bottom:.6rem;font:500 1.8rem system-ui,sans-serif;background:#e6eee6;border-radius:.65rem;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.calc-keys {display:grid;grid-template-columns:repeat(4,1fr);gap:.35rem}
+.calc-keys button {border:1px solid #ddd4c6;border-radius:.6rem;background:#fffcf6;min-height:44px}
+.calc-keys button[data-key="="] {background:#305d54;color:white}
+.calc-keys .wide {grid-column:span 2}
+.pet-ut p {margin:0 0 1rem;line-height:1.5}
+.pet-ut label,.pet-search label {display:block;margin:.9rem 0;font-weight:600}
+.pet-ut input,.pet-search input {width:100%;margin-top:.35rem;padding:.65rem;box-sizing:border-box;font:inherit;border:1px solid #aa9d92;border-radius:.5rem}
+.pet-tools .ut-primary,.pet-ut .ut-edit {display:block;width:100%;padding:.75rem;border-radius:.6rem;border:0}
+.pet-tools .ut-primary {background:#305d54;color:white}
+.pet-ut .ut-edit {margin-top:.8rem;background:#f4eee3}
+
+</style>
+<script>
+(() => {
+  const trigger = document.querySelector('.pet-trigger');
+  const canvas = trigger.querySelector('canvas');
+  const dialog = document.querySelector('.pet-tools');
+  const links = dialog.querySelector('.pet-links');
+  const calculator = dialog.querySelector('.pet-calc');
+  const openCalc = links.querySelector('.open-calc');
+  const ut = dialog.querySelector('.pet-ut');
+  const search = dialog.querySelector('.pet-search');
+  const query = search.elements.namedItem('text');
+  const title = dialog.querySelector('h2');
+  const display = calculator.querySelector('output');
+  let start, moved;
+
+  trigger.addEventListener('pointerdown', event => {
+    start = [event.clientX, event.clientY];
+    moved = false;
+  });
+  trigger.addEventListener('pointermove', event => {
+    if (start && Math.hypot(event.clientX-start[0], event.clientY-start[1]) > 8) moved = true;
+  });
+  trigger.addEventListener('pointercancel', () => {start = null; moved = true;});
+  trigger.addEventListener('click', event => {
+    start = null;
+    if (event.detail && moved) return;
+    if (event.detail && event.target === canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const x = Math.floor((event.clientX - rect.left) * canvas.width / rect.width);
+      const y = Math.floor((event.clientY - rect.top) * canvas.height / rect.height);
+      if (canvas.getContext('2d').getImageData(x,y,1,1).data[3] < 145) return;
+    }
+    links.hidden = false;
+    calculator.hidden = true;
+    ut.hidden = true;
+    search.hidden = true;
+    title.textContent = 'Меню козлёнка';
+    dialog.showModal();
+    trigger.setAttribute('aria-expanded','true');
+    links.querySelector('a').focus();
+  });
+  dialog.addEventListener('close', () => {
+    trigger.setAttribute('aria-expanded','false');
+    trigger.focus({preventScroll:true});
+  });
+  dialog.querySelector('.tools-close').onclick = () => dialog.close();
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const r = dialog.getBoundingClientRect();
+    if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close();
+  });
+  links.querySelectorAll('a').forEach(link => link.addEventListener('click', () => dialog.close()));
+  links.querySelector('.open-search').onclick = () => {
+    links.hidden = true;
+    search.hidden = false;
+    title.textContent = 'Поиск в интернете';
+    query.value = '';
+    query.setCustomValidity('');
+    query.focus();
+  };
+  query.addEventListener('input', () => query.setCustomValidity(''));
+  search.addEventListener('submit', event => {
+    query.value = query.value.trim();
+    if (!query.value) {
+      event.preventDefault();
+      query.setCustomValidity('Введите поисковый запрос.');
+      query.reportValidity();
+    }
+  });
+  openCalc.onclick = () => {
+    links.hidden = true;
+    calculator.hidden = false;
+    title.textContent = 'Калькулятор';
+    calculator.querySelector('button').focus();
+  };
+
+  const settings = ut.querySelector('form');
+  const hostInput = ut.querySelector('#ut-host');
+  const gatewayInput = ut.querySelector('#ut-gateway');
+  const ready = ut.querySelector('.ut-ready');
+  const download = ut.querySelector('a');
+  const storeKey = 'ttk-ut-rdp-v1';
+  let connection;
+  // Only accept a single endpoint. In particular, never interpolate RDP options from a text field.
+  function endpoint(value) {
+    if (typeof value !== 'string' || value.length > 260) return '';
+    const match = /^(\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([0-9]{1,5}))?$/i.exec(value.trim());
+    if (!match || (match[2] && (+match[2] < 1 || +match[2] > 65535))) return '';
+    try { new URL('https://' + match[1]); } catch { return ''; }
+    return match[0];
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(storeKey));
+    if (saved && endpoint(saved.host) && (!saved.gateway || endpoint(saved.gateway))) {
+      connection = {host:endpoint(saved.host), gateway:endpoint(saved.gateway)};
+    }
+  } catch { /* Storage is optional in private browsing. */ }
+
+  function editConnection() {
+    ready.hidden = true;
+    settings.hidden = false;
+    hostInput.value = connection?.host || '';
+    gatewayInput.value = connection?.gateway || '';
+    for (const input of [hostInput,gatewayInput]) input.setCustomValidity('');
+    hostInput.focus();
+  }
+  function downloadConnection() {
+    const lines = ['full address:s:' + connection.host, 'authentication level:i:1'];
+    if (connection.gateway) lines.push('gatewayhostname:s:' + connection.gateway, 'gatewayusagemethod:i:1');
+    const bytes = new TextEncoder().encode(lines.join('\r\n')+'\r\n');
+    if (download.href) URL.revokeObjectURL(download.href);
+    download.href = URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+    settings.hidden = true;
+    ready.hidden = false;
+    download.click();
+    download.focus();
+  }
+  links.querySelector('.open-ut').onclick = () => {
+    links.hidden = true;
+    ut.hidden = false;
+    title.textContent = '1С: Управление торговлей';
+    if (connection) downloadConnection(); else editConnection();
+  };
+  settings.addEventListener('input', event => event.target.setCustomValidity(''));
+  settings.addEventListener('submit', event => {
+    event.preventDefault();
+    for (const input of [hostInput,gatewayInput]) {
+      if (!endpoint(input.value) && (input.required || input.value.trim())) {
+        input.setCustomValidity('Укажите имя компьютера или IP. При необходимости добавьте порт.');
+        input.reportValidity();
+        return;
+      }
+    }
+    connection = {host:endpoint(hostInput.value), gateway:endpoint(gatewayInput.value)};
+    try { localStorage.setItem(storeKey,JSON.stringify(connection)); } catch {}
+    downloadConnection();
+  });
+  ut.querySelector('.ut-edit').onclick = editConnection;
+
+  let value = '0', left = null, operator = '', fresh = true;
+  const operations = {
+    '+': (a,b) => a+b, '-': (a,b) => a-b,
+    '*': (a,b) => a*b, '/': (a,b) => a/b
+  };
+  function calculate(key) {
+    if (key === 'C' || (value === 'Ошибка' && /^[0-9.]$/.test(key))) {
+      value = '0'; left = null; operator = ''; fresh = true;
+    }
+    if (/^[0-9.]$/.test(key)) {
+      if (fresh) value = '0';
+      fresh = false;
+      if (key === '.') { if (!value.includes('.')) value += '.'; }
+      else if (value === '0') value = key;
+      else if (value.length < 14) value += key;
+    } else if (key === 'Backspace' && !fresh) {
+      value = value.slice(0,-1) || '0';
+    } else if ((operations[key] || key === '=') && value !== 'Ошибка') {
+      if (operator && (!fresh || key === '=')) {
+        const result = operations[operator](left, Number(value));
+        value = Number.isFinite(result) ? String(Number(result.toPrecision(12))) : 'Ошибка';
+      }
+      operator = key === '=' || value === 'Ошибка' ? '' : key;
+      left = operator ? Number(value) : null;
+      fresh = true;
+    }
+    display.textContent = value.replace('.', ',');
+  }
+  const keys = calculator.querySelector('.calc-keys');
+  const labels = {'C':'Сброс',Backspace:'⌫','/':'÷','*':'×','-':'−','.':','};
+  for (const key of ['C','Backspace','/','7','8','9','*','4','5','6','-','1','2','3','+','0','.','=']) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.key = key;
+    button.textContent = labels[key] || key;
+    if (key === 'C' || key === '0') button.className = 'wide';
+    if (key === 'Backspace') button.setAttribute('aria-label','Удалить цифру');
+    keys.append(button);
+  }
+  keys.onclick = event => {
+    const key = event.target.closest('button')?.dataset.key;
+    if (key) calculate(key);
+  };
+  dialog.addEventListener('keydown', event => {
+    if (calculator.hidden || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'Enter' && event.target.closest('.tools-close')) return;
+    const key = ({',':'.',Enter:'=',Delete:'C'})[event.key] || event.key;
+    if (/^[0-9.+*/=\-]$/.test(key) || key === 'Backspace' || key === 'C') {
+      event.preventDefault();
+      calculate(key);
+    }
+  });
+})();
+
 </script>

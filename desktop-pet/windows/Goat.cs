@@ -71,6 +71,9 @@ internal sealed class Goat : Window
             SetWindowLong(handle,-20,GetWindowLong(handle,-20) | 0x08000000 | 0x80);
         };
         var menu = new ContextMenu();
+        var search = new MenuItem { Header = "Поиск в интернете" };
+        search.Click += delegate { Dispatcher.BeginInvoke(new Action(SearchWeb)); };
+        menu.Items.Add(search);
         var sound = new MenuItem { Header = "Звук", IsCheckable = true, IsChecked = true };
         sound.Click += delegate { muted = !sound.IsChecked; if (muted) voice.Stop(); };
         var quit = new MenuItem { Header = "Закрыть питомца" };
@@ -92,6 +95,32 @@ internal sealed class Goat : Window
             worker.Start(); timer.Start();
         };
         Closed += delegate { stopping = true; timer.Stop(); voice.Stop(); voice.Dispose(); scene.Dispose(); };
+    }
+
+    void SearchWeb()
+    {
+        var panel = new StackPanel { Margin = new Thickness(16) };
+        var query = new TextBox { MaxLength = 1024, Padding = new Thickness(6) };
+        var submit = new Button { Content = "Найти", IsDefault = true, IsEnabled = false,
+            Margin = new Thickness(0,12,0,0), Padding = new Thickness(10,4,10,4) };
+        var prompt = new Window { Title = "Поиск в интернете", Content = panel, Owner = this,
+            Width = 350, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, ShowInTaskbar = false };
+        panel.Children.Add(new Label { Content = "Запрос для Яндекса", Target = query });
+        panel.Children.Add(query);
+        panel.Children.Add(submit);
+        query.TextChanged += delegate { submit.IsEnabled = !String.IsNullOrWhiteSpace(query.Text); };
+        submit.Click += delegate { prompt.DialogResult = true; };
+        prompt.Loaded += delegate { query.Focus(); };
+        prompt.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
+            if (e.Key == Key.Escape) prompt.DialogResult = false;
+        };
+        if (prompt.ShowDialog() != true) return;
+        string url = "https://yandex.ru/search/?text=" + Uri.EscapeDataString(query.Text.Trim());
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (System.ComponentModel.Win32Exception) {
+            MessageBox.Show("Не удалось открыть браузер по умолчанию.", "Поиск в интернете");
+        }
     }
 
     void WatchFocus()

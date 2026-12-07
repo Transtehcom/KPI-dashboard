@@ -95,7 +95,27 @@ static void drawEye(int side,float closed){
         thickness[col]=.001f+.006f*arch;
     }
     set_material(MAT_PLAIN);
-    sweep(lashes,thickness,thickness,COLS+1,8,0x713e36,0);
+    sweep(lashes,thickness,thickness,COLS+1,8,0x593746,0);
+    set_parent(head,1);
+}
+static void winterCap(void){
+    // Fit the turned-up cuff around the crown, with the horns emerging behind it.
+    Basis cap=attach(head,v(-.015f,.895f,.057f),.10f,-.04f,-.105f);
+    set_parent(cap,1);
+    set_material(MAT_COAT);
+    V fold[]={v(0,0,0),v(0,.075f,0),v(-.025f,.17f,-.014f),
+              v(-.018f,.26f,-.02f),v(.034f,.352f,-.015f),v(.122f,.408f,0),
+              v(.225f,.413f,.024f),v(.304f,.379f,.06f),v(.363f,.311f,.088f),
+              v(.385f,.231f,.111f)};
+    float width[]={.385f,.39f,.342f,.283f,.202f,.139f,.096f,.074f,.046f,.008f};
+    float depth[]={.335f,.338f,.306f,.25f,.18f,.128f,.090f,.066f,.041f,.008f};
+    sweep(fold,width,depth,N(fold),32,0xc93241,.014f);
+    V cuff[]={v(0,-.045f,.004f),v(0,-.038f,.004f),v(0,-.012f,.004f),
+              v(0,.047f,.004f),v(0,.075f,.004f),v(0,.083f,.004f)};
+    float cw[]={.389f,.423f,.439f,.437f,.417f,.391f};
+    float cd[]={.344f,.367f,.381f,.378f,.361f,.342f};
+    sweep(cuff,cw,cd,N(cuff),32,0xffefd8,.009f);
+    blob(.39f,.207f,.116f,.108f,.113f,.102f,0xfff0d8);
     set_parent(head,1);
 }
 static void face(float closed){
@@ -126,10 +146,7 @@ static void face(float closed){
         lock(v(0,.287f,.608f),v(s*.012f,.254f,.61f),v(s*.050f,.249f,.605f),v(s*.072f,.266f,.589f),.007f,.006f,0x955445);
     }
     lock(v(-.018f,.096f,.248f),v(-.035f,.045f,.243f),v(-.022f,-.008f,.221f),v(-.010f,-.058f,.209f),.054f,.044f,0xf5bd82);
-    // A soft swept tuft sits between the two short horns.
-    set_material(MAT_COAT);
-    lock(v(-.20f,.920f,.045f),v(-.22f,1.04f,.04f),v(-.055f,1.11f,-.04f),v(-.07f,1.14f,-.12f),.100f,.104f,0xdd733e);
-    lock(v(-.16f,.947f,.08f),v(-.10f,1.085f,.14f),v(.06f,1.085f,.03f),v(.13f,1.12f,-.05f),.105f,.088f,0xf5a04d);
+    winterCap();
 }
 static void quad(V a,V b,V c,V d,V n,unsigned col){
     Vertex va={a,n,col},vc={c,n,col};triangle(va,(Vertex){b,n,col},vc);triangle(va,vc,(Vertex){d,n,col});

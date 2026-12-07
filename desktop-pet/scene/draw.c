@@ -6,7 +6,7 @@
 /* Orthographic cameras share one mesh. A depth pass from the key light gives
    the collar, muzzle and fingers contact shadows on the surfaces below. */
 enum { MAX_TRI=90000, SH=512 };
-typedef struct {float x,y,z,u,w,d,r,g,b,texX,texY;} P;
+typedef struct {float x,y,z,u,w,d,r,g,b,texX,texY,light;} P;
 typedef struct {P a,b,c; unsigned char head,textured;} Tri;
 static Tri tris[MAX_TRI];
 static int count,headPart;
@@ -25,7 +25,6 @@ static Basis camera(V dir){
     Basis b=identity(); b.front=unit(dir); b.right=unit(cross(v(0,1,0),b.front)); b.up=cross(b.front,b.right); return b;
 }
 void draw_init(void){
-    bakeMaterials();
     eye=camera(v(.53f,.45f,1));keyLight=unit(v(-.58f,1,.85f));lightCam=camera(keyLight);
     fillLight=unit(v(.9f,.38f,-.5f)); halfVector=unit(add(eye.front,keyLight));
     for(int i=0;i<=32;i++){sn[i]=sinf(2*PI*i/32);cs[i]=cosf(2*PI*i/32);}
@@ -52,16 +51,17 @@ static P project(Vertex a){
     float diff=fmaxf(0,dot(n,keyLight)),rim=fmaxf(0,dot(n,fillLight));
     float spec=fmaxf(0,dot(n,halfVector));spec*=spec;spec*=spec;spec*=spec;spec*=spec;
     float sky=.53f+.13f*n.y;
-    if(material==MAT_COAT || material==MAT_FACE || material==MAT_CHEST){
-        float grazing=1-clamp(dot(eye.front,n),0,1);
-        sky+=.11f*grazing*grazing;
-    }
     unsigned col=a.color;
-    return (P){PET_W*.5f+dot(p,eye.right)*scale,PET_H*.50f-dot(p,eye.up)*scale,dot(p,eye.front),
+    P out=(P){PET_W*.5f+dot(p,eye.right)*scale,PET_H*.50f-dot(p,eye.up)*scale,dot(p,eye.front),
         SH*.5f+dot(p,lightCam.right)*124,SH*.5f-dot(p,lightCam.up)*124,dot(p,lightCam.front),
         ((col>>16)&255)*(sky+.48f*diff+.13f*rim)+22*spec,
         ((col>>8)&255)*(sky+.47f*diff+.20f*rim)+19*spec,
         (col&255)*(sky+.44f*diff+.27f*rim)+17*spec,a.u,a.v};
+    if(material!=MAT_PLAIN){
+        out.r=(col>>16)&255;out.g=(col>>8)&255;out.b=col&255;
+        out.light=dot(n,keyLight);
+    }
+    return out;
 }
 static void emit(P a,P b,P c){if(count<MAX_TRI) tris[count++]=(Tri){a,b,c,headPart,material};}
 void triangle(Vertex a,Vertex b,Vertex c){emit(project(a),project(b),project(c));}
@@ -145,13 +145,23 @@ static void raster(const Tri *t,int pass){
                 int occluded=(shadow[si-2]>limit)+(shadow[si+2]>limit)+(shadow[si+2*SH]>limit)+(shadow[si-2*SH]>limit);
                 shade-=occluded*.062f;
             }
-            int red=(int)clamp(INTERP(r)*shade,0,255),green=(int)clamp(INTERP(g)*shade,0,255),blue=(int)clamp(INTERP(b)*shade,0,255);
+            V color=v(INTERP(r),INTERP(g),INTERP(b));
             if(t->textured){
                 V pigment=surfaceColor(t->textured,INTERP(texX),INTERP(texY));
-                red=(int)clamp(red*pigment.x/255,0,255);
-                green=(int)clamp(green*pigment.y/255,0,255);
-                blue=(int)clamp(blue*pigment.z/255,0,255);
+                color=v(color.x*pigment.x/255,color.y*pigment.y/255,color.z*pigment.z/255);
+                if(t->textured!=MAT_EYE){
+                    // Threshold interpolated light per pixel to keep cel boundaries smooth across triangles.
+                    float light=INTERP(light)-(1-shade)*1.45f;
+                    V shadowInk=v(color.x*.69f+16,color.y*.59f+10,color.z*.75f+19);
+                    V halfTone=v(color.x*.87f+7,color.y*.81f+4,color.z*.87f+8);
+                    V lit=mix(halfTone,color,smooth((light-.26f)/.08f));
+                    color=mix(shadowInk,lit,smooth((light+.22f)/.08f));
+                    color=mix(color,v(255,235,196),.19f*smooth((light-.84f)/.07f));
+                }
+            }else{
+                color=mul(color,shade);
             }
+            int red=(int)clamp(color.x,0,255),green=(int)clamp(color.y,0,255),blue=(int)clamp(color.z,0,255);
             pixels[k]=0xff000000u|(red<<16)|(green<<8)|blue;ids[k]=t->head;
             #undef INTERP
         }
@@ -173,6 +183,19 @@ static RGBA sample(float x,float y){
 static float luma(RGBA c){
     // Include coverage so the outline is detectable even next to transparent black.
     return .299f*c.r+.587f*c.g+.114f*c.b+.35f*c.a;
+}
+static void inkEdges(void){
+    // Ink only foreground folds and the silhouette. Printed key legends keep their native line weight.
+    for(int y=1;y<PET_H-1;y++)for(int x=1;x<PET_W-1;x++){
+        int i=y*PET_W+x;
+        if(depths[i]<-90)continue;
+        float behind=fminf(fminf(depths[i-1],depths[i+1]),fminf(depths[i-PET_W],depths[i+PET_W]));
+        float ink=.72f*smooth((depths[i]-behind-.083f)/.11f);
+        if(ink==0)continue;
+        RGBA c=unpack(pixels[i]);
+        V edge=mix(v(c.r,c.g,c.b),v(100,54,67),ink);
+        pixels[i]=0xff000000u|((unsigned)edge.x<<16)|((unsigned)edge.y<<8)|(unsigned)edge.z;
+    }
 }
 static void antialias(void){
     memcpy(resolved,pixels,sizeof pixels);
@@ -200,7 +223,7 @@ void finish_scene(void){
     for(int i=0;i<PET_W*PET_H;i++)depths[i]=-100;
     for(int i=0;i<SH*SH;i++)shadow[i]=-100;
     for(int p=0;p<2;p++)for(int i=0;i<count;i++)raster(&tris[i],p);
-    antialias();
+    inkEdges();antialias();
 }
 const uint32_t *pet_pixels(void){return resolved;}
 int pet_head_at(int x,int y){return x>=0&&y>=0&&x<PET_W&&y<PET_H&&ids[y*PET_W+x];}

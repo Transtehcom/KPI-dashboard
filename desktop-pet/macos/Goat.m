@@ -107,6 +107,7 @@ static BOOL passwordField(AXUIElementRef system) {
 
     self.pet.voice = [[NSSound alloc] initWithContentsOfFile:[assets stringByAppendingPathComponent:@"voice.wav"] byReference:NO];
     NSMenu *menu = [[NSMenu alloc] init];
+    [menu addItemWithTitle:@"Поиск в интернете" action:@selector(searchWeb:) keyEquivalent:@""].target = self;
     NSMenuItem *sound = [menu addItemWithTitle:@"Звук" action:@selector(sound:) keyEquivalent:@""];
     sound.target = self; sound.state = NSControlStateValueOn;
     NSMenuItem *access = [menu addItemWithTitle:@"Разрешения для клавиатуры…" action:@selector(access:) keyEquivalent:@""];
@@ -117,6 +118,23 @@ static BOOL passwordField(AXUIElementRef system) {
     self.window.contentView = self.pet;
     [self.window orderFrontRegardless];
     [NSTimer scheduledTimerWithTimeInterval:0.024 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+}
+- (void)searchWeb:(id)sender {
+    NSAlert *prompt = [[NSAlert alloc] init];
+    prompt.messageText = @"Поиск в интернете";
+    prompt.informativeText = @"Запрос для Яндекса";
+    NSSearchField *field = [[NSSearchField alloc] initWithFrame:NSMakeRect(0,0,300,26)];
+    prompt.accessoryView = field;
+    [prompt addButtonWithTitle:@"Найти"];
+    [prompt addButtonWithTitle:@"Отмена"];
+    prompt.window.initialFirstResponder = field;
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([prompt runModal] != NSAlertFirstButtonReturn) return;
+    NSString *query = [field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!query.length) return;
+    NSString *encoded = [query stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet];
+    NSURL *url = [NSURL URLWithString:[@"https://yandex.ru/search/?text=" stringByAppendingString:encoded]];
+    if (![NSWorkspace.sharedWorkspace openURL:url]) NSBeep();
 }
 - (void)sound:(NSMenuItem *)item {
     self.pet.muted = !self.pet.muted;
