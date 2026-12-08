@@ -310,22 +310,24 @@ def analyze(t, now, block_tags=(), help_tags=()):
     }
 
 
-def build(con, config, now=None, uids=None, portal=None, dept_titles=None, viewer_login=None):
+def build(con, config, now=None, uids=None, portal=None, dept_titles=None, viewer_login=None, viewer_logins=None):
     """Данные вкладки. uids — показать только этих исполнителей (не руководителю — только он сам);
     dept_titles — полные названия отделов из kpi_rules.json («ОП» → «Отдел продаж (ОП)»)."""
     st = settings(config)
     now = (now or dt.datetime.now(EKB).replace(tzinfo=None)).strftime("%Y-%m-%dT%H:%M:%S")
+    if viewer_login is not None:
+        viewer_logins = {viewer_login}
     team = members(config)
     names = {p["uid"]: p["name"] for p in con.execute("SELECT uid, name FROM task_people")}  # постановщики не из раздела
     names.update({p["uid"]: p["name"] for p in team})
     people = sorted((p for p in team if (uids is None or p["uid"] in uids)
-                     and (viewer_login is None or p["login"] == viewer_login)), key=lambda p: p["name"])
+                     and (viewer_logins is None or p["login"] in viewer_logins)), key=lambda p: p["name"])
     configuration = member_configuration(con, people)
     member_settings = {p["login"]: p for p in configuration}
     shown = {p["uid"] for p in people}
-    if viewer_login is not None:
+    if viewer_logins is not None:
         # A shared Bitrix ID cannot reliably identify the owner of a personal task.
-        shown.difference_update(p["uid"] for p in team if p["login"] != viewer_login)
+        shown.difference_update(p["uid"] for p in team if p["login"] not in viewer_logins)
     director = st["director"] or next((p["uid"] for p in team
                                        if "исполнительный директор" in (p["title"] or "").lower()), None)
     rows = [dict(r) for r in con.execute("SELECT * FROM task_ledger")]
@@ -341,8 +343,8 @@ def build(con, config, now=None, uids=None, portal=None, dept_titles=None, viewe
     tasks.sort(key=lambda t: t["created"] or "", reverse=True)
     documents, onec = _onec_data(con, people)
     dept_titles = dept_titles or {}
-    return {"generated": now, "portal": portal, "has_data": bool(rows if viewer_login is None else tasks or documents), "director": director,
-            "people": [{"uid": p["uid"], "name": p["name"], "position": p["title"],
+    return {"generated": now, "portal": portal, "has_data": bool(rows if viewer_logins is None else tasks or documents), "director": director,
+            "people": [{"uid": p["uid"], "login": p["login"], "name": p["name"], "position": p["title"],
                         "group": member_settings[p["login"]]["group"],
                         "included": member_settings[p["login"]]["included"],
                         "url": object_url(link_config,"user",p["uid"]),

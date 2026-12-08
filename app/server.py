@@ -12,7 +12,7 @@ import re
 import secrets
 import socket
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 import threading
 import time
@@ -27,7 +27,7 @@ from . import tender_followups, daily_calls
 from . import mail_credentials, workmail
 from . import supplier_directory
 from . import supplier_export, gpt_voice, help_requests
-from . import section_access
+from . import section_access, department_reports
 
 from . import money, onec_money, onec_suppliers, sales_panel, b24_calendar, call_analysis, call_records, employees, manual, metrics, sync, transcripts, workload
 from .common import (ROOT, connect, current_month, db_lock, load_config, load_rules, month_add, month_bounds,
@@ -247,6 +247,9 @@ class App:
                           for k, v in self.rules["positions"].items()},
             "months": [month_add(cm, -k) for k in range(0, 12)],
             "current_month": cm,
+            "department_employees": [{"login": e["login"], "name": e["name"], "position": e.get("position")}
+                                     for e in department_reports.roster(me, self.config["employees"])]
+                                    if department_reports.enabled(me) and "workload" in visible_sections else [],
             "department_kpi": department_kpi,
             "visible_sections": visible_sections + (["mail"] if own_mail else []),
             "mode": self.config.get("mode", "demo"),
@@ -259,7 +262,7 @@ class App:
 
     def calendar(self, me, is_mgr, q):
         """Расписание ответственных из «Воронок» на день: login — ключи через запятую (логин или «id:<ID в Б24>»).
-        Сотрудник видит только своё расписание, руководитель — любого."""
+        Учитывает право сотрудника на просмотр отчётов отдела."""
         try:
             day = dt.date.fromisoformat(q.get("date") or dt.date.today().isoformat())
         except ValueError:
@@ -268,15 +271,17 @@ class App:
         if self.config.get("mode", "demo") == "demo" or not cfg.get("webhook") or "ВАШ-ПОРТАЛ" in cfg["webhook"]:
             return {"date": day.isoformat(), "unavailable": "Битрикс24 не подключён — календарь доступен в рабочем режиме"}
         by_login = {e["login"]: e.get("b24_user_id") for e in self.config["employees"]}
-        own = me.get("b24_user_id")
+        viewers = {e["login"] for e in department_reports.roster(me, self.config["employees"])}
+        allowed = {str(uid) for login, uid in by_login.items() if uid and login in viewers}
+        allowed.difference_update(str(uid) for login, uid in by_login.items() if uid and login not in viewers)
         people = []
         for key in [k for k in (q.get("login") or "").split(",") if k][:6]:
             m = re.fullmatch(r"id:(\d+)", key)
             uid = int(m.group(1)) if m else by_login.get(key)
             if not uid:
                 people.append({"key": key, "error": "Нет ID в Битрикс24 — укажите его в разделе «Сотрудники»"})
-            elif not is_mgr and int(uid) != int(own or 0):
-                people.append({"key": key, "error": "Расписание других сотрудников видит только руководитель"})
+            elif not is_mgr and str(uid) not in allowed:
+                people.append({"key": key, "error": "Нет доступа к расписанию сотрудника"})
             else:
                 try:
                     people.append({"key": key, **b24_calendar.day_schedule(cfg, int(uid), day)})
@@ -658,7 +663,7 @@ class Handler(BaseHTTPRequestHandler):
             self.app._operations_cache = cache
         return JsonResponse(cache[key])
 
-    def operations_response(self, method, path, query, body, me):
+    def operations_response(self, method, path, query, body, me, report_con=None, people=None):
         if me.get('role') != 'manager' and method != 'GET':
             return JsonResponse({'error':'Доступно только руководителю'},403)
         app = self.app
@@ -668,17 +673,21 @@ class Handler(BaseHTTPRequestHandler):
         if first > last:
             raise BadRequest('Начало периода позже его конца')
         cutoff = min(dt.datetime.combine(dt.date.fromisoformat(last),dt.time.max),dt.datetime.now())
+        con = report_con if report_con is not None else app.con
+        config = {'employees': people} if people is not None else app.config
         if path == '/api/operations' and method == 'GET':
             kind = query.get('kind') or 'sales'
             if kind not in ('sales','supply'):
                 raise BadRequest('Неизвестная панель')
             employee = query.get('emp') or 'Все'
-            valid_employees = {e['login'] for e in app.config.get('employees',[])}
+            valid_employees = {e['login'] for e in config.get('employees',[])}
             if employee != 'Все' and employee not in valid_employees:
                 raise BadRequest('Сотрудник не найден')
             channel = query.get('channel') or 'Все'
             if channel not in ('Все','Тендеры','Прямые'):
                 raise BadRequest('Неизвестный канал')
+            if report_con is not None:
+                return JsonResponse(operations_views.build(con, config, kind, first, last, employee, channel, now=cutoff))
             with app.lock:
                 config = {'employees': copy.deepcopy(app.config.get('employees', []))}
                 filename = app.con.execute('PRAGMA database_list').fetchone()[2]
@@ -690,20 +699,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.operations_report(reader, config, kind, first, last, employee, channel, cutoff)
         with app.lock:
             identity = str(body.get('request_id') or query.get('request_id') or query.get('id') or '')
-            entity = operations.get_entity(app.con,'onec',identity,cutoff) or operations.get_entity(app.con,'bitrix',identity,cutoff)
+            entity = operations.get_entity(con,'onec',identity,cutoff) or operations.get_entity(con,'bitrix',identity,cutoff)
             if entity is None:
                 return JsonResponse({'error':'Документ не найден в выбранном срезе'},404)
             if path == '/api/operations/price-comparison' and method == 'GET':
                 if entity.get('kind') != 'supply' or entity.get('status') != 'Отработана':
                     raise BadRequest('Выберите отработанную заявку снабжения')
-                operations_views.attach_supply_comparison(app.con, entity, cutoff)
+                operations_views.attach_supply_comparison(con, entity, cutoff)
                 fields = ('name','title','unit','selected_price','currency','previous_price','comparison_note')
                 return JsonResponse({'items': [{key:item.get(key) for key in fields} for item in entity.get('items') or []]})
             if path == '/api/operations/document' and method == 'GET':
-                document = operations_views.document_detail(app.con,app.config,identity,cutoff)
-                versions = [row for row in operations.versions(app.con,entity.get('_source') or 'onec',cutoff) if row['id']==identity]
+                document = operations_views.document_detail(con,config,identity,cutoff)
+                versions = [row for row in operations.versions(con,entity.get('_source') or 'onec',cutoff) if row['id']==identity]
                 history = [{'observed_at':row['_observed_at'],'status':row.get('status'),'due':row.get('due'),'owner':row.get('owner')} for row in versions]
-                events = [event for event in operations.events(app.con,entity.get('_source') or 'onec',cutoff) if event.get('entity_id')==identity]
+                events = [event for event in operations.events(con,entity.get('_source') or 'onec',cutoff) if event.get('entity_id')==identity]
                 return JsonResponse({'document':document,'history':history,'events':events})
             if path == '/api/operations/deadline-approval' and method == 'POST':
                 try:
@@ -717,7 +726,7 @@ class Handler(BaseHTTPRequestHandler):
             if item is None:
                 return JsonResponse({'error':'Позиция документа не найдена'},404)
             if path == '/api/operations/prices' and method == 'GET':
-                history = operations_views.price_history(app.con,{**item,'request_id':identity},cutoff)
+                history = operations_views.price_history(con,{**item,'request_id':identity},cutoff)
                 return JsonResponse({'history':history})
             try:
                 if path == '/api/operations/item-scope' and method == 'POST':
@@ -755,6 +764,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_response(self, method, path, q):
         app = self.app
+        stack = ExitStack()
         try:
             b = self.body() if method == "POST" else {}
             if path == "/api/login" and method == "POST":
@@ -846,6 +856,19 @@ class Handler(BaseHTTPRequestHandler):
                 with app.lock:
                     if section not in section_access.visible(app.con, me.get("department")):
                         return JsonResponse({"error": "Раздел закрыт для вашего отдела"}, 403)
+            people = None
+            report_con = app.con
+            if path in ('/api/metrics', '/api/funnel', '/api/call-funnel', '/api/calendar') and method != 'GET':
+                return JsonResponse({'error': 'Метод недоступен'}, 405)
+            if section in department_reports.SECTIONS and not is_mgr and method == 'GET':
+                people = department_reports.roster(me, app.config['employees'])
+                if section in ('metrics', 'carriers'):
+                    cutoff = None
+                    if path.startswith('/api/operations'):
+                        end = self.date_param(q.get('date_to')) or dt.date.today().isoformat()
+                        cutoff = min(dt.datetime.combine(dt.date.fromisoformat(end), dt.time.max), dt.datetime.now()).isoformat()
+                    with app.lock:
+                        report_con = stack.enter_context(department_reports.reader(app.con, people, section, cutoff))
             if path == "/api/help" and method == "POST":
                 try:
                     help_requests.send(app.con,app.bitrix_bot_service(),me,b)
@@ -878,7 +901,7 @@ class Handler(BaseHTTPRequestHandler):
             if path in ('/api/carriers', '/api/carriers.xlsx') and method == 'GET':
                 from . import carrier_directory
                 with app.lock:
-                    rows = carrier_directory.rows(app.con)
+                    rows = carrier_directory.rows(report_con)
                 if path.endswith('.xlsx'):
                     search = q.get('search', '').strip().casefold()
                     rows = [row for row in rows if search in ' '.join(str(v or '') for v in row).casefold()]
@@ -904,7 +927,7 @@ class Handler(BaseHTTPRequestHandler):
                                      'refreshing': started or supplier_directory.refreshing()})
 
             if path == '/api/operations' or path.startswith('/api/operations/'):
-                return self.operations_response(method,path,q,b,me)
+                return self.operations_response(method,path,q,b,me,report_con if people is not None else None,people)
 
             if path == "/api/calendar":  # расписание из Битрикс24 на день — запрос в Б24 без общей блокировки базы
                 return JsonResponse(app.calendar(me, is_mgr, q))
@@ -982,9 +1005,16 @@ class Handler(BaseHTTPRequestHandler):
                         directions = selected_directions(q.get('directions'))
                     except ValueError as exc:
                         raise BadRequest(str(exc)) from None
+                    roster = sales_staff(app.con)
+                    if people is not None:
+                        logins_in_scope = {e["login"] for e in people}
+                        outside_ids = {str(e["b24_user_id"]) for e in app.config["employees"]
+                                       if e.get("b24_user_id") and e["login"] not in logins_in_scope}
+                        roster = [e for e in roster if e["login"] in logins_in_scope
+                                  and str(e.get("b24_user_id")) not in outside_ids]
                     return JsonResponse(deal_funnel(app.con, app.config, logins, q.get("category"), kind,
-                                                      date_from, date_to, date_field, deps, mode, directions, roster=sales_staff(app.con)))
-                if path == "/api/call-funnel":  # воронка звонков ответственных из «Воронок»: сотрудник — только своя
+                                                      date_from, date_to, date_field, deps, mode, directions, roster=roster))
+                if path == "/api/call-funnel":
                     date_from, date_to = self.date_param(q.get("date_from")), self.date_param(q.get("date_to"))
                     if not date_from and not date_to:  # период не выбран — текущий месяц, как в KPI
                         first, last = month_bounds(current_month())
@@ -998,8 +1028,8 @@ class Handler(BaseHTTPRequestHandler):
                     for key in [k for k in (q.get("login") or "").split(",") if k][:20]:
                         if key not in eligible or not app.engine.employee(key):
                             continue  # ответственный не из дашборда — звонки по нему не выгружаются
-                        if not is_mgr and key != me["login"]:
-                            people.append({"login": key, "error": "Звонки других сотрудников видит только руководитель"})
+                        if not is_mgr and key not in {e["login"] for e in people or [me]}:
+                            people.append({"login": key, "error": "Нет доступа к воронке звонков сотрудника"})
                             continue
                         people.append(app.engine.call_funnel(key, dt.date.fromisoformat(date_from),
                                                              dt.date.fromisoformat(date_to)))
@@ -1013,16 +1043,16 @@ class Handler(BaseHTTPRequestHandler):
                     date_to = self.date_param(q.get("date_to")) or today_.isoformat()
                     if date_from > date_to:
                         raise BadRequest("Начало периода позже его конца")
-                    names = {e["login"]: e["name"] for e in app.config["employees"]}
+                    names = {e["login"]: e["name"] for e in (app.config["employees"] if people is None else people)}
                     if q.get("kind") == "sales":
-                        return JsonResponse(sales_panel.build(app.con, app.sales_team(), channel=q.get("channel") or "Все",
+                        return JsonResponse(sales_panel.build(report_con, {k:v for k,v in app.sales_team().items() if k in names}, channel=q.get("channel") or "Все",
                                                                 emp=q.get("emp") or "Все",
                                                                 portal=portal_origin(app.config)))
                     if q.get("kind") == "logistics":
                         # очередь — по заявкам окна синхронизации: более старые строки в базе не обновляются
                         since = month_bounds(month_add(current_month(), -app.config.get("sync", {}).get("months_back", 6)))[0]
-                        return JsonResponse(metrics.logistics(app.con, names, date_from, date_to, since.isoformat(), today_))
-                    return JsonResponse(metrics.supply(app.con, names, date_from, date_to, today=today_,
+                        return JsonResponse(metrics.logistics(report_con, names, date_from, date_to, since.isoformat(), today_))
+                    return JsonResponse(metrics.supply(report_con, names, date_from, date_to, today=today_,
                                                          params=app.config.get("metrics", {}).get("supply")))
                 if path == "/api/kpi-records" and method == "GET":
                     login = q.get("login") or me["login"]
@@ -1370,9 +1400,9 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         res["list"] = onec_suppliers.suppliers(app.con, date_from, date_to, q.get("search"))
                     return JsonResponse(res)
-                if path == "/api/workload" and method == "GET":  # Temporarily admin-only.
+                if path == "/api/workload" and method == "GET":
                     portal = urlparse(portal_origin(app.config) or "").netloc
-                    data = workload.build(app.con, app.config, viewer_login=None if is_mgr else me["login"],
+                    data = workload.build(app.con, app.config, viewer_logins=None if is_mgr else {e["login"] for e in people or [me]},
                                           portal=portal or None, dept_titles=app.rules.get("departments"))
                     if not is_mgr:
                         data.pop("configuration", None)
@@ -1540,6 +1570,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa
             traceback.print_exc()
             return JsonResponse({"error": f"Ошибка сервера: {e}"}, 500)
+        finally:
+            stack.close()
 
 
 class DashboardHTTPServer(ThreadingHTTPServer):

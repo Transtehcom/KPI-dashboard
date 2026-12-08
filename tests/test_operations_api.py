@@ -21,7 +21,7 @@ class OperationsAPITest(unittest.TestCase):
         self.handler.app=self.app
         self.handler.token=lambda:'fixture'
         self.handler.body=lambda:{}
-        self.today=dt.date.today().isoformat()
+        self.today=(dt.date.today() - dt.timedelta(days=1)).isoformat()
         self.entity={'id':'onec:b:supply:r','kind':'supply','owner':'worker','status':'ВРаботе',
                      'date':self.today,'due':self.today+'T18:00:00','items':[{'id':'row1','name':'Item','offers':[]}]}
         operations.capture(self.con,'onec',[self.entity],[],self.today+'T08:00:00')
@@ -60,6 +60,32 @@ class OperationsAPITest(unittest.TestCase):
         self.user['department'] = 'purchase'
         section_access.save(self.con, 'purchase', [], {'purchase'})
         self.assertEqual(self.request().code, 403)
+
+    def test_personal_department_grant_scopes_reports_and_direct_document_access(self):
+        from app import section_access
+        self.user = self.config['employees'][1]
+        self.user.update(department='ОЛ', view_dept_kpi=True)
+        colleague = {'login': 'colleague', 'department': 'Отдел логистики', 'name': 'Colleague'}
+        self.config['employees'].append(colleague)
+        mine = self.entity
+        shared = dict(mine, id='onec:b:supply:shared', owner='colleague')
+        other = dict(mine, id='onec:b:supply:other', owner='boss')
+        operations.capture(self.con, 'onec', [mine, shared, other], [], self.today+'T08:01:00')
+        self.con.commit()
+        document = lambda row: self.request('/api/operations/document', {'id': row['id']}).code
+        self.assertEqual(document(shared), 403)
+        section_access.save(self.con, 'ОЛ', ['metrics'], {'ОЛ'})
+        report = self.request()
+        self.assertEqual(report.code, 200)
+        self.assertEqual({row['id'] for row in report.data['records']}, {mine['id'], shared['id']})
+        self.assertEqual(document(shared), 200)
+        self.assertEqual(document(other), 404)
+        self.assertEqual(self.request('/api/money').code, 403)
+        self.assertEqual(self.request('/api/suppliers').code, 403)
+        self.assertEqual(self.request('/api/metrics', {'kind':'sales'}, {}).code, 405)
+        self.user['view_dept_kpi'] = False
+        self.assertEqual(document(shared), 404)
+        self.assertEqual(document(mine), 200)
 
     def test_scope_is_audited_and_reason_is_required(self):
         body={'request_id':self.entity['id'],'item_id':'row1','included':False,'reason':''}

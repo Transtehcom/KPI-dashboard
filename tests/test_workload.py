@@ -344,6 +344,15 @@ class OneCWorkloadTest(unittest.TestCase):
         self.assertEqual([t["id"] for t in data["tasks"]], ["1"])
         self.assertEqual([d["emp"] for d in data["documents"]], ["anna"])
         self.assertNotIn("configuration", data)
+        viewer["view_dept_kpi"] = True
+        self.config["employees"][1]["department"] = "Отдел логистики"
+        data = report()
+        self.assertEqual({t["id"] for t in data["tasks"]}, {"1", "2"})
+        self.assertEqual({d["emp"] for d in data["documents"]}, {"anna", "boss"})
+        self.assertNotIn("configuration", data)
+        self.config["employees"][1]["department"] = "ОП"
+        self.assertEqual([t["id"] for t in report()["tasks"]], ["1"])
+        viewer["view_dept_kpi"] = False
         viewer.update(login="unknown")
         self.assertTrue(all(not report()[k] for k in ("people","tasks","documents")))
         viewer.update(login="boss", role="manager")

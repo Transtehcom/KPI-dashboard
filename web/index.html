@@ -1510,9 +1510,10 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   function bindHomeStats(panel, sections) {
     const {me, employees, current_month:month} = state.boot;
     const manager = me.role === "manager";
-    const roster = manager ? (state.boot.home_employees || employees) : employees;
+    const department = state.boot.department_employees || [];
+    const roster = manager ? (state.boot.home_employees || employees) : department.length ? department : employees;
     const choices = roster.some(p => p.login === me.login) ? roster : [me, ...roster];
-    panel.innerHTML = `<h2>Статистика сотрудника</h2>${manager ? `<label>Сотрудник<select>${choices.map(p => `<option value="${esc(p.login)}">${esc(p.name)}</option>`).join("")}</select></label>` : ""}<div data-stats-body></div>`;
+    panel.innerHTML = `<h2>Статистика сотрудника</h2>${manager || department.length > 1 ? `<label>Сотрудник<select>${choices.map(p => `<option value="${esc(p.login)}">${esc(p.name)}</option>`).join("")}</select></label>` : ""}<div data-stats-body></div>`;
     const select = panel.querySelector("select");
     if (select) select.value = me.login;
     let workloadRequest;
@@ -1527,7 +1528,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         body.append(block);
         return block.lastElementChild;
       }
-      if (has("kpi")) {
+      if (has("kpi") && (manager || person.login === me.login || state.boot.department_kpi?.some(e => e.login === person.login))) {
         const target = section("Начислено по KPI · " + esc(mLabel(month)));
         if (!person.position) target.textContent = "KPI не назначен";
         else api(`/api/employee-trend?login=${encodeURIComponent(person.login)}&month=${month}`).then(({trend}) => {
@@ -1538,6 +1539,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           target.innerHTML = `<strong>${value == null ? "—" : rub(value)}</strong><p>Выплаты за шесть месяцев</p><div class="home-bars">${rows.map(r => `<button type="button" data-month="${esc(r.month)}" title="${esc(mLabel(r.month))} · ${r.payout == null ? "Нет данных" : rub(r.payout)}"><i style="height:${Math.max(2, 75 * (r.payout || 0) / max)}px"></i><span>${mShort(r.month)}</span></button>`).join("")}</div>`;
           target.querySelectorAll("[data-month]").forEach(button => button.onclick = () => {
             state.month = button.dataset.month;
+            if (!manager) state.login = person.login;
             location.hash = manager ? "emp-" + person.login : "kpi";
           });
         }).catch(() => target.textContent = "Не удалось загрузить выплаты");
@@ -1548,7 +1550,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         workloadRequest ||= api("/api/workload").catch(error => { workloadRequest = null; throw error; });
         workloadRequest.then(data => {
           if (!target.isConnected) return;
-          const uid = manager ? data.configuration?.members.find(p => p.login === person.login)?.uid : data.people[0]?.uid;
+          const uid = manager ? data.configuration?.members.find(p => p.login === person.login)?.uid : data.people.find(p => p.login === person.login)?.uid;
           const selected = data.people.find(p => p.uid === uid);
           efficiency.innerHTML = (manager ? '<div class="home-eff-modes"><button type="button" class="btn" data-scope="personal"></button><button type="button" class="btn" data-scope="team">Все сотрудники</button></div>' : "") + '<div class="home-efficiency"></div>';
           const draw = team => {
@@ -5739,8 +5741,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       <fieldset><legend>Права</legend><div class="opts">
         <label for="f_admin"><input id="f_admin" type="checkbox" ${e.admin ? "checked" : ""}>Администратор</label>
         <label for="f_listen"><input id="f_listen" type="checkbox" ${e.listen_dept ? "checked" : ""}>Слушает звонки своего отдела</label>
-        <label for="f_dept_kpi"><input id="f_dept_kpi" type="checkbox" ${e.view_dept_kpi ? "checked" : ""}>Видит KPI своего отдела</label></div>
-        <span class="hint">Записи звонков сотрудников с тем же отделом. Администратор слушает все звонки</span></fieldset>
+        <label for="f_dept_kpi"><input id="f_dept_kpi" type="checkbox" ${e.view_dept_kpi ? "checked" : ""}>Видит KPI и отчёты своего отдела</label></div>
+        <span class="hint">Отчёты отдела включают воронки, загрузку и задачи, метрики и перевозчиков в открытых для отдела разделах. Доступ к записям звонков задаётся отдельно.</span></fieldset>
       <label for="f_login">Логин<input id="f_login" type="text" maxlength="32" autocomplete="off" value="${esc(e.login || "")}" ${isNew ? "" : "readonly"}>
         <span class="hint">${isNew ? "Латинские буквы, цифры, точка, дефис" : "Логин после создания не меняется"}</span></label>
       <label for="f_pwd">Пароль<input id="f_pwd" type="password" autocomplete="new-password" placeholder="${isNew ? "не короче 6 символов" : "оставьте пустым, чтобы не менять"}"></label>
