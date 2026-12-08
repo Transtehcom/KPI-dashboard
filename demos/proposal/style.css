@@ -1,0 +1,17 @@
+:root{font:16px/1.5 "Segoe UI",sans-serif;color:#142f40;background:#eff3f3;accent-color:#196453}
+*{box-sizing:border-box}body{margin:0}.wrap{max-width:1000px;margin:auto;padding:0 28px}
+header{background:#112e3c;color:white}.bar,.tools,.inline{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header .bar{min-height:64px}header strong{letter-spacing:.07em}header span{font-size:.84rem;color:#c1d9d4}
+i{background:#b4edaf;color:#12382d;font-style:normal;padding:4px 8px;letter-spacing:-.08em;margin-right:8px}
+main.wrap{padding-top:30px;padding-bottom:60px}.hero{padding:32px 0 24px}.eyebrow,small{font-size:.84rem;color:#4f686c}
+.eyebrow{font-weight:650;letter-spacing:.04em}h1{font-size:clamp(2rem,5vw,3.8rem);line-height:1.07;letter-spacing:-.045em;margin:12px 0}
+h2{line-height:1.2;font-size:1.35rem;margin:0 0 16px}.hero p{color:#45606b}.tools,.inline{justify-content:flex-start}.inline{align-items:flex-end}
+a{color:#116752;text-underline-offset:3px}.button,button{display:inline-block;background:#155e50;color:white;font:inherit;font-weight:600;
+padding:10px 17px;border:none;border-radius:6px;cursor:pointer;text-decoration:none}.button:hover,button:hover{background:#10483d}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);background:#193a49;color:white;border-radius:10px}
+.metrics div{padding:20px}.metrics small{color:#c3dad5}.metrics b{display:block;font-size:1.35rem}
+section{padding:24px;margin-top:16px;background:white;border:1px solid #d5dfdf;border-radius:10px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;margin:0 0 16px}th,td{text-align:right;padding:10px 6px;border-bottom:1px solid #dbe3e3;white-space:nowrap}th{font-size:.83rem;color:#50666c}th:first-child,td:first-child{text-align:left;white-space:normal;min-width:145px}
+label,textarea,select{display:block}label{font-weight:600;margin-bottom:12px}.inline label{margin:0}textarea,select,input{font:inherit;border:1px solid #9aafad;padding:9px;border-radius:5px;margin-top:5px;max-width:100%}
+textarea,input{width:100%}textarea{resize:vertical}ul{padding:0;list-style:none}li{display:grid;gap:4px;border-top:1px solid #dae2e1;padding:12px 0}li span{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer;color:#116752}.notice{background:#d4efd9;padding:12px}
+@media(max-width:650px){.metrics{grid-template-columns:1fr}.metrics div{padding:10px 16px}.wrap{padding:0 14px}section{padding:16px}header .bar{gap:4px;padding-block:8px}.hero{padding-top:20px}}
