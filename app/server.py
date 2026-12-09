@@ -225,6 +225,9 @@ class App:
         # руководителю — все открытые сотрудники, в том числе без KPI (в меню они помечены «KPI не назначен»)
         emps = [e for e in self.config["employees"] if e.get("visible", e.get("role") != "manager")] if is_mgr else [me]
         visible_sections = list(section_access.SECTIONS) if is_mgr else section_access.visible(self.con, me.get("department"))
+        metric_kinds = section_access.metric_kinds(me) if "metrics" in visible_sections else ()
+        if not metric_kinds:
+            visible_sections = [key for key in visible_sections if key != "metrics"]
         department_kpi = []
         if not is_mgr and "kpi" in visible_sections and me.get("view_dept_kpi"):
             department_kpi = [{"login": e["login"], "name": e["name"], "position": e["position"]} for e in self.config["employees"]
@@ -251,6 +254,7 @@ class App:
                                      for e in department_reports.roster(me, self.config["employees"])]
                                     if department_reports.enabled(me) and "workload" in visible_sections else [],
             "department_kpi": department_kpi,
+            "metric_kinds": metric_kinds,
             "visible_sections": visible_sections + (["mail"] if own_mail else []),
             "mode": self.config.get("mode", "demo"),
             "payout_mode": self.rules.get("payout", {}).get("mode", "binary"),
@@ -702,6 +706,10 @@ class Handler(BaseHTTPRequestHandler):
             entity = operations.get_entity(con,'onec',identity,cutoff) or operations.get_entity(con,'bitrix',identity,cutoff)
             if entity is None:
                 return JsonResponse({'error':'Документ не найден в выбранном срезе'},404)
+            if report_con is not None and entity.get('kind') not in operations_views.SALE_KINDS | {'supply'}:
+                sales = operations_views.build(con, config, 'sales', first, last, now=cutoff)
+                if not any(doc['id'] == identity for row in sales['records'] for doc in row.get('documents', [])):
+                    return JsonResponse({'error': 'Документ отсутствует в отчёте продаж'}, 404)
             if path == '/api/operations/price-comparison' and method == 'GET':
                 if entity.get('kind') != 'supply' or entity.get('status') != 'Отработана':
                     raise BadRequest('Выберите отработанную заявку снабжения')
@@ -860,6 +868,15 @@ class Handler(BaseHTTPRequestHandler):
             report_con = app.con
             if path in ('/api/metrics', '/api/funnel', '/api/call-funnel', '/api/calendar') and method != 'GET':
                 return JsonResponse({'error': 'Метод недоступен'}, 405)
+            if section == 'metrics' and not is_mgr:
+                # The operations API supplies Sales and Supply. Logistics uses /api/metrics.
+                kind = 'sales'
+                if path == '/api/metrics':
+                    kind = q.get('kind')
+                elif path == '/api/operations':
+                    kind = q.get('kind') or 'sales'
+                if kind not in section_access.metric_kinds(me):
+                    return JsonResponse({'error': 'Направление метрик закрыто для вашего отдела'}, 403)
             if section in department_reports.SECTIONS and not is_mgr and method == 'GET':
                 people = department_reports.roster(me, app.config['employees'])
                 if section in ('metrics', 'carriers'):

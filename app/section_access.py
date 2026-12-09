@@ -23,6 +23,17 @@ ENDPOINTS = {path: section for section, paths in {
 }.items() for path in paths}
 
 
+def metric_kinds(viewer):
+    if viewer.get('role') == 'manager':
+        return ('sales', 'supply', 'logistics')
+    department = department_key(viewer.get('department'))
+    if department in ('ОП', 'Отдел продаж', 'Отдел продаж (ОП)'):
+        return ('sales',)
+    if department in ('ОС', 'Отдел снабжения', 'Отдел снабжения (ОС)', 'ОЛ'):
+        return ('logistics',)
+    return ()
+
+
 def section_for(path):
     endpoint = path.removeprefix('/api/').split('/')[0]
     return 'gpt' if endpoint.startswith('gpt-') else ENDPOINTS.get(endpoint)

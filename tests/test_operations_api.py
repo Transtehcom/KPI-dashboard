@@ -49,23 +49,23 @@ class OperationsAPITest(unittest.TestCase):
     def test_department_grant_is_read_only_and_revocable(self):
         from app import section_access
         self.user = self.config['employees'][1]
-        self.user['department'] = 'purchase'
-        section_access.save(self.con, 'purchase', ['metrics'], {'purchase'})
-        self.assertEqual(self.request().code, 200)
+        self.user['department'] = 'ОП'
+        section_access.save(self.con, 'ОП', ['metrics'], {'ОП'})
+        self.assertEqual(self.request(query={"kind":"sales"}).code, 200)
         self.assertEqual(self.request('/api/operations/item-scope', body={'request_id': self.entity['id']}).code, 403)
         self.assertEqual(self.request('/api/carriers').code, 403)
         self.assertEqual(self.request('/api/staff', body={'action': 'department-sections'}).code, 403)
         self.user['department'] = 'other'
         self.assertEqual(self.request().code, 403)
-        self.user['department'] = 'purchase'
-        section_access.save(self.con, 'purchase', [], {'purchase'})
+        self.user['department'] = 'ОП'
+        section_access.save(self.con, 'ОП', [], {'ОП'})
         self.assertEqual(self.request().code, 403)
 
     def test_personal_department_grant_scopes_reports_and_direct_document_access(self):
         from app import section_access
         self.user = self.config['employees'][1]
-        self.user.update(department='ОЛ', view_dept_kpi=True)
-        colleague = {'login': 'colleague', 'department': 'Отдел логистики', 'name': 'Colleague'}
+        self.user.update(department='ОП', view_dept_kpi=True)
+        colleague = {'login': 'colleague', 'department': 'ОП', 'name': 'Colleague'}
         self.config['employees'].append(colleague)
         mine = self.entity
         shared = dict(mine, id='onec:b:supply:shared', owner='colleague')
@@ -74,8 +74,8 @@ class OperationsAPITest(unittest.TestCase):
         self.con.commit()
         document = lambda row: self.request('/api/operations/document', {'id': row['id']}).code
         self.assertEqual(document(shared), 403)
-        section_access.save(self.con, 'ОЛ', ['metrics'], {'ОЛ'})
-        report = self.request()
+        section_access.save(self.con, 'ОП', ['metrics'], {'ОП'})
+        report = self.request(query={"kind":"sales"})
         self.assertEqual(report.code, 200)
         self.assertEqual({row['id'] for row in report.data['records']}, {mine['id'], shared['id']})
         self.assertEqual(document(shared), 200)
@@ -86,6 +86,25 @@ class OperationsAPITest(unittest.TestCase):
         self.user['view_dept_kpi'] = False
         self.assertEqual(document(shared), 404)
         self.assertEqual(document(mine), 200)
+
+    def test_metric_directions_require_both_department_and_section(self):
+        from app import section_access
+        self.user = self.config['employees'][1]
+        for department, permitted in [('ОП', 'sales'), ('ОС', 'logistics'),
+                                      ('Отдел логистики', 'logistics'), ('other', None)]:
+            self.user['department'] = department
+            key = section_access.department_key(department)
+            section_access.save(self.con, key, ['metrics'], {key})
+            for kind in ('sales', 'supply', 'logistics'):
+                with self.subTest(department=department, kind=kind):
+                    response = self.request('/api/metrics', {'kind': kind})
+                    self.assertEqual(response.code, 200 if kind == permitted else 403)
+            self.assertEqual(self.request(query={'kind':'supply'}).code, 403)
+            if permitted != 'sales':
+                self.assertEqual(self.request('/api/operations/document', {'id':self.entity['id']}).code, 403)
+        self.user = self.config['employees'][0]
+        for kind in ('sales','supply','logistics'):
+            self.assertEqual(self.request('/api/metrics', {'kind':kind}).code, 200)
 
     def test_scope_is_audited_and_reason_is_required(self):
         body={'request_id':self.entity['id'],'item_id':'row1','included':False,'reason':''}

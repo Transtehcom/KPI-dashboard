@@ -23,6 +23,18 @@ const sections=context.homeSections(true);
 assert.deepEqual(Array.from(sections.find(section=>section.key==='funnel').pages,page=>page.href),['#funnel','#funnel-fact']);
 assert.deepEqual(Array.from(sections.find(section=>section.key==='metrics').pages,page=>page.href),['#metrics-sales','#metrics-supply','#metrics-logistics']);
 assert.deepEqual(Array.from(sections.find(section=>section.key==='suppliers').pages,page=>page.href),['#suppliers','#suppliers?mode=requests','#suppliers?mode=directory']);
+{
+  const saved = context.state.boot;
+  context.state.boot = {me:{role:'employee'}, visible_sections:['metrics'], metric_kinds:['logistics']};
+  const tile = context.homeSections(false)[0];
+  assert.equal(tile.href, '#metrics-logistics');
+  assert.equal(tile.pages, null);
+  vm.runInContext(html.slice(html.indexOf('  const metricsView ='),html.indexOf('  const dur =')),context);
+  context.isFunnelHash = () => false;
+  assert.equal(context.employeeView('metrics-logistics'), 'm-logistics');
+  assert.equal(context.employeeView('metrics-sales'), 'home');
+  context.state.boot = saved;
+}
 const panel={};
 {
   const previous=context.state.boot;
