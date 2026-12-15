@@ -1050,7 +1050,9 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                         people.append(app.engine.call_funnel(key, dt.date.fromisoformat(date_from),
                                                              dt.date.fromisoformat(date_to)))
-                    return JsonResponse({"date_from": date_from, "date_to": date_to, "min_call": app.engine.min_call,
+                    thresholds = {person["min_call"] for person in people if "min_call" in person}
+                    return JsonResponse({"date_from": date_from, "date_to": date_to,
+                                           "min_call": thresholds.pop() if len(thresholds) == 1 else None,
                                            "people": people})
                 if path == "/api/metrics":  # «Метрики»: где сейчас находится работа отдела — только руководителю
                     if q.get("kind") not in ("supply", "logistics", "sales"):

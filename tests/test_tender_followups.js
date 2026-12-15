@@ -44,4 +44,8 @@ assert.ok(funnelPerson.includes('Есть информация о ЛПР'));
 const ordinaryPerson = context.callFunnelPerson({...person, followup_summary: null});
 assert.ok(ordinaryPerson.includes('Зафиксирован след. шаг'));
 assert.ok(!ordinaryPerson.includes('cf-side'));
+const minuteCalls = context.callFunnelPerson({...person, followup_summary: null,
+  steps: [['Входящие и исходящие звонки', 54], ['От 1 мин', 30], ['Не секретарь', 21]]});
+assert.match(minuteCalls, /От 1 мин.*Не секретарь.*<b>21<\/b>/s);
+assert.doesNotMatch(minuteCalls, /ЛПР|след\. шаг|следующий шаг|cf-side|followup-summary/);
 console.log('Tender follow-up summary, admin-only inputs and escaping verified');

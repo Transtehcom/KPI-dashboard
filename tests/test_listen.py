@@ -774,7 +774,43 @@ class ListenTest(unittest.TestCase):
         self.assertEqual(self.get("tender", "/api/call-audio?id=call3")[0], 200)  # без права — только свои
         self.assertEqual(self.get("tender", "/api/call-audio?id=call1")[0], 403)
 
+    def seed_funnel_staff(self):
+        staff = [("pm", "ПМ", "ОП", "Менеджер отдела продаж", 14),
+                 ("tender", "Тендерный", "ОП", "Тендерный специалист", 15),
+                 ("lead", "Ведущий", "ОП", "Ведущий тендерный специалист", 16)]
+        with db_lock(), self.con:
+            self.con.executemany("INSERT INTO employees(login,name,department,title,b24_user_id) VALUES(?,?,?,?,?)", staff)
+
+        def cleanup():
+            with db_lock(), self.con:
+                self.con.executemany("DELETE FROM employees WHERE login=?", [(row[0],) for row in staff])
+        self.addCleanup(cleanup)
+
+    def test_call_funnel_duration_is_scoped_to_the_role_and_period(self):
+        self.seed_funnel_staff()
+        def overview(logins, first, last):
+            path = f"/api/call-funnel?login={logins}&date_from={first}&date_to={last}"
+            status, _, body = self.get("boss", path)
+            self.assertEqual(status, 200)
+            return json.loads(body)
+
+        old = overview("pm,tender", "2026-11-01", "2026-11-30")
+        self.assertEqual(old["min_call"], 120)
+        current = overview("pm,tender", "2026-12-01", "2026-12-31")
+        self.assertEqual(current["min_call"], 60)
+        for person in current["people"]:
+            self.assertFalse(person["require_lpr"])
+            self.assertIsNone(person["followup_summary"])
+            self.assertEqual([s[0] for s in person["steps"]],
+                             ["Входящие и исходящие звонки", "От 1 мин", "Не секретарь"])
+        different = overview("pm,tender,lead", "2027-01-01", "2027-01-31")
+        self.assertIsNone(different["min_call"])
+        self.assertEqual({p["login"]: p["min_call"] for p in different["people"]},
+                         {"pm": 60, "tender": 60, "lead": 120})
+        self.assertIsNone(overview("pm", "2026-11-30", "2026-12-01")["min_call"])
+
     def test_call_funnel_rights(self):
+        self.seed_funnel_staff()
         d = json.loads(self.get("pm", "/api/call-funnel?login=pm,tender,id:77&date_from=2026-10-01&date_to=2026-10-31")[2])
         self.assertEqual([(p["login"], "error" in p) for p in d["people"]], [("pm", False), ("tender", True)])
         d = json.loads(self.get("boss", "/api/call-funnel?login=pm,tender")[2])

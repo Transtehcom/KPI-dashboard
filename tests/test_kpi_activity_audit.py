@@ -1,4 +1,5 @@
 import copy
+import datetime as dt
 import json
 import threading
 import unittest
@@ -7,6 +8,7 @@ import urllib.error
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
+from app import manual, tender_followups
 from app.common import connect, load_rules, replace_rows, db_lock
 from app.engine import Engine
 from app.server import App, Handler, set_password
@@ -32,6 +34,87 @@ class KPIActivityAuditTest(unittest.TestCase):
 
     def states(self, row):
         return {c["key"]: c["state"] for c in row["checks"]}
+
+    def test_december_calls_only_need_a_minute_and_no_secretary(self):
+        # A loaded CRM history must not make these calls wait for a company or a follow-up.
+        tender_followups.store(self.con, [], "2026-11-01")
+        for login, code, number in (("pm", "operational_activity", 4), ("tender", "base_development", 2)):
+            with self.subTest(login=login):
+                day = "2026-12-01"
+                self.put("activities", [
+                    call(1, login, day, duration=59),
+                    {**call(2, login, day, duration=60, lpr=0, next_step=0), "direction": "in"},
+                    call(3, login, day, duration=61, lpr=0, next_step=0),
+                    call(4, login, day, duration=240, secretary=1),
+                    call(5, login, day, duration=240, lpr=1, next_step=0),
+                    {**call(6, login, day), "direction": "missed"},
+                ])
+                audit = self.audit("calls", login, "2026-12")
+                self.assertEqual(audit["fact"], 3)
+                self.assertEqual({r["id"] for r in audit["records"] if r["counted"]},
+                                 {f"c{login}{i}" for i in (2, 3, 5)})
+                self.assertEqual(self.states(self.row(audit, f"c{login}1"))["duration"], "fail")
+                self.assertEqual(self.states(self.row(audit, f"c{login}2"))["duration"], "pass")
+                for record in audit["records"]:
+                    self.assertNotIn("followups", record)
+                    self.assertTrue({"lpr", "next_step"}.isdisjoint(self.states(record)))
+                items = [i for i in self.engine.compute(login, "2026-12")["items"] if i["code"] == code]
+                self.assertEqual([i["n"] for i in items], [number])
+                item = items[0]
+                self.assertEqual(item["components"][0]["fact"], 3)
+                self.assertIsNone(item.get("followup_summary"))
+                self.assertNotRegex(" ".join([item["title"], item["description"], *audit["rules"]]),
+                                    r"ЛПР|[Сс]ледующ\w* шаг|от 2 мин")
+                funnel = self.engine.call_funnel(login, dt.date(2026, 12, 1), dt.date(2026, 12, 31))
+                self.assertEqual(funnel["steps"], [("Входящие и исходящие звонки", 5),
+                                                   ("От 1 мин", 4), ("Не секретарь", 3)])
+                self.assertEqual(funnel["steps"], item["funnel"]["steps"])
+                self.assertIsNone(funnel["followup_summary"])
+                self.assertEqual(funnel["min_call"], 60)
+                self.assertEqual(funnel["result"], 3)
+
+    def test_short_calls_keep_secretary_priority_and_manual_reviews(self):
+        self.put("activities", [call(i, "pm", "2026-12-02", duration=60, lpr=0, next_step=0,
+                                     secretary=int(i in (1, 3))) for i in range(1, 8)])
+        self.con.executemany("INSERT INTO call_analysis(id,version,result,secretary) VALUES (?,5,'{}',?)",
+                             [("cpm1", 0), ("cpm2", 1), ("cpm3", 1)])
+        self.con.executemany("INSERT INTO call_marks VALUES (?,?,'boss','2026-12-02')", [("cpm3", 0), ("cpm4", 1)])
+        manual.set_kpi_decision(self.con, "pm", "2026-12", "operational_activity", "calls", "cpm5", 0, "boss")
+        manual.set_kpi_decision(self.con, "pm", "2026-12", "operational_activity", "calls", "cpm2", 1, "boss")
+        r = self.audit("calls", "pm", "2026-12")
+        self.assertEqual({x["id"] for x in r["records"] if x["review"]["auto"]}, {"cpm3", "cpm5", "cpm6", "cpm7"})
+        self.assertEqual({x["id"] for x in r["records"] if x["counted"]}, {"cpm2", "cpm3", "cpm6", "cpm7"})
+        self.assertEqual(r["fact"], 4)
+
+    def test_minute_calls_preserve_tender_daily_cap_and_replacement_after_exclusion(self):
+        self.put("activities", [call(i, login, "2026-12-03" if i < 3 else "2026-12-04",
+                                     duration=60, contact="CONTACT:7", lpr=0, next_step=0)
+                                for i in (1, 2, 3) for login in ("pm", "tender")])
+        self.assertEqual(self.audit("calls", "pm", "2026-12")["fact"], 3)
+        tender = self.audit("calls", "tender", "2026-12")
+        self.assertEqual(tender["fact"], 2)
+        self.assertTrue(self.row(tender, "ctender2")["duplicate"])
+        manual.set_kpi_exclusion(self.con, "tender", "2026-12", "base_development", "calls", "ctender1", True, "boss")
+        tender = self.audit("calls", "tender", "2026-12")
+        self.assertEqual(tender["fact"], 2)
+        self.assertTrue(self.row(tender, "ctender2")["counted"])
+        self.assertFalse(self.row(tender, "ctender1")["counted"])
+
+    def test_call_funnel_applies_the_rule_in_effect_on_each_day(self):
+        first, last = dt.date(2026, 11, 30), dt.date(2026, 12, 1)
+        for login in ("pm", "tender"):
+            with self.subTest(login=login):
+                self.put("activities", [call(1, login, str(first), duration=60),
+                                        call(2, login, str(first), duration=120, lpr=0),
+                                        call(3, login, str(first), duration=120, next_step=0),
+                                        call(4, login, str(first), duration=120),
+                                        call(5, login, str(last), duration=60, lpr=0, next_step=0)])
+                self.assertEqual(self.audit("calls", login, "2026-11")["fact"], 1)
+                self.assertEqual(self.audit("calls", login, "2026-12")["fact"], 1)
+                mixed = self.engine.call_funnel(login, first, last)
+                self.assertEqual(mixed["result"], 2)
+                self.assertEqual(mixed["steps"][-1][1], 2)
+                self.assertIsNone(mixed["min_call"])
 
     def test_all_calls_and_actual_daily_dedup_are_explained(self):
         rows = [call(0, "tender", "2026-10-05", lpr=0, contact="CONTACT:7"),

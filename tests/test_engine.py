@@ -63,9 +63,6 @@ class EngineTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def params(self, position, code):
-        return next(i["params"] for i in self.rules["positions"][position]["items"] if i["code"] == code)
-
     def conversion_orders(self, emp, count, month, role="sales"):
         self.con.executemany("INSERT OR REPLACE INTO dataset_state VALUES (?,'2026-01-01','2026-12-31','test')",
                              [(name,) for name in ("conversion_orders", "kp", "tenders_1c", "supply_funnel")])
@@ -74,7 +71,9 @@ class EngineTest(unittest.TestCase):
 
     def calc(self, login, code, month, **params):
         e = self.engine.employee(login)
-        return getattr(self.engine, "calc_" + code)(e, self.engine._ctx(month), {**self.params(e["position"], code), **params})
+        items = self.engine.items_for(self.rules["positions"][e["position"]], month)
+        active = next(i["params"] for i in items if i["code"] == code)
+        return getattr(self.engine, "calc_" + code)(e, self.engine._ctx(month), {**active, **params})
 
     def item(self, login, code, month):
         return next(i for i in self.engine.compute(login, month)["items"] if i["code"] == code)
@@ -136,7 +135,9 @@ class EngineTest(unittest.TestCase):
                             self.assertNotIn("RESPONSIBLE_ID", params["filter"])
                             return [activity(OWNER_TYPE_ID="4", OWNER_ID="42", DEADLINE="2099-11-11T16:00:00+05:00" if dated else None)]
                         if method == "voximplant.statistic.get":
-                            return [crm_call(CALL_TYPE="1", CALL_DURATION="180")]
+                            return [crm_call(CALL_TYPE="1", CALL_DURATION="180"),
+                                    crm_call(ID="102", CALL_TYPE="1", CALL_DURATION="60",
+                                             CALL_START_DATE="2026-12-01T10:00:00+05:00")]
                         if method == "crm.lead.list" and "ID" in params["filter"]:
                             return [{"ID": "2414", "TITLE": "Клиент", "COMPANY_ID":"42", "LPR": "Да"}]
                         return []
@@ -147,17 +148,23 @@ class EngineTest(unittest.TestCase):
                     b24._legacy_tenders = mock.Mock(return_value=[])
                     b24._enum_yes = mock.Mock(return_value={})
                     b24.lead_statuses = mock.Mock(return_value={})
-                    rows = b24.fetch({56: login}, dt.date(2026, 11, 1))["activities"]
+                    rows = b24.fetch({56: login}, dt.date(2026, 11, 1),
+                                     call_params=self.engine.call_params)["activities"]
                     self.assertEqual(rows[0]["crm_activity_id"], "100")  # Also retained without a recording.
                     self.assertEqual(rows[0]["next_step"], int(dated))
+                    self.assertEqual(rows[0]["is_lpr"], 1)
+                    self.assertEqual(rows[1]["id"], "call102")
+                    for field in ("is_lpr", "next_step", "next_step_deadline"):
+                        self.assertIsNone(rows[1][field])
                     self.con.execute("DELETE FROM activities")
                     insert(self.con, "activities", rows)
                     funnel = self.engine.call_funnel(login, dt.date(2026, 11, 1), dt.date(2026, 11, 30))
                     self.assertEqual(funnel["result"], int(dated))
                     self.assertTrue(funnel["kpi"].startswith(f"KPI {number}."))
                     self.assertEqual(self.calc(login, code, "2026-11")["components"][0]["fact"], int(dated))
+                    self.assertEqual(self.item(login, code, "2026-12")["components"][0]["fact"], 1)
 
-    def test_sales_and_tender_calls_require_lpr(self):
+    def test_sales_and_tender_calls_required_lpr_before_december_2026(self):
         insert(self.con, "activities", [call(1, "pm", "2026-09-10", lpr=0), call(2, "pm", "2026-09-11", lpr=1),
                                         call(3, "pm", "2026-09-11", secretary=1),
                                         call(4, "tender", "2026-09-10", lpr=0), call(5, "tender", "2026-09-11", lpr=1)])

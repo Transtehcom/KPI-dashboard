@@ -273,7 +273,7 @@ class Bitrix24:
                             **qualify_client(*(company.get(code) for code in resolved))})
         return out
 
-    def fetch(self, employees, date_from, record_employees=None, followup_from=None):
+    def fetch(self, employees, date_from, record_employees=None, followup_from=None, call_params=None):
         """employees: {b24_user_id: login} — сотрудники с KPI. record_employees — те, чьи записи звонков нужны
         разделу «Звонки» (все сотрудники с ID в Б24; по умолчанию — employees). Возвращает словарь таблица → строки."""
         uids = [int(u) for u in employees]
@@ -417,10 +417,16 @@ class Bitrix24:
             etype, eid = c.get("CRM_ENTITY_TYPE"), str(c.get("CRM_ENTITY_ID") or "")
             related = {"CONTACT": contacts, "LEAD": leads_of_calls, "DEAL": deals_of_calls}
             company_id = eid if etype == "COMPANY" else str(related.get(etype, {}).get(eid, {}).get("COMPANY_ID") or "")
-            company_call = {**c, "CRM_ENTITY_TYPE": "COMPANY", "CRM_ENTITY_ID": company_id}
-            steps = [a for a in by_owner.get((4, company_id), []) if is_next_step_for_call(a, company_call)]
-            step_deadline = max((activity_deadline(a) for a in steps), default=None)
-            nxt = int(bool(step_deadline))
+            # Параметры действуют на дату звонка. Данные встреч и лидов обрабатываются отдельно.
+            params = call_params(login, start[:7]) if call_params else {}
+            if not params.get("require_lpr", True):
+                is_lpr = None
+            nxt = step_deadline = None
+            if params.get("require_next_step", True):
+                company_call = {**c, "CRM_ENTITY_TYPE": "COMPANY", "CRM_ENTITY_ID": company_id}
+                steps = [a for a in by_owner.get((4, company_id), []) if is_next_step_for_call(a, company_call)]
+                step_deadline = max((activity_deadline(a) for a in steps), default=None)
+                nxt = int(bool(step_deadline))
             # с кем разговор (contact): сущность CRM, а если звонок не привязан — номер телефона
             rows.append({"id": "call" + str(c["ID"]), "emp": login, "dt": start, "kind": "call", "direction": direction,
                          "duration": int(c.get("CALL_DURATION") or 0), "is_lpr": is_lpr, "secretary": is_secr,

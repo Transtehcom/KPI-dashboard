@@ -132,65 +132,50 @@ def _calls(engine, employee, ctx, item, reviews):
     p, code = item.get("params", {}), item["code"]
     plain = code == "base_development" and p.get("calls_plain", False)
     require_lpr = p.get("require_lpr", True) and not plain
+    require_next_step = p.get("require_next_step", True) and not plain
     unique = code == "base_development" and p.get("one_call_per_contact_day", False)
-    result, _, simple = engine._result_calls(employee["login"], ctx, p.get("require_lpr", True), unique)
-    selected = {r["id"] for r in (simple if plain else result)}
-    if unique:
-        selected = {rid for rid, review in reviews.items() if review["auto"]}
+    selected = {rid for rid, review in reviews.items() if review["auto"]}
     first, last = ctx["first"].isoformat(), ctx["last"].isoformat() + "T23:59:59"
-    rows = engine.q("SELECT * FROM activities WHERE emp=? AND kind='call' AND dt>=? AND dt<=? ORDER BY dt,id",
-                    employee["login"], first, last)
+    rows = engine._activity_rows(employee["login"], ctx, "call")
     engine._mark_secretary(rows)
-    engine.mark_call_next_steps(employee["login"], rows)
-    planned_steps = engine.call_followups_ready(employee["login"])
+    if require_next_step:
+        engine.mark_call_next_steps(employee["login"], rows)
+    planned_steps = require_next_step and engine.call_followups_ready(employee["login"])
     recordings = {r["id"]: r for r in engine.q(
         "SELECT id,phone,crm_activity_id,client_ref FROM call_records WHERE emp=? AND dt>=? AND dt<=?", employee["login"], first, last)}
     phones = {key: row["phone"] for key,row in recordings.items()}
-    minimum = engine.min_call
-    duration_label = f"От {minimum // 60} мин" if minimum % 60 == 0 else f"От {minimum} с"
-    company_lpr = bool(engine.config.get("bitrix24", {}).get("fields", {}).get("company_lpr"))
+    minimum = engine.call_minimum(p)
+    duration_label = engine.call_duration_label(p)
     secretary_since = engine.rules.get("secretary_by_call_analysis_from")
     secretary_extended = bool(secretary_since and ctx["month"] >= secretary_since)
-    secretary_rule = ("Собеседник не должен быть секретарём. Используется отметка руководителя, затем данные CRM и разбора звонка; источник указан у записи."
+    secretary_rule = ("Звонок не засчитывается, если должность контакта в Битрикс24 указывает на секретаря или по расшифровке Codex определил, что разговор был только с секретарём. Ручная отметка руководителя важнее обоих источников."
                       if secretary_extended else "В этом месяце признак секретаря определяется по должности контакта в CRM. Отметки руководителя и автоматического разбора к этому историческому месяцу не применяются.")
     secretary_action = ("Если говорили только с секретарём, выйдите на нужного сотрудника. При ошибочной классификации попросите руководителя проверить отметку собеседника в разделе «Звонки»."
                         if secretary_extended else "Если разговор был с секретарём, выйдите на нужного сотрудника. Для этого исторического месяца проверьте корректность должности контакта в CRM и обновите данные.")
-    lpr_action = ("Уточните ЛПР и заполните подтверждённые сведения в карточке компании, к которой относится звонок, контакт или лид. В этом KPI используется поле ЛПР компании; после исправления обновите данные."
-                  if company_lpr else "Уточните, кто принимает решение, внесите подтверждённые сведения об ЛПР в CRM клиента/контакта и обновите данные. Если собеседник не ЛПР, организуйте контакт с ЛПР.")
     rules = [f"Засчитывается входящий или исходящий звонок продолжительностью не менее {minimum} секунд.",
              secretary_rule]
-    rules += (["Для этого KPI нужна информация об ЛПР: подтверждённые сведения о лице, принимающем решение, в CRM клиента/контакта по действующей настройке."]
-              if require_lpr else ["Информация об ЛПР для этого показателя не обязательна."])
-    if require_lpr and company_lpr:
-        rules.append("Сведения об ЛПР берутся именно из карточки компании, в том числе для звонка её контакту или лиду. Заполните поле ЛПР компании подтверждёнными данными.")
-    if not plain and planned_steps:
+    if require_lpr:
+        company_lpr = bool(engine.config.get("bitrix24", {}).get("fields", {}).get("company_lpr"))
+        lpr_action = ("Уточните ЛПР и заполните подтверждённые сведения в карточке компании, к которой относится звонок, контакт или лид. В этом KPI используется поле ЛПР компании; после исправления обновите данные."
+                      if company_lpr else "Уточните, кто принимает решение, внесите подтверждённые сведения об ЛПР в CRM клиента/контакта и обновите данные. Если собеседник не ЛПР, организуйте контакт с ЛПР.")
+        rules.append("Для этого KPI нужна информация об ЛПР: подтверждённые сведения о лице, принимающем решение, в CRM клиента/контакта по действующей настройке.")
+        if company_lpr:
+            rules.append("Сведения об ЛПР берутся именно из карточки компании, в том числе для звонка её контакту или лиду. Заполните поле ЛПР компании подтверждёнными данными.")
+    if planned_steps:
         rules.extend([
             "Следующий шаг — назначенное дело компании, связанной со звонком, созданное от момента звонка до истечения 24 часов включительно. Универсальное дело «Связаться с клиентом» подходит. Телефонные записи исключаются.",
             "Зачёт дают выполненное дело или открытое дело с указанным непросроченным сроком. Выполненное дело учитывается и после его срока. При числе переносов больше пяти дело исключается из зачёта.",
             "Из нескольких дел достаточно одного подходящего. Один звонок учитывается один раз. В расшифровке выполненное подходящее дело имеет приоритет над открытым.",
             "Счётчик переносов начинается с первого загруженного среза и растёт при замеченном изменении срока. Несколько изменений между обновлениями различить невозможно. Администратор может указать точное число вручную. Последующие замеченные переносы прибавляются к этой корректировке."])
-    elif not plain:
+    elif require_next_step:
         rules.append("Следующий шаг: открытое дело, кроме повторного звонка, в карточке компании, связанной со звонком. Срок дела должен быть указан и не просрочен на текущий момент. Дата создания и ответственный не ограничены; закрытые дела не учитываются.")
-    else:
-        rules.append("В этой версии показателя следующий шаг и ЛПР не обязательны: учитываются звонки нужной длительности не секретарю.")
-    if not plain:
+    if require_next_step:
         rules.append("Задача, привязанная к карточке компании, учитывается как дело по тем же условиям.")
     if unique:
         rules.append("Не более одного подходящего звонка в день одному CRM-контакту/карточке (без карточки — номеру телефона). Сначала проверяются все условия, затем исключаются повторы; неудачный ранний звонок не блокирует более поздний подходящий.")
     records = []
     for r in rows:
         seconds = r["duration"] or 0
-        step_action = "Создайте в карточке связанной компании открытое дело с непросроченным сроком, кроме повторного звонка, либо актуализируйте срок существующего дела. Затем обновите данные."
-        step_detail = "Открытое непросроченное дело в связанной компании найдено." if r["next_step"] else "Открытое непросроченное дело в связанной компании не найдено."
-        if planned_steps:
-            step_action = "Назначьте дело связанной компании в течение 24 часов после звонка и выполните его или сохраните актуальный срок. Проверьте число переносов. Для этого звонка дело, созданное позже окна, зачёт не даст."
-            step_detail = {"completed": "Назначено выполнено.", "open": "Назначено дело не выполнено, срок актуален.",
-                           "overdue": "Назначено просрочено или число переносов больше пяти.",
-                           "unknown": "Для этого звонка требуется обновление данных дел.",
-                           "missing": "Подходящего назначенного дела в течение 24 часов после звонка нет."}.get(r.get("followup_status"), "")
-        row_lpr_action = lpr_action
-        if str(r.get("contact") or "").startswith("DEAL:") and not r["is_lpr"]:
-            row_lpr_action = "Звонок привязан к сделке: текущий источник не определяет ЛПР по этой привязке. Для этого звонка попросите проверить CRM-привязку; для следующих звонков используйте связанную карточку контакта, компании или лида с подтверждёнными сведениями об ЛПР."
         checks = [
             _check("outgoing", "Входящий или исходящий", r["direction"] in ("out", "in"), "Направление: " + ("исходящий" if r["direction"] == "out" else "входящий/другое"),
                    "Для этого показателя нужен входящий или исходящий разговор с клиентом."),
@@ -198,10 +183,24 @@ def _calls(engine, employee, ctx, item, reviews):
                    "Этот разговор короче нормы. Следующий содержательный разговор должен соответствовать порогу; длительность берётся из телефонии."),
             _check("not_secretary", "Не секретарь", not r["secretary"], "Источник признака: " + (r.get("secretary_src") or "данные CRM/телефонии"),
                    secretary_action),
-            _check("lpr", "Есть информация об ЛПР", bool(r["is_lpr"]), "Информация об ЛПР подтверждена в выгрузке." if r["is_lpr"] else "Подтверждения ЛПР в выгрузке нет.",
-                   row_lpr_action, require_lpr),
-            _check("next_step", "Зафиксирован следующий шаг", None if r["next_step"] is None else bool(r["next_step"]), step_detail, step_action, not plain),
         ]
+        if require_lpr:
+            row_lpr_action = lpr_action
+            if str(r.get("contact") or "").startswith("DEAL:") and not r["is_lpr"]:
+                row_lpr_action = "Звонок привязан к сделке: текущий источник не определяет ЛПР по этой привязке. Для этого звонка попросите проверить CRM-привязку; для следующих звонков используйте связанную карточку контакта, компании или лида с подтверждёнными сведениями об ЛПР."
+            checks.append(_check("lpr", "Есть информация об ЛПР", bool(r["is_lpr"]),
+                                 "Информация об ЛПР подтверждена в выгрузке." if r["is_lpr"] else "Подтверждения ЛПР в выгрузке нет.",
+                                 row_lpr_action))
+        if require_next_step:
+            step_action = "Создайте в карточке связанной компании открытое дело с непросроченным сроком, кроме повторного звонка, либо актуализируйте срок существующего дела. Затем обновите данные."
+            step_detail = "Открытое непросроченное дело в связанной компании найдено." if r["next_step"] else "Открытое непросроченное дело в связанной компании не найдено."
+            if planned_steps:
+                step_action = "Назначьте дело связанной компании в течение 24 часов после звонка и выполните его или сохраните актуальный срок. Проверьте число переносов. Для этого звонка дело, созданное позже окна, зачёт не даст."
+                step_detail = {"completed": "Назначено выполнено.", "open": "Назначено дело не выполнено, срок актуален.",
+                               "overdue": "Назначено просрочено или число переносов больше пяти.",
+                               "unknown": "Для этого звонка требуется обновление данных дел.",
+                               "missing": "Подходящего назначенного дела в течение 24 часов после звонка нет."}.get(r.get("followup_status"), "")
+            checks.append(_check("next_step", "Зафиксирован следующий шаг", None if r["next_step"] is None else bool(r["next_step"]), step_detail, step_action))
         eligible = all(c["state"] in ("pass", "na") for c in checks)
         duplicate = bool(unique and eligible and r["id"] not in selected)
         if unique:

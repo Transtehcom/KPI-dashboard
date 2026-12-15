@@ -2,11 +2,13 @@
 import datetime as dt
 import threading
 import traceback
+from functools import lru_cache
 from urllib.error import HTTPError
 
 from . import call_records, demo, employees, manual, workload, task_efficiency, supply_documents
 from .bitrix24 import Bitrix24
 from .common import current_month, db_lock, load_rules, merge_rows, month_add, month_bounds, replace_rows, today
+from .engine import Engine
 from .letters import fetch_letters
 from . import b24_sales_register, onec_money, onec_sales_register, operations, onec_operations, tender_followups
 from . import supplier_directory, onec_workload
@@ -50,7 +52,8 @@ def run(con, config, force_demo=False):
     log = Log()
     status = "ok"
     try:
-        employees.apply(con, config, load_rules())  # сотрудники — из раздела «Сотрудники» (таблица employees)
+        rules = load_rules()
+        employees.apply(con, config, rules)  # сотрудники — из раздела «Сотрудники» (таблица employees)
         if config.get("mode", "demo") == "demo" or force_demo:
             counts = demo.generate(con, config)
             log.append("Демо-данные: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
@@ -103,7 +106,9 @@ def run(con, config, force_demo=False):
                                                ",".join("?" for _ in followup_logins) + ")", followup_logins).fetchone()[0]
                         if earliest:
                             followup_from = min(date_from, dt.date.fromisoformat(earliest[:10]))
-                    data = b24.fetch(by_uid, date_from, record_employees=everyone, followup_from=followup_from)
+                    call_params = lru_cache(maxsize=None)(Engine(con, rules, config).call_params)
+                    data = b24.fetch(by_uid, date_from, record_employees=everyone, followup_from=followup_from,
+                                     call_params=call_params)
                     if config.get("letters_sheet", {}).get("url"):
                         data.pop("kp_letters", None)  # письма с КП берутся из журнала исходящих (ниже)
                     for table, rows in data.items():

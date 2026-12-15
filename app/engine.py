@@ -243,13 +243,21 @@ class Engine:
             elif m.get("ai"):
                 r["secretary"], r["secretary_src"] = 1, "разбор Codex"
 
-    def _result_calls(self, emp, ctx, require_lpr=True, one_per_contact_day=False, rows=None):
-        """Результативные звонки. require_lpr — нужна подтверждённая информация о ЛПР.
-        Возвращает (результативные звонки, воронку отбора, звонки от min_call не секретарю)."""
+    def call_minimum(self, params):
+        return params.get("min_call_seconds", self.min_call)
+
+    def call_duration_label(self, params):
+        seconds = self.call_minimum(params)
+        return f"От {seconds // 60} мин" if seconds % 60 == 0 else f"От {seconds} с"
+
+    def _result_calls(self, emp, ctx, params=None, rows=None):
+        """Отбор, воронка и звонки без дополнительных условий по правилам одного периода."""
+        if params is None:
+            params = self.call_params(emp, ctx["first"].isoformat()[:7])
         if rows is None:
             rows = self._activity_rows(emp, ctx, "call")
         def uniq(rs):  # не больше одного звонка в день на один контакт
-            if not one_per_contact_day:
+            if not params.get("one_call_per_contact_day"):
                 return rs
             seen, out_ = set(), []
             for r in rs:
@@ -259,33 +267,41 @@ class Engine:
                     out_.append(r)
             return out_
         out = [r for r in rows if r["direction"] in ("out", "in")]
-        self.mark_call_next_steps(emp, rows)
-        long_ = [r for r in out if (r["duration"] or 0) >= self.min_call]
+        minimum = self.call_minimum(params)
+        long_ = [r for r in out if (r["duration"] or 0) >= minimum]
         self._mark_secretary(long_)
         not_secr = [r for r in long_ if not r["secretary"]]
-        lpr = [r for r in not_secr if r["is_lpr"]] if require_lpr else not_secr
-        result = [r for r in lpr if r["next_step"]]
-        out, long_, not_secr, lpr, result = map(uniq, (out, long_, not_secr, lpr, result))
-        funnel = [("Входящие и исходящие звонки", len(out)), (f"От {self.min_call // 60} мин", len(long_)),
-                  ("Не секретарь", len(not_secr))]
-        if require_lpr:
-            funnel.append(("Есть информация о ЛПР", len(lpr)))
-        funnel.append(("Зафиксирован след. шаг", len(result)))
-        return result, funnel, not_secr
+        # Повторы убираем только после отбора на каждом этапе. Первый короткий
+        # или неудачный разговор не должен блокировать следующий за тот же день.
+        simple = uniq(not_secr)
+        funnel = [("Входящие и исходящие звонки", len(uniq(out))),
+                  (self.call_duration_label(params), len(uniq(long_))), ("Не секретарь", len(simple))]
+        candidates, result = not_secr, simple
+        if params.get("require_lpr", True):
+            candidates = [r for r in candidates if r["is_lpr"]]
+            result = uniq(candidates)
+            funnel.append(("Есть информация о ЛПР", len(result)))
+        if params.get("require_next_step", True):
+            self.mark_call_next_steps(emp, rows)
+            result = uniq([r for r in candidates if r["next_step"]])
+            funnel.append(("Зафиксирован след. шаг", len(result)))
+        return result, funnel, simple
 
     def _activity_rows(self, emp, ctx, kind):
         return self.q("SELECT * FROM activities WHERE emp=? AND kind=? AND dt>=? AND dt<=? ORDER BY dt,id",
                       emp, kind, ctx["first"].isoformat(), ctx["last"].isoformat() + "T23:59:59")
 
-    def _reviewed_calls(self, reviews, candidates, counted, result_calls, followup_summary, unique):
+    def _reviewed_calls(self, reviews, candidates, counted, result_calls, followup_summary, params):
         unknown = set()
         if followup_summary and followup_summary["unknown"]:
+            unique = params.get("one_call_per_contact_day")
+            minimum = self.call_minimum(params)
             def key(r):
                 return (r["dt"][:10], r.get("contact") or r["id"]) if unique else r["id"]
             known = {key(r) for r in result_calls}
             unknown = {r["id"] for r in candidates if r.get("followup_status") == "unknown" and
-                       r["direction"] in ("in", "out") and (r["duration"] or 0) >= self.min_call and
-                       not r["secretary"] and r["is_lpr"] and key(r) not in known}
+                       r["direction"] in ("in", "out") and (r["duration"] or 0) >= minimum and
+                       not r["secretary"] and (not params.get("require_lpr", True) or r["is_lpr"]) and key(r) not in known}
         return reviews.activities("calls", candidates, counted, unknown)
 
     def _remaining_calls(self, reviews, kind, candidates, selected, ctx, params, plain=False):
@@ -293,7 +309,7 @@ class Engine:
         if not (excluded and params.get("one_call_per_contact_day")):
             return selected
         included = [r for r in candidates if r["id"] not in excluded]
-        result, _, simple = self._result_calls(reviews.emp, ctx, params.get("require_lpr", True), True, included)
+        result, _, simple = self._result_calls(reviews.emp, ctx, params, included)
         return (simple if plain else result) + [r for r in selected if r["id"] in excluded]
 
     def call_followups_ready(self, login):
@@ -311,15 +327,16 @@ class Engine:
                 if row.get("next_step_deadline"):
                     row["next_step"] = int(row["next_step_deadline"] >= now)
 
-    def call_followup_summary(self, login, ctx, selected, unique):
-        if not self.call_followups_ready(login):
+    def call_followup_summary(self, login, ctx, selected, params):
+        if not params.get("require_next_step", True) or not self.call_followups_ready(login):
             return None
+        unique = params.get("one_call_per_contact_day")
         rows = self.q("SELECT * FROM activities WHERE emp=? AND kind='call' AND duration>=? "
-                      "AND direction IN ('in','out') AND dt>=? AND dt<=?", login, self.min_call,
+                      "AND direction IN ('in','out') AND dt>=? AND dt<=?", login, self.call_minimum(params),
                       ctx["first"].isoformat(), ctx["last"].isoformat() + "T23:59:59")
         self._mark_secretary(rows)
         self.mark_call_next_steps(login, rows)
-        qualified = [r for r in rows if not r["secretary"] and r["is_lpr"]]
+        qualified = [r for r in rows if not r["secretary"] and (not params.get("require_lpr", True) or r["is_lpr"])]
         key = lambda r: (r["dt"][:10], r.get("contact") or r["id"]) if unique else r["id"]
         counted_keys = {key(r) for r in selected}
         overdue = {key(r) for r in qualified if r.get("followup_status") == "overdue" and key(r) not in counted_keys}
@@ -736,38 +753,67 @@ class Engine:
     def calc_conversion_tender(self, e, ctx, p):
         return self._order_conversion(e, ctx, p, "sales", "conversion_tender")
 
+    @staticmethod
+    def _has_call_kpi(item):
+        return item["code"] == "operational_activity" or (
+            item["code"] == "base_development" and
+            ("touches" in item["params"] or "result_calls_per_day" in item["params"]))
+
+    def _call_item(self, employee, month):
+        position = self.rules["positions"].get(employee.get("position"), {"items": []})
+        return next((it for it in self.items_for(position, month) if self._has_call_kpi(it)), None)
+
+    def call_params(self, login, month):
+        """Параметры для загрузки звонков. Остальные должности сохраняют исходные данные."""
+        item = self._call_item(self.employee(login) or {}, month)
+        return item["params"] if item else {}
+
     def call_funnel(self, login, date_from, date_to):
-        """Воронка отбора результативных звонков сотрудника за произвольный период (вкладка «Воронки») —
-        по правилам его KPI: тот же отбор, что в пункте KPI со звонками. Если звонков в KPI нет — для справки:
-        исходящие → от min_call → не секретарь → следующий шаг. None — сотрудника нет в дашборде."""
+        """Отбор по правилам KPI на дату звонка. Если звонков в KPI нет, воронка справочная."""
         e = self.employee(login)
         if not e:
             return None
-        item = None
+        # Делим произвольный диапазон только при смене регламента, не по всем месяцам.
+        starts = {date_from}
         for it in self.rules["positions"].get(e.get("position"), {}).get("items", []):
-            p = it.get("params", {})
-            if it["code"] == "operational_activity" or \
-                    (it["code"] == "base_development" and ("touches" in p or "result_calls_per_day" in p)):
-                item = it
-                break
-        p = item.get("params", {}) if item else {}
-        require_lpr = p.get("require_lpr", True) if item else False
-        result, steps, _ = self._result_calls(login, {"first": date_from, "last": date_to}, require_lpr,
-                                              p.get("one_call_per_contact_day", False))
-        followup_summary = self.call_followup_summary(login, {"first": date_from, "last": date_to}, result,
-                                                        p.get("one_call_per_contact_day", False))
-        return {"login": login, "name": e["name"], "steps": steps, "result": len(result),
-                "followup_summary": followup_summary,
-                "kpi": f"KPI {item.get('n')}. {item['title']}" if item else None,
-                "one_per_contact_day": bool(p.get("one_call_per_contact_day")), "require_lpr": require_lpr}
+            if it.get("enabled") is False or not self._has_call_kpi(it):
+                continue
+            for month in (it.get("from"), month_add(it["until"], 1) if it.get("until") else None):
+                if month:
+                    boundary = dt.date.fromisoformat(month + "-01")
+                    if date_from < boundary <= date_to:
+                        starts.add(boundary)
+        starts = sorted(starts)
+        parts = []
+        for i, first in enumerate(starts):
+            last = starts[i + 1] - dt.timedelta(days=1) if i + 1 < len(starts) else date_to
+            ctx = {"first": first, "last": last}
+            item = self._call_item(e, first.isoformat()[:7])
+            p = item["params"] if item else {"require_lpr": False}
+            result, steps, _ = self._result_calls(login, ctx, p)
+            parts.append(steps)
+        if len(parts) == 1:
+            summary = self.call_followup_summary(login, ctx, result, p)
+        else:
+            # Общими остаются первые три этапа. Дополнительные условия относятся
+            # только к старым звонкам и входят в итог соответствующего периода.
+            summary = None
+            steps = [(title, sum(part[i][1] for part in parts)) for i, title in enumerate(
+                ("Входящие и исходящие звонки", "Длительность по норме месяца", "Не секретарь"))]
+            steps.append(("Зачтено по правилам месяца", sum(part[-1][1] for part in parts)))
+        return {"login": login, "name": e["name"], "steps": steps, "result": steps[-1][1],
+                "followup_summary": summary,
+                "kpi": f"KPI {item['n']}. {item['title']}" if item else None,
+                "one_per_contact_day": bool(p.get("one_call_per_contact_day")),
+                "min_call": self.call_minimum(p) if len(parts) == 1 else None,
+                "require_lpr": p.get("require_lpr", True) if len(parts) == 1 else None}
 
     def calc_base_development(self, e, ctx, p):
         emp = e["login"]
         reviews = ActivityReviews(self, emp, ctx, "base_development")
         call_rows = self._activity_rows(emp, ctx, "call")
-        result_calls, call_funnel, plain_calls = self._result_calls(emp, ctx, p.get("require_lpr", True),
-                                                                    p.get("one_call_per_contact_day", False), call_rows)
-        followup_summary = self.call_followup_summary(emp, ctx, result_calls, p.get("one_call_per_contact_day", False))
+        result_calls, call_funnel, plain_calls = self._result_calls(emp, ctx, p, call_rows)
+        followup_summary = self.call_followup_summary(emp, ctx, result_calls, p)
         meetings, _ = self._meetings(emp, ctx, need_protocol=True)
         meeting_rows = self._activity_rows(emp, ctx, "meeting") if "touches" in p or "meetings_min" in p else []
         comps, extra = [], []
@@ -784,17 +830,16 @@ class Engine:
             t = n * days
             away = ctx["wd"] - days
             basis = f"{n} в день × {days} раб. дн." + (f", без {away} дн. отсутствия" if away else "")
-            if p.get("calls_plain"):  # звонок: от 2 минут, не секретарю; ЛПР и следующий шаг — уже для касаний
-                name, counted = f"Звонки от {self.min_call // 60} мин, не секретарю", plain_calls
+            if p.get("calls_plain"):  # у ведущего специалиста в прежнем регламенте касания считались отдельно
+                name, counted = f"Звонки {self.call_duration_label(p).lower()}, не секретарю", plain_calls
             else:
                 name, counted = "Результативные звонки", result_calls
             counted = self._remaining_calls(reviews, "calls", call_rows, counted, ctx, p, p.get("calls_plain"))
             if reviews.exclusions("calls") and p.get("one_call_per_contact_day"):
-                result_calls = self._remaining_calls(reviews, "calls", call_rows, result_calls, ctx, p)
+                result_calls = self._remaining_calls(reviews, "calls", call_rows, result_calls, ctx, p) if p.get("calls_plain") else counted
                 result_calls = [r for r in result_calls if not reviews.excluded("calls", r["id"])]
-                followup_summary = self.call_followup_summary(emp, ctx, result_calls, True)
-            fact = self._reviewed_calls(reviews, call_rows, counted, result_calls, followup_summary,
-                                        p.get("one_call_per_contact_day", False))
+                followup_summary = self.call_followup_summary(emp, ctx, result_calls, p)
+            fact = self._reviewed_calls(reviews, call_rows, counted, result_calls, followup_summary, p)
             comps.append(comp(f"{name} ({basis})", fact, t, "шт", source=SRC_B24,
                               pace=n * so_far if ctx["in_progress"] else None, audit="calls"))
         if "meetings_min" in p:
@@ -1217,9 +1262,9 @@ class Engine:
         emp = e["login"]
         reviews = ActivityReviews(self, emp, ctx, "operational_activity")
         call_rows = self._activity_rows(emp, ctx, "call")
-        result_calls, call_funnel, _ = self._result_calls(emp, ctx, p.get("require_lpr", True), rows=call_rows)
-        followup_summary = self.call_followup_summary(emp, ctx, result_calls, False)
-        calls_fact = self._reviewed_calls(reviews, call_rows, result_calls, result_calls, followup_summary, False)
+        result_calls, call_funnel, _ = self._result_calls(emp, ctx, p, call_rows)
+        followup_summary = self.call_followup_summary(emp, ctx, result_calls, p)
+        calls_fact = self._reviewed_calls(reviews, call_rows, result_calls, result_calls, followup_summary, p)
         wd = len(self._work_dates(e, ctx))  # рабочие дни месяца без дней уважительного отсутствия
         if "result_calls_per_day" in p:
             calls_target = p["result_calls_per_day"] * wd
