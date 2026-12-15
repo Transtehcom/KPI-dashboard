@@ -21,3 +21,20 @@ https://360.transtehcom.ru:8443 {
 	import office_https
 	reverse_proxy 127.0.0.1:8082
 }
+
+# HTTPS without a port in the URL is restricted to the office LAN.
+(office_lan_https) {
+	import office_https
+	@outside not remote_ip 192.168.10.0/24
+	respond @outside 403
+}
+
+https://kpi.transtehcom.ru:443 {
+	import office_lan_https
+	reverse_proxy 127.0.0.1:8081
+}
+
+https://360.transtehcom.ru:443 {
+	import office_lan_https
+	reverse_proxy 127.0.0.1:8082
+}
