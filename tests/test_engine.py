@@ -316,6 +316,16 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(comp["target"], 15 * wd)
         self.assertLess(comp["target"], 320)
 
+    def test_pm_december_kp_plan_and_pace_change_without_reducing_calls(self):
+        insert(self.con, "kp", [{"id": f"k{i}", "emp": "pm", "dt": "2026-12-10"} for i in range(66)])
+        with mock.patch("app.engine.today", return_value=dt.date(2026, 12, 15)):
+            calls, kp = self.item("pm", "operational_activity", "2026-12")["components"][:2]
+        self.assertEqual((kp["fact"], kp["target"], kp["pace"]), (66, 220, 110))
+        self.assertAlmostEqual(kp["pct"], 0.30)
+        self.assertEqual((calls["target"], calls["pace"]), (330, 165))
+        november = self.item("pm", "operational_activity", "2026-11")["components"][1]
+        self.assertEqual(november["target"], 300)
+
     def test_pm_norms_exclude_vacation_days(self):
         pm = next(e for e in CONFIG["employees"] if e["login"] == "pm")
         self.addCleanup(pm.pop, "absences", None)
