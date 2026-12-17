@@ -90,10 +90,19 @@ def _clean(d, fields, choices, dates, money=()):
 def save_object(con, d, team, login):
     choices = {"type": TYPES, "channel": CHANNELS, "stage": [s[0] for s in STAGES], "emp": list(team),
                **{f: FLAG_OPTS for f, _, _ in FLAGS}, "ready": READY_OPTS, "handover": ACCEPT_OPTS, "docs": ACCEPT_OPTS}
-    o = _clean(d, OBJ_FIELDS, choices, {"entered", "due", "pay_due"}, {"debt"})
-    if not o["id"]:
+    oid = str(d.get("id") or "").strip()
+    if not oid:
         raise ValueError("укажите ID объекта")
-    old = con.execute("SELECT stage, source FROM sales_objects WHERE id = ?", (o["id"],)).fetchone()
+    old = con.execute("SELECT * FROM sales_objects WHERE id = ?", (oid,)).fetchone()
+    fields = OBJ_FIELDS
+    if d.get("action") == "patch":
+        if not old:
+            raise ValueError("объект уже удалён")
+        fields = d.keys() - {"action", "id"}
+        if len(fields) != 1 or not fields.issubset(OBJ_FIELDS):
+            raise ValueError("выберите одно поле реестра")
+    # Не подставляем расчётные значения из представления и не меняем остальные поля строки.
+    o = {**(old or {}), **_clean(d, fields, choices, {"entered", "due", "pay_due"}, {"debt"})}
     if not o["type"] or (not o["stage"] and not (old and old["source"])):
         raise ValueError("укажите тип и этап")  # без этапа можно только объекты из 1С — их этап задаёт руководитель позже
     keep = [f for f in OBJ_FIELDS if f != "id"]
@@ -188,7 +197,8 @@ def _autofill(con, o, handed, signed, portal):
         if not o["proof"]:
             o["proof"] = "Заявка снабжения " + handed[order]
             o["auto"].append("proof")
-    if order and not o["docs"] and any(order in d for d in signed):
+    if order and not o["docs"] and any(
+            order in doc and re.search(rf"(?<![\w-]){re.escape(order)}(?![\w-])", doc) for doc in signed):
         o["docs"] = "Принято"
         o["auto"].append("docs")
 

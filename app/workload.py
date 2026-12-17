@@ -237,14 +237,13 @@ def _agreed(t, hist):
     return orig, chain, ok, late, asked
 
 
-def analyze(t, now, block_tags=(), help_tags=()):
+def analyze(t, now, block_tags=(), help_tags=(), *, home=False):
     """Свойства задачи t (строка task_ledger) на момент now («ГГГГ-ММ-ДДTЧЧ:ММ:СС», Екатеринбург)."""
     hist = json.loads(t["history"] or "[]")
     uid, status = t["uid"], t["status"]
     check = bool(t["control"]) and t["creator"] != uid
     moves = [(at, a, b) for at, f, a, b, _w in hist if f == "STATUS"]
     submits = [at for at, a, b in moves if b == "4"]
-    returns = [at for at, a, b in moves if a == "4" and b in WORKING]
     done = status == "5"
     closed = t["closed"] if done else None
     to_done = [a for _at, a, b in moves if b == "5"]
@@ -257,7 +256,12 @@ def analyze(t, now, block_tags=(), help_tags=()):
         exec_at = None
     orig, chain, moves_ok, moves_late, asked = _agreed(t, hist)
     agreed = chain[-1][1]
+    if home:
+        return {"id": t["id"], "uid": uid, "title": t["title"], "created": t["created"],
+                "open": status in OPEN, "on_review": status == "4", "deadline": agreed,
+                "exec_at": exec_at, "closed": closed}
 
+    returns = [at for at, a, b in moves if a == "4" and b in WORKING]
     remarks = [{"type": "качество", "at": r, "reason": "Возврат на доработку", "review": False} for r in returns]
     late_intervals = []
     seen = set()
@@ -310,7 +314,22 @@ def analyze(t, now, block_tags=(), help_tags=()):
     }
 
 
-def build(con, config, now=None, uids=None, portal=None, dept_titles=None, viewer_login=None, viewer_logins=None):
+def home_view(data):
+    """Поля для диаграмм и списков на главной из уже доступных пользователю строк."""
+    def select(group, *fields):
+        return [{key: row[key] for key in fields} for row in data[group]]
+
+    return {
+        "generated": data["generated"],
+        "onec": {"loaded": data["onec"]["loaded"]},
+        "people": select("people", "uid", "login", "name", "group", "included"),
+        "tasks": select("tasks", "uid", "id", "title", "open", "on_review", "deadline", "exec_at", "closed"),
+        "documents": select("documents", "uid", "entity", "number", "is_closed", "deadline",
+                            "closed_at", "timing_applicable"),
+    }
+
+
+def build(con, config, now=None, uids=None, portal=None, dept_titles=None, viewer_login=None, viewer_logins=None, *, home=False):
     """Данные вкладки. uids — показать только этих исполнителей (не руководителю — только он сам);
     dept_titles — полные названия отделов из kpi_rules.json («ОП» → «Отдел продаж (ОП)»)."""
     st = settings(config)
@@ -318,8 +337,6 @@ def build(con, config, now=None, uids=None, portal=None, dept_titles=None, viewe
     if viewer_login is not None:
         viewer_logins = {viewer_login}
     team = members(config)
-    names = {p["uid"]: p["name"] for p in con.execute("SELECT uid, name FROM task_people")}  # постановщики не из раздела
-    names.update({p["uid"]: p["name"] for p in team})
     people = sorted((p for p in team if (uids is None or p["uid"] in uids)
                      and (viewer_logins is None or p["login"] in viewer_logins)), key=lambda p: p["name"])
     configuration = member_configuration(con, people)
@@ -328,22 +345,39 @@ def build(con, config, now=None, uids=None, portal=None, dept_titles=None, viewe
     if viewer_logins is not None:
         # A shared Bitrix ID cannot reliably identify the owner of a personal task.
         shown.difference_update(p["uid"] for p in team if p["login"] not in viewer_logins)
+    tasks = []
+    if shown:
+        fields = "id,uid,title,status,control,creator,created,deadline,closed,history" if home else "*"
+        # Подзадача другого сотрудника или отклонённая тоже исключает родителя.
+        rows = con.execute(f"""
+            SELECT {fields} FROM task_ledger
+            WHERE uid IN ({','.join('?' for _ in shown)}) AND status IS NOT '7'
+              AND (id IS NULL OR id NOT IN (
+                  SELECT parent FROM task_ledger WHERE parent IS NOT NULL AND parent <> ''
+              ))
+            ORDER BY rowid
+        """, tuple(shown))
+        tasks = [analyze(dict(r), now, st["block_tags"], st["help_tags"], home=home) for r in rows]
+    tasks.sort(key=lambda t: t["created"] or "", reverse=True)
+    documents, onec = _onec_data(con, people)
+    if home:
+        return home_view({"generated": now, "onec": onec, "people": configuration,
+                          "tasks": tasks, "documents": documents})
+
+    has_data = (con.execute("SELECT 1 FROM task_ledger LIMIT 1").fetchone() is not None
+                if viewer_logins is None else bool(tasks or documents))
+    names = {p["uid"]: p["name"] for p in con.execute("SELECT uid, name FROM task_people")}  # постановщики не из раздела
+    names.update({p["uid"]: p["name"] for p in team})
     director = st["director"] or next((p["uid"] for p in team
                                        if "исполнительный директор" in (p["title"] or "").lower()), None)
-    rows = [dict(r) for r in con.execute("SELECT * FROM task_ledger")]
-    parents = {r["parent"] for r in rows if r["parent"]}
-    tasks = [analyze(r, now, st["block_tags"], st["help_tags"]) for r in rows
-             if r["status"] != "7" and r["id"] not in parents and r["uid"] in shown]
     link_config = config if config.get("bitrix24") else {"webhook": "https://" + portal} if portal else {}
     for t in tasks:
         t["creator_name"] = names.get(t["creator"]) or (f"ID {t['creator']}" if t["creator"] else None)
         t["url"] = object_url(link_config,"task",t["id"],t["uid"])
         t["creator_url"] = object_url(link_config,"user",t["creator"])
         t["project_url"] = object_url(link_config,"group",t["project_id"])
-    tasks.sort(key=lambda t: t["created"] or "", reverse=True)
-    documents, onec = _onec_data(con, people)
     dept_titles = dept_titles or {}
-    return {"generated": now, "portal": portal, "has_data": bool(rows if viewer_logins is None else tasks or documents), "director": director,
+    return {"generated": now, "portal": portal, "has_data": has_data, "director": director,
             "people": [{"uid": p["uid"], "login": p["login"], "name": p["name"], "position": p["title"],
                         "group": member_settings[p["login"]]["group"],
                         "included": member_settings[p["login"]]["included"],

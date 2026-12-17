@@ -31,6 +31,36 @@ class SalesPanelTest(unittest.TestCase):
     def act(self, **kw):
         sp.save_action(self.con, {"dept": "Продажи", "status": "Открыто", **kw}, "x")
 
+    def test_patch_preserves_raw_debt_and_leaves_autofill_dynamic(self):
+        self.obj(id="Б24-С-77", stage="КП", order_1c="ORD-1", debt=125, pay_due="2026-10-25")
+        self.con.execute("INSERT INTO supply_funnel(id,customer_order,stage,doc) VALUES('s','ORD-1','ordered','S')")
+        self.con.execute("INSERT INTO sales(id,doc,signed) VALUES('r','ORD-1',1)")
+        obj = sp.build(self.con, TEAM, now=NOW, portal="crm.example.test")["objects"][0]
+        self.assertEqual(set(obj["auto"]), {"url", "handover", "proof", "docs"})
+        self.assertEqual(obj["debt"], 0)
+        patch = {"action": "patch", "id": obj["id"]}
+        sp.save_object(self.con, {**patch, "client": "Клиент"}, TEAM, "x")
+        row = self.con.execute("SELECT client,debt,pay_due,url,handover,proof,docs FROM sales_objects").fetchone()
+        self.assertEqual(tuple(row), ("Клиент", 125, "2026-10-25", None, None, None, None))
+        sp.save_object(self.con, {**patch, "order_1c": ""}, TEAM, "x")
+        obj = sp.build(self.con, TEAM, now=NOW)["objects"][0]
+        self.assertEqual((obj["order_1c"], obj["debt"], obj["pay_due"]), (None, 125, "2026-10-25"))
+
+    def test_patch_cannot_recreate_deleted_row_or_bypass_validation(self):
+        self.obj(id="C", stage="КП")
+        for fields in ({"id": "missing", "type": "Лид", "stage": "КП"}, {"id": "C", "stage": "Ошибка"},
+                       {"id": "C", "debt": "ошибка"}, {"id": "C", "client": "К", "url": "старое"}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                sp.save_object(self.con, {"action": "patch", **fields}, TEAM, "x")
+        self.assertEqual([tuple(r) for r in self.con.execute("SELECT id,stage FROM sales_objects")], [("C", "КП")])
+
+    def test_signed_document_matches_whole_order_number(self):
+        self.con.execute("INSERT INTO sales(id,doc,signed) VALUES('r','Реализация ORD-10 от 01.10',1)")
+        for order in ("ORD-1", "ORD-10", "RD-10"):
+            self.obj(id=order, stage="КП", order_1c=order)
+        objects = sp.build(self.con, TEAM, now=NOW)["objects"]
+        self.assertEqual({o["id"]: o["docs"] for o in objects}, {"ORD-1": None, "ORD-10": "Принято", "RD-10": None})
+
     def test_calculation_lists_missing_parts(self):
         self.obj(id="С-1", stage="Расчёт", f_req="Готово", f_plant="Нет", f_log="Не требуется")
         o = sp.build(self.con, TEAM, now=NOW)["objects"][0]

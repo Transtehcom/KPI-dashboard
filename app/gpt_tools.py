@@ -24,6 +24,10 @@ SEARCH = {
 }
 
 
+def tool_output_fits(encoded):
+    return len(encoded) <= 55_000
+
+
 def page_offset(parameters):
     offset = parameters.get("offset", 0)
     if type(offset) is not int or offset < 0 or offset > 2**63-1:
@@ -33,6 +37,7 @@ def page_offset(parameters):
 
 class DataTools:
     def __init__(self, con, config, rules, access=None):
+        self.actor_login = access.login if access else None
         self.access = access if access and not access.admin else None
         if self.access:
             config = {**config, "employees": [self.access.employee]}
@@ -283,6 +288,7 @@ class DataTools:
                 result = {"rows": rows, "totals":totals,"period":"Все сохранённые периоды; поиск не ограничен выбранным месяцем", "limit_per_dataset":12,
                           "next_offset":offset+12 if any(total>offset+12 for total in totals.values()) else None}
             elif tool in ("calls", "call_detail"):
+                transcript_read = None
                 offset = 0
                 if tool == "calls" and query.lstrip().startswith("{"):
                     params = json.loads(query)
@@ -319,8 +325,8 @@ class DataTools:
                             lines = call_analysis.sentences(json.loads(transcript["segments"] or "[]"))
                             data["sentences"] = lines[:120]
                             data["total_sentences"] = len(lines)
-                        if self.access:
-                            call_records.log_listen(self.con, self.access.login, data, "GPT", "read")
+                            if lines and self.actor_login:
+                                transcript_read = {"id": rid, "emp": data["emp"]}
                     data.pop("crm_activity_id", None)
                     data.pop("client_ref", None)
                     data.update(id=privacy.register("ОБЪЕКТ", rid), source=sid)
@@ -358,6 +364,8 @@ class DataTools:
                     result["calls"] = page
                     end = offset + len(page)
                     result["next_offset"] = end if end < count else None
+                if transcript_read and tool_output_fits(json.dumps(result, ensure_ascii=False)):
+                    call_records.log_listen(self.con, self.actor_login, transcript_read, "GPT", "read")
                 return result
         return self.protect(result, privacy)
 

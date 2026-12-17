@@ -18,10 +18,10 @@ class DocumentOutputTest(unittest.TestCase):
         service = GPTAssistant(con, config, load_rules())
         chat = service.create_chat("boss")["id"]
         if tool == "document_convert":
-            import fitz
+            import pymupdf
             from docx import Document
 
-            with fitz.open() as pdf:
+            with pymupdf.open() as pdf:
                 pdf.new_page().insert_text((50, 50), "Source document")
                 source = service.documents.save(chat, "source.pdf", pdf.tobytes())
             stream = io.BytesIO()

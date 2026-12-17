@@ -4,7 +4,7 @@ import json
 
 SECTIONS = {'kpi':'Мой KPI', 'funnel':'Воронки', 'calls':'Звонки', 'gpt':'ТТКGPT',
             'workload':'Загрузка', 'metrics':'Метрики', 'money':'Деньги', 'suppliers':'Поставщики',
-            'carriers':'Перевозчики', 'staff':'Сотрудники'}
+            'sellbird':'Sellbird', 'carriers':'Перевозчики', 'staff':'Сотрудники'}
 DEFAULT = ('kpi', 'funnel', 'calls', 'gpt', 'staff')
 LOGISTICS_ALIASES = ('ОЛ', 'Отдел логистики', 'Отдел логистики (ОЛ)')
 

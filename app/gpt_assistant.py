@@ -1,6 +1,7 @@
 """Owned persistent chats, an asynchronous Codex loop, and local data tools."""
 import datetime as dt
 import base64
+import copy
 import json
 import re
 import threading
@@ -9,7 +10,7 @@ import uuid
 from . import call_analysis
 from .common import current_month, db_lock
 from .gpt_privacy import PrivacyContext
-from .gpt_tools import DataTools, TOOLS
+from .gpt_tools import DataTools, TOOLS, tool_output_fits
 from .gpt_documents import Documents, TOOLS as DOCUMENT_TOOLS
 from .gpt_access import Access
 from .gpt_sessions import Sessions
@@ -202,9 +203,13 @@ class GPTAssistant:
             con.commit()
 
     def user_tools(self, access):
-        if not self.bitrix_app:
-            return self.data if access.admin else DataTools(self.con, self.config, self.data.engine.rules, access=access)
+        if not self.bitrix_app and access.admin:
+            tools = copy.copy(self.data)
+            tools.actor_login = access.login
+            return tools
         tools = DataTools(self.con, self.config, self.data.engine.rules, access=access)
+        if not self.bitrix_app:
+            return tools
         def read(method, arguments=None):
             return self.bitrix_app().read_for_user(access.uid(), method, arguments)
         tools.live.b24_read = read
@@ -586,7 +591,7 @@ class GPTAssistant:
                         output = data_tools.execute(result.get("tool"), result.get("query", ""), result.get("employee", ""), result.get("month") or row["month"], privacy)
                 except ValueError as exc:
                     output = {"error": privacy.mask(str(exc))}
-                if len(json.dumps(output, ensure_ascii=False)) > 55000:
+                if not tool_output_fits(json.dumps(output, ensure_ascii=False)):
                     output = {"error": "Выборка слишком велика. Уточните сотрудника или документ"}
                 used_sources.update(sid for sid in re.findall(r'"source"\s*:\s*"([^"]+)"',json.dumps(output)) if sid in privacy.sources)
                 data.append({"tool": result.get("tool"), "result": output})

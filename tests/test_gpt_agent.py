@@ -169,7 +169,7 @@ class AgentTest(unittest.TestCase):
             def change(*_args, **_kwargs):
                 self.config["employees"][0]["role"] = "employee"
                 return {"secret":"must not reach model"}
-            with patch.object(self.service.data,"execute",side_effect=change):
+            with patch("app.gpt_tools.DataTools.execute", side_effect=change):
                 args["tool_handler"]("ttk_employees", {"query":""})
             self.fail("Changed access must interrupt tool return")
         with self.assertRaises(ValueError):

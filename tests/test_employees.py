@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import employees  # noqa: E402
 from app.common import connect, load_rules  # noqa: E402
 from app.engine import Engine  # noqa: E402
+from app.gpt_assistant import GPTAssistant  # noqa: E402
 from app.server import hash_password  # noqa: E402
 
 CONFIG_EMPLOYEES = [
@@ -133,6 +134,38 @@ class EmployeesTest(unittest.TestCase):
         self.assertFalse(self.con.execute("SELECT 1 FROM sessions WHERE login='new'").fetchone())
         employees.apply(self.con, self.config, self.rules)
         self.assertNotIn("new", [e["login"] for e in self.config["employees"]])
+        with self.assertRaises(employees.EmployeeError):
+            self.save(login=" NEW ")
+
+    def test_former_admin_chat_prevents_legacy_login_reuse(self):
+        self.save(admin=True)
+        employees.apply(self.con, self.config, self.rules)
+        gpt = GPTAssistant(self.con, self.config, self.rules)
+        chat = gpt.create_chat("new")
+        self.save(is_new=False, admin=True, name="Изменённое имя")
+        gpt.check_chat("new", chat["id"])
+        # Удаление в старой версии оставляло только историю.
+        self.con.execute("DELETE FROM employees WHERE login='new'")
+        self.con.execute("DELETE FROM users WHERE login='new'")
+        self.con.execute("UPDATE gpt_chats SET owner='New' WHERE id=?", (chat["id"],))
+        with self.assertRaises(employees.EmployeeError):
+            self.save(admin=True, name="Другой администратор")
+        self.assertTrue(self.con.execute("SELECT 1 FROM gpt_chats WHERE id=?", (chat["id"],)).fetchone())
+
+    def test_archived_calls_prevent_legacy_login_reuse(self):
+        self.con.execute("INSERT INTO call_records(id,emp) VALUES ('old','new')")
+        with self.assertRaises(employees.EmployeeError):
+            self.save()
+
+    def test_external_author_name_is_not_a_login(self):
+        self.con.execute("CREATE TABLE external_data(author TEXT, owner TEXT)")
+        self.con.execute("INSERT INTO external_data VALUES ('new','new')")
+        self.assertEqual(self.save(), "new")
+
+    def test_archived_help_request_prevents_legacy_login_reuse(self):
+        self.con.execute("INSERT INTO help_deliveries(sender,request_id,digest,recipient) VALUES ('new','r','d',1)")
+        with self.assertRaises(employees.EmployeeError):
+            self.save()
 
 
 if __name__ == "__main__":

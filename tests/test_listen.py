@@ -2,6 +2,7 @@
 Запуск из папки kpi-dashboard: python -m unittest discover tests"""
 import json
 import gzip
+import hashlib
 import os
 import pathlib
 import sys
@@ -774,17 +775,29 @@ class ListenTest(unittest.TestCase):
         self.assertEqual(self.get("tender", "/api/call-audio?id=call3")[0], 200)  # без права — только свои
         self.assertEqual(self.get("tender", "/api/call-audio?id=call1")[0], 403)
 
-    def seed_funnel_staff(self):
+    def seed_funnel_staff(self, deal_ids=()):
         staff = [("pm", "ПМ", "ОП", "Менеджер отдела продаж", 14),
-                 ("tender", "Тендерный", "ОП", "Тендерный специалист", 15),
-                 ("lead", "Ведущий", "ОП", "Ведущий тендерный специалист", 16)]
+                 ("tender", "Тендерный", "ОС", "Тендерный специалист", 15),
+                 ("lead", "Руководитель ОС", "ОС", "Ведущий тендерный специалист", 16),
+                 ("no-dept", "Без отдела", None, "Менеджер по продажам", 99)]
         with db_lock(), self.con:
             self.con.executemany("INSERT INTO employees(login,name,department,title,b24_user_id) VALUES(?,?,?,?,?)", staff)
 
         def cleanup():
             with db_lock(), self.con:
+                self.con.executemany("DELETE FROM crm_deals WHERE id=?", [(key,) for key in deal_ids])
                 self.con.executemany("DELETE FROM employees WHERE login=?", [(row[0],) for row in staff])
         self.addCleanup(cleanup)
+
+    def test_call_funnel_rights(self):
+        self.seed_funnel_staff()
+        d = json.loads(self.get("pm", "/api/call-funnel?login=pm,tender,id:77&date_from=2026-10-01&date_to=2026-10-31")[2])
+        self.assertEqual([(p["login"], "error" in p) for p in d["people"]], [("pm", False), ("tender", True)])
+        d = json.loads(self.get("boss", "/api/call-funnel?login=pm,tender")[2])
+        self.assertEqual([(p["login"], "steps" in p, "error" in p) for p in d["people"]],
+                         [("pm", True, False), ("tender", True, False)])
+        self.assertEqual(d["date_from"][8:], "01")  # без периода — текущий месяц
+        self.assertEqual(self.get("boss", "/api/call-funnel?login=pm&date_from=2026-10-20&date_to=2026-10-01")[0], 400)
 
     def test_call_funnel_duration_is_scoped_to_the_role_and_period(self):
         self.seed_funnel_staff()
@@ -809,14 +822,22 @@ class ListenTest(unittest.TestCase):
                          {"pm": 60, "tender": 60, "lead": 120})
         self.assertIsNone(overview("pm", "2026-11-30", "2026-12-01")["min_call"])
 
-    def test_call_funnel_rights(self):
+    def test_call_funnel_access_is_independent_of_previous_logins(self):
         self.seed_funnel_staff()
-        d = json.loads(self.get("pm", "/api/call-funnel?login=pm,tender,id:77&date_from=2026-10-01&date_to=2026-10-31")[2])
-        self.assertEqual([(p["login"], "error" in p) for p in d["people"]], [("pm", False), ("tender", True)])
-        d = json.loads(self.get("boss", "/api/call-funnel?login=pm,tender")[2])
-        self.assertEqual([("error" in p) for p in d["people"]], [False, False])
-        self.assertEqual(d["date_from"][8:], "01")  # без периода — текущий месяц
-        self.assertEqual(self.get("boss", "/api/call-funnel?login=pm&date_from=2026-10-20&date_to=2026-10-01")[0], 400)
+        data = json.loads(self.get("pm", "/api/call-funnel?login=tender,tender,pm")[2])
+        self.assertEqual([(p["login"], "steps" in p, "error" in p) for p in data["people"]],
+                         [("tender", False, True), ("tender", False, True), ("pm", True, False)])
+        for denied in data["people"][:2]:
+            self.assertEqual(set(denied), {"login", "error"})
+
+    def test_call_funnel_department_requires_kpi_permission(self):
+        self.seed_funnel_staff()
+        path = "/api/call-funnel?login=lead,tender,pm"
+        for enabled in (False, True):
+            with self.subTest(view_dept_kpi=enabled), patch.dict(self.app.engine.employee("lead"), view_dept_kpi=enabled):
+                data = json.loads(self.get("lead", path)[2])
+                self.assertEqual([(p["login"], "steps" in p, "error" in p) for p in data["people"]],
+                                 [("lead", True, False), ("tender", enabled, not enabled), ("pm", False, True)])
 
     def test_transcript_rights_and_journal(self):
         with db_lock():
@@ -846,8 +867,9 @@ class ListenTest(unittest.TestCase):
                                           "summary": "Иван Петров согласен с ценой"})
 
     def test_funnel_department_param(self):
+        self.seed_funnel_staff(("d1", "d2"))
         with db_lock():
-            self.con.execute("INSERT OR REPLACE INTO crm_deals (id, entity, emp, responsible_id, responsible, category_id, "
+            self.con.execute("INSERT INTO crm_deals (id, entity, emp, responsible_id, responsible, category_id, "
                              "category, stage_id, stage, semantic) VALUES "
                              "('d1','deal','pm','14','ПМ','0','Продажи','S','В работе','P'),"
                              "('d2','deal',NULL,'99','Чужой','0','Продажи','S','В работе','P')")
@@ -858,22 +880,18 @@ class ListenTest(unittest.TestCase):
                          (2, 1, 1, 2))
 
     def test_funnel_direction_param_filters_cards_and_rejects_unknown_choices(self):
-        with db_lock():
-            self.con.execute("DELETE FROM crm_deals")
-            self.con.executemany("INSERT INTO crm_deals (id,entity,title,tags,stage_id,semantic) VALUES (?,'deal',?,?,'NEW','P')",
-                                 [('tag1','БПЛА','["KPI"]'), ('tag2','БПЛА','[]'), ('tag3','Проект','["БПЛА"]')])
-            self.con.commit()
-        try:
-            total = lambda value: json.loads(self.get('pm', '/api/funnel?directions=' + value)[2])['total']
-            self.assertEqual(total('bpla'), 1)
-            self.assertEqual(total('kpi,bpla'), 2)
-            self.assertEqual(total('all'), 3)
-            self.assertEqual(total('tagged'), 2)
-            self.assertEqual(self.get('pm', '/api/funnel?directions=unknown')[0], 400)
-        finally:
-            with db_lock():
-                self.con.execute("DELETE FROM crm_deals")
-                self.con.commit()
+        self.seed_funnel_staff(("tag1", "tag2", "tag3", "tag4"))
+        with db_lock(), self.con:
+            self.con.executemany("INSERT INTO crm_deals (id,entity,emp,title,tags,stage_id,semantic) VALUES (?,'deal',?,?,?,'NEW','P')",
+                                 [('tag1','pm','БПЛА','["KPI"]'), ('tag2','pm','БПЛА','[]'),
+                                  ('tag3','pm','Проект','["БПЛА"]'), ('tag4','tender','Чужая','["БПЛА"]')])
+        total = lambda value: json.loads(self.get('pm', '/api/funnel?directions=' + value)[2])['total']
+        self.assertEqual(total('bpla'), 1)
+        self.assertEqual(total('kpi,bpla'), 2)
+        self.assertEqual(total('all'), 3)
+        self.assertEqual(total('tagged'), 2)
+        self.assertEqual(json.loads(self.get('boss', '/api/funnel?directions=all')[2])['total'], 4)
+        self.assertEqual(self.get('pm', '/api/funnel?directions=unknown')[0], 400)
 
     def test_listen_own_can_be_disabled(self):
         self.app.config["call_records"]["listen_own"] = False
@@ -888,6 +906,60 @@ class ListenTest(unittest.TestCase):
             urllib.request.urlopen(self.base + "/api/call-audio?id=call1")
         e.exception.close()
         self.assertEqual(e.exception.code, 401)
+
+    def test_dashboard_response_headers(self):
+        _, page_headers, _ = self.get("pm", "/")
+        for path, headers, expected in (("/", {}, 200), ("/", {"If-None-Match": page_headers["ETag"]}, 304),
+                                        ("/api/bootstrap", {}, 200), ("/api/employee?month=invalid", {}, 400)):
+            with self.subTest(path=path, expected=expected):
+                code, response, _ = self.get("pm", path, headers)
+                self.assertEqual(code, expected)
+                self.assertEqual(response.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(response.get("Referrer-Policy"), "no-referrer")
+
+    def test_bad_request_response(self):
+        for media_type, data, status in (("text/plain", b"{}", 415), ("application/json", b"{", 400)):
+            request = urllib.request.Request(self.base + "/api/login", data=data, headers={"Content-Type": media_type})
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(request, timeout=5)
+            with error.exception as response:
+                self.assertEqual(response.code, status)
+                self.assertEqual(response.headers.get_content_type(), "application/json")
+                self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+                self.assertTrue(json.load(response)["error"])
+
+    def test_public_asset_reuses_bytes_hash_and_gzip_until_replaced(self):
+        root = pathlib.Path(self.tmp.name)
+        path = root / "assets" / "sample.js"
+        path.parent.mkdir(exist_ok=True)
+        plain = b"// abc\n" * 200
+        path.write_bytes(plain)
+        stat = path.stat()
+        url = "/assets/sample.js"
+        with patch("app.server.WEB", str(root)), patch("app.server.open", wraps=open) as reads, \
+                patch("app.server.hashlib.sha256", wraps=hashlib.sha256) as hashes, \
+                patch("app.server.gzip.compress", wraps=gzip.compress) as compress:
+            code, headers, body = self.get("pm", url)
+            self.assertEqual((code, body), (200, plain))
+            self.assertEqual(headers["Cache-Control"], "public, max-age=86400")
+            for _ in range(2):
+                code, encoded, data = self.get("pm", url, {"Accept-Encoding": "gzip"})
+                self.assertEqual((code, encoded["ETag"], gzip.decompress(data)), (200, headers["ETag"], plain))
+            _, identity, data = self.get("pm", url, {"Accept-Encoding": "gzip;q=0, *;q=1"})
+            self.assertNotIn("Content-Encoding", identity)
+            self.assertEqual(data, plain)
+            conditional = {"If-None-Match": headers["ETag"]}
+            code, cached, data = self.get("pm", url, conditional)
+            self.assertEqual((code, data, cached["Vary"]), (304, b"", "Accept-Encoding"))
+            self.assertEqual((reads.call_count, hashes.call_count, compress.call_count), (1, 1, 1))
+
+            other = path.with_suffix(".tmp")
+            other.write_bytes(b"// xyz\n" * 200)
+            os.utime(other, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            other.replace(path)
+            code, updated, data = self.get("pm", url, {**conditional, "Accept-Encoding": "gzip"})
+            self.assertEqual((code, gzip.decompress(data)), (200, b"// xyz\n" * 200))
+            self.assertNotEqual(updated["ETag"], headers["ETag"])
 
     def test_gzip_responses_and_conditional_page_loading(self):
         with urllib.request.urlopen(self.base + "/") as response:

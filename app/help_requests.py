@@ -91,6 +91,12 @@ def send(con, bot, sender, data):
         parts[0][1]['message'] = (f"Проблема в работе дашборда\nПользователь: {_plain(sender['name']).strip()}\n"
                                   f"Суть проблемы: {_plain(summary)}\nТекст пользователя: {_plain(text.strip())}")
     for method, fields in parts[sent:]:
+        with db_lock():
+            current = recipient(con)
+            if not current or current['login'] != dest['login'] or current['b24_user_id'] != row['recipient']:
+                con.execute("UPDATE help_deliveries SET busy=0 WHERE sender=? AND request_id=?", key)
+                con.commit()
+                raise ValueError("Изменился получатель обращения. Создайте новое обращение.")
         try:
             result = bot.api.call(method,{'botId':bot_id,'dialogId':str(row['recipient']),'fields':fields})
             if not _positive_id((result.get('file',{}) if method.endswith('upload') else result).get('id')):

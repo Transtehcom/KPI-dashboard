@@ -807,6 +807,7 @@ def build(con, config, kind, date_from, date_to, emp='Все', channel='Все',
             'cutoff': _iso(cutoff), 'history_start': history_start,
             'coverage': {'sources': source_freshness, 'available': available, 'from': history_start,
                          'to': _iso(cutoff), 'queue_asof': queue_asof},
-            'employees': employees, 'tiles': tiles, 'records': list(projected.values()),
+            'employees': [{'login': e['login'], 'name': e.get('name') or e['login']} for e in employees],
+            'tiles': tiles, 'records': list(projected.values()),
             'queue': [projected[row['id']] for row in queue],
             'events': period_events, 'results': results, 'people': people, 'warnings': warnings}

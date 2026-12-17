@@ -78,7 +78,7 @@ class ModelPolicyTest(unittest.TestCase):
     def test_models_and_efforts_are_enforced_by_role(self):
         from app.call_analysis import model_options,validate_selection
         admin=model_options(True);staff=model_options(False)
-        for model in ("gpt-6.2-sol", "gpt-6.2-astra"):
+        for model in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra"):
             self.assertIn(model, admin["models"])
             for effort in ("low", "medium", "high", "xhigh", "max", "ultra"):
                 validate_selection(model, effort, True)
@@ -90,7 +90,7 @@ class ModelPolicyTest(unittest.TestCase):
             for effort in efforts:
                 validate_selection(model, effort, False)
         validate_selection("gpt-6.1-sol","ultra",True)
-        for model,effort,manager in [("gpt-6.1-terra","max",False),("gpt-6.2-sol","xhigh",False),("gpt-6-astra","low",False),("gpt-6-luna","ultra",True)]:
+        for model,effort,manager in [("gpt-6.3-astra","low",False),("gpt-6.1-terra","max",False),("gpt-6.2-sol","xhigh",False),("gpt-6-astra","low",False),("gpt-6-luna","ultra",True)]:
             with self.assertRaises(ValueError):validate_selection(model,effort,manager)
 
 

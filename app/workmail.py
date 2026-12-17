@@ -179,6 +179,9 @@ def run(config, owner, stop, analysis_slot):
                     next_import = now.timestamp()+300
                 finally:
                     password = None
+            if config.get("mode") == "demo":
+                stop.wait(max(1, next_import - now.timestamp()))
+                continue
             pending = next((t for t in threads(con) if not t['analysis'] and
                             retry.get(t['version'],0)<=now.timestamp()),None)
             if not pending:
@@ -260,7 +263,8 @@ def supervise(config, con, stop):
 
 def start(config, con):
     stop = threading.Event()
-    if os.name=='nt' and config.get('mode')!='demo':
-        mail_credentials.migrate_pilot(con)
+    if os.name == 'nt' and (config.get('mode') != 'demo' or config.get('sellbird_external_mail') is True):
+        if config.get('mode') != 'demo':
+            mail_credentials.migrate_pilot(con)
         threading.Thread(target=supervise,args=(config,con,stop),name='vk-workmail',daemon=True).start()
     return stop

@@ -4,6 +4,8 @@
 !web/
 !web/assets/
 !web/assets/**
+!web/personnel/
+!web/personnel/**
 !web/index.html
 !kpi_rules.json
 !preview_server.py

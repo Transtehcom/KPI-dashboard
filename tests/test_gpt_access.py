@@ -26,6 +26,48 @@ class AccessTest(unittest.TestCase):
     def tools(self, login):
         return DataTools(self.con, self.config, load_rules(), access=Access(self.config, login))
 
+    def test_transcript_log_records_each_reader_including_admin(self):
+        from app.gpt_assistant import GPTAssistant
+        self.config["employees"].append({"login": "boss2", "name": "Администратор", "role": "manager"})
+        service = GPTAssistant(self.con, self.config, load_rules())
+        self.con.execute("INSERT INTO call_records(id,emp,dt) VALUES ('own','pm','2026-11-06')")
+        self.con.execute("INSERT INTO call_transcripts(id,segments) VALUES ('own',?)", (json.dumps([[0, 1, "Текст"]]),))
+        for login in ("pm", "boss", "boss2"):
+            if login == "boss2":
+                service.bitrix_app = Mock()
+            tools = service.user_tools(Access(self.config, login))
+            result = tools.execute("call_detail", "own", "", "2026-11", self.p)
+            self.assertTrue(result["calls"][0]["sentences"])
+        rows = self.con.execute("SELECT login,record,ip,result FROM listen_log ORDER BY login")
+        self.assertEqual([tuple(r) for r in rows], [("boss", "own", "GPT", "read"), ("boss2", "own", "GPT", "read"),
+                                                    ("pm", "own", "GPT", "read")])
+
+    def test_no_read_logged_without_transcript_text(self):
+        tools = self.tools("pm")
+        for rid, segments in (("absent", None), ("empty", []), ("blank", [[0, 1, " "]])):
+            self.con.execute("INSERT INTO call_records(id,emp,dt) VALUES (?,'pm','2026-11-06')", (rid,))
+            if segments is not None:
+                self.con.execute("INSERT INTO call_transcripts(id,segments) VALUES (?,?)", (rid, json.dumps(segments)))
+            tools.execute("call_detail", rid, "", "2026-11", self.p)
+        self.assertEqual(self.con.execute("SELECT record FROM listen_log").fetchall(), [])
+
+    def test_oversized_transcript_is_not_logged_as_read(self):
+        self.con.execute("INSERT INTO call_records(id,emp,dt) VALUES ('own','pm','2026-11-06')")
+        segments = [[i, i + 1, "текст " * 80] for i in range(120)]
+        self.con.execute("INSERT INTO call_transcripts(id,segments) VALUES ('own',?)", (json.dumps(segments),))
+        tools = self.tools("pm")
+        result = tools.execute("call_detail", "own", "", "2026-11", self.p)
+        self.assertGreater(len(json.dumps(result, ensure_ascii=False)), 55000)
+        self.assertEqual(self.con.execute("SELECT record FROM listen_log").fetchall(), [])
+
+    def test_failed_privacy_filter_does_not_log_a_read(self):
+        self.con.execute("INSERT INTO call_records(id,emp,dt) VALUES ('own','pm','2026-11-06')")
+        self.con.execute("INSERT INTO call_transcripts(id,segments) VALUES ('own',?)", (json.dumps([[0, 1, "Текст"]]),))
+        tools = self.tools("pm")
+        with patch.object(tools, "protect", side_effect=ValueError("mask")), self.assertRaisesRegex(ValueError, "mask"):
+            tools.execute("call_detail", "own", "", "2026-11", self.p)
+        self.assertEqual(self.con.execute("SELECT record FROM listen_log").fetchall(), [])
+
     def test_position_and_user_checks_fail_closed(self):
         sales = Access(self.config, "pm")
         self.assertTrue(sales.allows_intent({"domains": ["sales"], "other_people": False}))

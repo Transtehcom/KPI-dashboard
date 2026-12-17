@@ -32,6 +32,33 @@ class HelpRequestsTest(unittest.TestCase):
             self.send()
         self.bot.api.call.assert_not_called()
 
+    def test_reassignment_during_summary_stops_before_text(self):
+        self.con.execute("INSERT INTO employees(login,b24_user_id) VALUES ('other',43)")
+        help_requests.configure(self.con, 'debugger')
+        def reassign(*args, **kwargs):
+            help_requests.configure(self.con, 'other')
+            return {'result': {'summary': 'Ошибка'}}
+        self.runner.side_effect = reassign
+        self.bot.api.call.return_value = {'id': 1}
+        with self.assertRaisesRegex(ValueError, 'получатель'):
+            self.send()
+        self.bot.api.call.assert_not_called()
+        self.assertEqual(tuple(self.con.execute("SELECT sent,busy FROM help_deliveries").fetchone()), (0, 0))
+
+    def test_removal_after_text_stops_before_attachment(self):
+        help_requests.configure(self.con, 'debugger')
+        image = io.BytesIO()
+        Image.new('RGB', (2, 2)).save(image, format='PNG')
+        self.data['images'] = [base64.b64encode(image.getvalue()).decode()]
+        def remove_recipient(method, payload):
+            help_requests.configure(self.con, '')
+            return {'id': 1, 'file': {'id': 2}}
+        self.bot.api.call.side_effect = remove_recipient
+        with self.assertRaisesRegex(ValueError, 'получатель'):
+            self.send()
+        self.bot.api.call.assert_called_once()
+        self.assertEqual(tuple(self.con.execute("SELECT sent,busy FROM help_deliveries").fetchone()), (1, 0))
+
     def test_delivers_text_and_image_only_once(self):
         help_requests.configure(self.con, 'debugger')
         image = io.BytesIO()

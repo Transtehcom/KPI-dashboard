@@ -9,9 +9,10 @@ from app.server import App, DashboardHTTPServer, Handler, JsonResponse
 COOKIE = "ttk_preview_session"
 READ = set("""bootstrap overview funnel call-funnel metrics kpi-records employee employee-trend calls
 call-transcript calls-auto listen-log calendar staff suppliers workload money carriers carriers.xlsx supplier-directory
-supplier-directory.xlsx operations operations/prices operations/document operations/price-comparison sync""".split())
+supplier-directory.xlsx personnel personnel/app.js personnel/version
+operations operations/prices operations/document operations/price-comparison sync""".split())
 LOCAL_EDITS = set("""login logout kpi-decision kpi-exclusion score month-score plan manual penalty
-client-approval lead-approval logistics-cargo-assessment logistics-budget-inclusion workload-members money""".split())
+client-approval lead-approval logistics-cargo-assessment logistics-budget-inclusion workload-members money personnel""".split())
 
 
 class PreviewApp(App):

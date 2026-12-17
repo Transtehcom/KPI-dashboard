@@ -10,7 +10,7 @@ from . import call_analysis
 from .common import DATA_DIR, db_lock
 from .gpt_appserver import AppServer
 from .gpt_privacy import PrivacyContext
-from .gpt_tools import TOOLS
+from .gpt_tools import TOOLS, tool_output_fits
 from .gpt_documents import TOOLS as DOCUMENT_TOOLS
 
 
@@ -322,7 +322,7 @@ def run(service, jid, mid):
                     web_results[query.strip().casefold()] = {"pages": [], "status": output["error"]}
             check_access()
             encoded = json.dumps(output, ensure_ascii=False, allow_nan=False)
-            if len(encoded) > 55000:
+            if not tool_output_fits(encoded):
                 encoded = json.dumps({"error": "Выборка слишком велика. Укажите нужные поля, сотрудника или период"}, ensure_ascii=False)
             used_sources.update(sid for sid in re.findall(r'"source"\s*:\s*"([^"]+)"', encoded) if sid in privacy.sources)
             save_privacy()

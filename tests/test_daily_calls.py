@@ -45,6 +45,12 @@ class DailyCallsTest(unittest.TestCase):
         self.assertEqual((job['model'], job['effort'], job['fast'], job['force']),
                          ('gpt-6.1-sol', 'high', 1, 0))
 
+    def test_auto_saves_admin_astra_selection(self):
+        daily_calls.set_settings(self.con, {'enabled': True, 'model': 'gpt-6.3-astra',
+            'effort': 'ultra', 'fast': True, 'period': 'today', 'revision': 0}, 'boss')
+        saved = daily_calls.get_settings(self.con)
+        self.assertEqual((saved['model'], saved['effort'], saved['fast']), ('gpt-6.3-astra', 'ultra', True))
+
     def test_enable_requires_explicit_parameters_every_time(self):
         self.assertFalse(daily_calls.get_settings(self.con)['enabled'])
         payload = {'enabled': True, 'model': 'gpt-6.1-sol', 'effort': 'medium',

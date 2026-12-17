@@ -61,19 +61,27 @@ def match_kp_letters(kps, letters, days):
     """Пары (КП из 1С, письмо реестра) об одном и том же КП: та же компания, даты не дальше days дней.
     Каждое КП и каждое письмо — не больше чем в одной паре, ближайшие по дате. {id КП: письмо}."""
     used, out = set(), {}
+    by_name = {}
+    for i, letter in enumerate(letters):
+        name = org_key(letter.get("deal"))
+        if len(name) >= 3:
+            by_name.setdefault(f" {name} ", []).append((i, parse_date(letter["dt"])))
     for k in sorted(kps, key=lambda r: r["dt"]):
         kk, kd = org_key(k.get("client")), parse_date(k["dt"])
         if len(kk) < 3:
             continue
+        client = f" {kk} "
         best = None
-        for i, l in enumerate(letters):
-            lk = org_key(l.get("deal"))
-            # та же компания: названия совпадают или одно целиком, по словам, входит в другое («Кама» ≠ «Камаз»)
-            if i in used or len(lk) < 3 or not (f" {kk} " in f" {lk} " or f" {lk} " in f" {kk} "):
+        for name, candidates in by_name.items():
+            if client not in name and name not in client:  # по целым словам, «Кама» ≠ «Камаз»
                 continue
-            gap = abs((parse_date(l["dt"]) - kd).days)
-            if gap <= days and (best is None or gap < best[0]):
-                best = (gap, i)
+            for i, date in candidates:
+                if i in used:
+                    continue
+                gap = abs((date - kd).days)
+                # При равных интервалах важен исходный порядок писем, даже из разных групп.
+                if gap <= days and (best is None or (gap, i) < best):
+                    best = (gap, i)
         if best:
             used.add(best[1])
             out[k["id"]] = letters[best[1]]
@@ -1788,22 +1796,25 @@ class Engine:
             "absent": absent, "absence": absence if absence["days"] or absence["truancy_days"] else None,
         }
 
-    def summary(self, login, month):
-        r = self.compute(login, month)
-        return {"month": month, "payout": r["payout"], "share": r["share"],
+    @staticmethod
+    def _summary(r):
+        return {"month": r["month"], "payout": r["payout"], "share": r["share"],
                 "items": [{"n": i["n"], "pct": i["pct"], "status": i["status"], "payout": i["payout"]} for i in r["items"]]}
+
+    def summary(self, login, month):
+        return self._summary(self.compute(login, month))
 
     def trend(self, login, month, n=6):
         return [self.summary(login, month_add(month, -k)) for k in range(n - 1, -1, -1)]
 
-    def year_trend(self, login, year):
+    def year_trend(self, login, year, selected=None):
         current = today().strftime("%Y-%m")
         rows = []
         for number in range(1, 13):
             month = f"{year}-{number:02d}"
             row = {"month": month, "payout": None, "share": None, "future": True}
             if month <= current:
-                row = self.summary(login, month)
+                row = self._summary(selected) if selected and selected["month"] == month else self.summary(login, month)
             rows.append(row)
         return rows
 
@@ -1812,12 +1823,13 @@ class Engine:
         alerts = []
         for e in self.employees():
             r = self.compute(e["login"], month)
-            r["trend"] = [{"month": t["month"], "share": t["share"], "payout": t["payout"]} for t in self.trend(e["login"], month)]
-            for i in r["items"]:
-                i.pop("details", None)
-                i.pop("funnel", None)
-                i.pop("entry", None)
-            groups.setdefault(e["position"], []).append(r)
+            previous = self.trend(e["login"], month_add(month, -1), n=5)
+            row = {key: r[key] for key in ("login", "name", "draft", "absent", "zero_all", "payout", "share",
+                                          "kpi_bonus", "met_count", "item_count")}
+            row["trend"] = [{"month": t["month"], "share": t["share"], "payout": t["payout"]} for t in (*previous, r)]
+            row["items"] = [{key: i[key] for key in ("code", "n", "title", "amount", "pct", "status", "payout")}
+                            for i in r["items"]]
+            groups.setdefault(e["position"], []).append(row)
             for z in r["zero_all"]:
                 alerts.append({"login": e["login"], "name": e["name"], "level": "critical", "text": z})
             for w in r["warnings"]:

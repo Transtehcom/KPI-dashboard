@@ -154,6 +154,29 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(({t["uid"] for t in d["tasks"]}, [p["uid"] for p in d["people"]]), ({ANNA}, [ANNA]))
         self.assertEqual(workload.build(self.con, self.config, uids=set())["tasks"], [])
 
+    def test_personal_query_fetches_only_visible_leaf_tasks_in_stable_order(self):
+        replace_rows(self.con, "task_ledger", [
+            task("z"), task("container"), task("hidden", uid=BOSS, parent="container", status="7"),
+            task("other", uid=BOSS), task("a", status=None), task("declined", status="7")])
+        fetched = []
+        factory = self.con.row_factory
+
+        def capture(cursor, row):
+            result = factory(cursor, row)
+            if "history" in result.keys():
+                fetched.append(result["id"])
+            return result
+
+        self.con.row_factory = capture
+        data = workload.build(self.con, self.config, viewer_login="an")
+        self.assertEqual([t["id"] for t in data["tasks"]], ["z", "a"])
+        self.assertEqual(fetched, ["z", "a"])
+        self.config["employees"].append({"login": "alias", "b24_user_id": ANNA})
+        restricted = workload.build(self.con, self.config, viewer_login="an")
+        self.assertEqual(restricted["tasks"], [])
+        self.assertFalse(restricted["has_data"])
+        self.assertTrue(workload.build(self.con, self.config, uids=set())["has_data"])
+
     def test_workload_group_preserves_individual_people(self):
         data = workload.build(self.con, self.config)
         groups = {person["uid"]: person["group"] for person in data["people"]}
@@ -323,6 +346,24 @@ class OneCWorkloadTest(unittest.TestCase):
         self.assertEqual(workload.build(self.con, self.config, uids={ANNA})["documents"], [])
         self.assertEqual(workload.build(self.con, self.config, uids=set())["documents"], [])
 
+    def test_home_distinguishes_review_without_history_from_return_to_work(self):
+        import datetime as dt
+        replace_rows(self.con, "task_ledger", [
+            task("1", status="4", control=1),
+            task("2", status="3", control=1, history=[
+                st("2026-10-09T12:00:00", "3", "4"), st("2026-10-11T12:00:00", "4", "3", BOSS)]),
+        ])
+        report = workload.build(self.con, self.config, now=dt.datetime.fromisoformat(NOW))
+        full = {row["id"]: row for row in report["tasks"]}
+        self.assertEqual(full["1"]["overdue_days"], 0)
+        self.assertTrue(full["2"]["on_rework"])
+        self.assertGreater(full["2"]["overdue_days"], 0)
+        home = workload.home_view(report)
+        self.con.execute("UPDATE task_ledger SET tags='malformed'")
+        self.assertEqual(workload.build(self.con, self.config, now=dt.datetime.fromisoformat(NOW), home=True), home)
+        self.assertEqual({row["id"]: (row.get("on_review"), row["exec_at"]) for row in home["tasks"]},
+                         {"1": (True, None), "2": (False, None)})
+
     def test_department_grant_only_exposes_viewers_own_workload(self):
         from app import section_access
         from app.common import db_lock
@@ -335,8 +376,8 @@ class OneCWorkloadTest(unittest.TestCase):
         handler.app = SimpleNamespace(con=self.con, config=self.config, rules={}, lock=db_lock(),
                                       session_user=lambda token: viewer)
         handler.token = lambda: "fixture"
-        def report():
-            response = handler.api_response("GET", "/api/workload", {"login":"boss","all":"1"})
+        def report(**options):
+            response = handler.api_response("GET", "/api/workload", {"login":"boss","all":"1", **options})
             self.assertEqual(response.code, 200)
             return response.data
         data = report()
@@ -344,12 +385,23 @@ class OneCWorkloadTest(unittest.TestCase):
         self.assertEqual([t["id"] for t in data["tasks"]], ["1"])
         self.assertEqual([d["emp"] for d in data["documents"]], ["anna"])
         self.assertNotIn("configuration", data)
+        with mock.patch.object(workload, "object_url", side_effect=AssertionError("unused chart link")):
+            home = report(view="home")
+        self.assertEqual(set(home), {"generated", "onec", "people", "tasks", "documents"})
+        self.assertEqual(home["onec"], {"loaded": True})
+        self.assertEqual([p["login"] for p in home["people"]], ["anna"])
+        self.assertEqual(home["tasks"], [dict(uid=ANNA, id="1", title="Задача 1", open=True,
+                                             deadline=DL, on_review=False, exec_at=None, closed=None)])
+        self.assertEqual(home["documents"], [dict(uid=ANNA, entity="Document_Order", number="001",
+                                                 is_closed=False, closed_at=None, timing_applicable=True,
+                                                 deadline="2026-10-10T23:59:59")])
         viewer["view_dept_kpi"] = True
         self.config["employees"][1]["department"] = "Отдел логистики"
         data = report()
         self.assertEqual({t["id"] for t in data["tasks"]}, {"1", "2"})
         self.assertEqual({d["emp"] for d in data["documents"]}, {"anna", "boss"})
         self.assertNotIn("configuration", data)
+        self.assertEqual({t["id"] for t in report(view="home")["tasks"]}, {"1", "2"})
         self.config["employees"][1]["department"] = "ОП"
         self.assertEqual([t["id"] for t in report()["tasks"]], ["1"])
         viewer["view_dept_kpi"] = False
@@ -357,6 +409,11 @@ class OneCWorkloadTest(unittest.TestCase):
         self.assertTrue(all(not report()[k] for k in ("people","tasks","documents")))
         viewer.update(login="boss", role="manager")
         self.assertEqual({d["emp"] for d in report()["documents"]}, {"anna","boss"})
+        home = report(view="home")
+        self.assertNotIn("configuration", home)
+        self.assertEqual({p["login"] for p in home["people"]}, {"anna", "boss"})
+        self.assertEqual(set(home["people"][0]), {"login", "uid", "group", "included", "name"})
+        self.assertEqual({d["uid"] for d in home["documents"]}, {ANNA, BOSS})
 
     def test_other_instant_document_types_have_no_timing_assessment(self):
         entities = [

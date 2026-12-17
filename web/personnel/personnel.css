@@ -1,0 +1,100 @@
+.personnel{display:flex;flex-direction:column;gap:15px;min-width:0;color:var(--fg)}
+.personnel .head{margin:0;gap:15px;align-items:center;flex-wrap:wrap}
+.personnel .head>div{min-width:0}
+.personnel .sub,.personnel h2,.personnel .hh-extra,.personnel .muted{overflow-wrap:anywhere}
+.personnel #hh-status:empty,.personnel #mapView:empty,.personnel #notice:empty{display:none}
+.personnel #hh-status{font-size:13px;color:var(--accent)}
+.personnel .hh-tools,.personnel .hh-tabs,.personnel .ctrl{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.personnel .hh-tabs{padding:5px;border:1px solid var(--line);border-radius:11px;background:var(--surface);gap:3px}
+.personnel .hh-tabs .btn{border-color:transparent;background:transparent;box-shadow:none;padding:9px 14px;color:var(--fg-2)}
+.personnel .hh-tabs .btn:hover{color:var(--accent);background:var(--accent-soft)}
+.personnel .hh-tabs .btn[aria-pressed=true]{background:var(--accent);color:var(--accent-ink,#fff)}
+.personnel .hh-content,.personnel .panel-b,.personnel #preview{display:grid;grid-template-columns:minmax(0,1fr);gap:13px;min-width:0}
+.personnel .hh-content{gap:16px}
+.personnel .hh-content>.panel{min-width:0}
+.personnel .panel-b{font-size:13px;line-height:1.55}
+.personnel p{margin:0}
+.personnel .hh-filters{align-items:flex-end;gap:10px 15px}
+.personnel .hh-filters label,.personnel .fieldsMap label,.personnel .ctrl label:not(.hh-file){display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:600;color:var(--fg-2);min-width:0}
+.personnel .hh-filters label{flex:1 1 190px;max-width:320px}
+.personnel .hh-filters label:last-of-type{flex-basis:260px;max-width:475px}
+.personnel input,.personnel select,.personnel textarea{max-width:100%;min-width:0;border:1px solid var(--line-strong);color:var(--fg);background:var(--surface);font:500 13px/1.35 var(--body,Montserrat,sans-serif);border-radius:7px;padding:8px 10px}
+.personnel select,.personnel input{min-height:36px}
+.personnel #vac,.personnel .fieldsMap select{width:100%;text-overflow:ellipsis}
+.personnel .hh-cards{display:grid;gap:17px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.personnel .hh-cards.single{grid-template-columns:minmax(0,1fr)}
+.personnel .vacancy{min-width:0;overflow:hidden}
+.personnel .panel-h h2{flex:1 1 190px;min-width:0}
+.personnel .hh-nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.personnel .hh-nums>div{background:var(--surface-2);border-radius:11px;padding:14px;min-width:0}
+.personnel .eyebrow{font-size:11px;overflow-wrap:anywhere;letter-spacing:.025em;line-height:1.35}
+.personnel .hh-nums strong{font:600 clamp(21px,2.4vw,32px)/1.4 var(--head);letter-spacing:-.02em;color:var(--accent);display:inline-block;max-width:100%;overflow-wrap:anywhere}
+.personnel .hh-delta{font:500 12px var(--mono);color:var(--fg-2);display:inline-block;margin-left:9px}
+.personnel .hh-band{border-top:1px solid var(--line);font-size:13px;font-weight:600;color:var(--fg-2);padding-top:12px}
+.personnel .hh-bars{display:grid;gap:10px}
+.personnel .hh-line,.personnel .hh-extra{display:grid;grid-template-columns:minmax(120px,1fr) minmax(40px,2fr) minmax(38px,auto) 76px;gap:12px;align-items:center}
+.personnel .hh-line b,.personnel .hh-line small,.personnel .hh-extra b,.personnel .hh-extra small{font:500 13px var(--mono);text-align:right}
+.personnel .hh-line small,.personnel .hh-extra small{color:var(--fg-3);font-size:12px}
+.personnel .hh-line b{font-weight:600}
+.personnel .hh-track{height:9px;background:var(--surface-2);border-radius:8px;overflow:hidden}
+.personnel .hh-track i{height:100%;border-radius:8px;display:block;background:linear-gradient(90deg,#424591,#3182af,#3ab7af);transform-origin:left}
+@media (prefers-reduced-motion:no-preference){.personnel .hh-track i{animation:hh-enter .52s cubic-bezier(.2,.8,.2,1)}}
+@keyframes hh-enter{from{transform:scaleX(0)}}
+.personnel .hh-extra{grid-template-columns:minmax(0,1fr) auto auto;border-top:1px solid var(--line);padding-top:8px}
+.personnel .hh-tip{font-size:12px;color:var(--fg-3);line-height:1.5}
+.personnel .hh-warning,.personnel .warnHH:not(:empty),.personnel #notice:not(:empty){border-radius:9px;color:var(--warn);padding:11px 15px;background:var(--warn-soft);font-size:13px;overflow-wrap:anywhere}
+.personnel .hh-warning .btn{margin-left:7px}
+.personnel .hh-scroll{overflow:auto;max-width:100%;min-width:0}
+.personnel .hh-scroll table{width:100%;min-width:550px}
+.personnel .hh-scroll table th,.personnel .hh-scroll table td{font-size:12px;padding:10px 12px}
+.personnel .hh-scroll table th{min-width:94px;white-space:normal;overflow-wrap:anywhere;font-weight:600}
+.personnel .hh-scroll table td,.personnel .hh-scroll table th{text-align:right}
+.personnel .hh-scroll table td:first-child,.personnel .hh-scroll table th:first-child{text-align:left;white-space:normal;min-width:140px}
+.personnel .hh-scroll .hh-reference th,.personnel .hh-scroll .hh-reference td{text-align:left;min-width:95px;max-width:370px;vertical-align:top;white-space:normal;overflow-wrap:anywhere}
+.personnel .hh-scroll .hh-reference tr.hh-selected td{background:var(--accent-soft);color:var(--accent)}
+.personnel .hh-scroll .hh-reference td:nth-child(4),.personnel .hh-scroll .hh-reference td:nth-child(5){min-width:195px}
+.personnel .hh-scroll .hh-reference a{color:var(--accent);text-decoration:underline}
+.personnel .fieldsMap{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:12px 15px}
+.personnel .hh-input{border-top:1px solid var(--line);padding:10px 0}
+.personnel .hh-input summary{font-weight:600;color:var(--accent);cursor:pointer}
+.personnel .hh-input[open]>*:not(summary){margin-top:13px}
+.personnel .hh-input textarea{width:100%;min-height:110px;display:block}
+.personnel .hh-hand input{width:110px}
+.personnel .hh-hand td:first-child input{width:200px}
+.personnel .hh-hand th:first-child,.personnel .hh-hand td:first-child{position:sticky;left:0;z-index:1;background:var(--surface)}
+.personnel .hh-hand td{padding:5px!important}
+.personnel .hh-file{position:relative;cursor:pointer;overflow:hidden}
+.personnel .hh-file:focus-within{outline:2px solid var(--accent)}
+.personnel .hh-file input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.personnel #mapView{scroll-margin-top:160px}
+.personnel .hh-pager{justify-content:center}
+@media(max-width:1120px){.personnel .hh-cards{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){
+ .personnel .hh-nums{grid-template-columns:1fr 1fr}
+ .personnel .hh-nums>div{padding:11px}
+ .personnel .hh-line{grid-template-columns:minmax(0,1fr) auto minmax(48px,auto);gap:3px 9px;font-size:12px}
+ .personnel .hh-track{grid-column:1/-1;grid-row:2;height:6px}
+ .personnel .hh-hand td:first-child input{width:116px}
+ .personnel .hh-tabs .btn{font-size:12px;padding:7px 9px}
+ .personnel .hh-filters label,.personnel .hh-filters label:last-of-type{max-width:100%;flex-basis:100%}
+ .personnel .ctrl>* {max-width:100%}
+ .personnel .hh-tip{overflow-wrap:anywhere}
+}
+@media print{
+ body:has(.personnel) .top,body:has(.personnel) .side,body:has(.personnel) canvas,.personnel .btn,.personnel .hh-tabs,.personnel .hh-tools,.personnel .hh-input,.personnel #hh-status{display:none!important}
+ body:has(.personnel),body:has(.personnel) #root,body:has(.personnel) .shell,body:has(.personnel) main,.personnel,.personnel .hh-content,.personnel .hh-cards,.personnel .panel,.personnel .panel-b,.personnel .hh-scroll{height:auto!important;display:block!important;overflow:visible!important;margin:0!important;max-width:100%!important}
+ .personnel .vacancy,.personnel tr,.personnel .panel:has(.hh-nums),.personnel .panel:not(:has(table)){break-inside:avoid}
+ .personnel .hh-content[data-current-tab=load]{display:none!important}
+ .personnel .panel-b,.personnel .panel-h{padding:8px 11px}
+ .personnel .hh-nums>div{padding:8px}
+ .personnel .hh-nums strong{font-size:21px}
+ .personnel .hh-band,.personnel .hh-extra{padding-top:4px}
+ .personnel .hh-line,.personnel .hh-extra,.personnel .panel-b{font-size:11px;line-height:1.35}
+ .personnel .hh-bars{gap:4px}
+ .personnel .hh-scroll td{word-break:normal;overflow-wrap:anywhere;white-space:normal}
+ .personnel .hh-scroll table,.personnel .hh-scroll tr>*{min-width:0!important;font-size:9pt!important}
+ .personnel .hh-scroll tr>*{padding:4px!important;white-space:normal!important}
+ .personnel .panel{margin-bottom:14px!important}
+ .personnel .hh-nums{grid-template-columns:repeat(4,1fr)}
+ .personnel .hh-track i{animation:none}
+}

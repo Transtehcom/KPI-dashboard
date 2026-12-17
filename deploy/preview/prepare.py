@@ -33,7 +33,7 @@ def snapshot(source, target):
 def main():
     (PREVIEW / "data").mkdir(parents=True, exist_ok=True)
     files = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "app", "web/assets", "web/index.html", "kpi_rules.json"], cwd=ROOT
+        ["git", "ls-files", "-z", "--", "app", "web/assets", "web/personnel", "web/index.html", "kpi_rules.json"], cwd=ROOT
     ).decode().split("\0")
     for name in filter(None, files):
         target = PREVIEW / name

@@ -19,6 +19,7 @@ function fixture() {
       if (selector.includes('.stat .v')) return this.kind === 'value';
       if (selector.includes('details.more')) return this.kind === 'details';
       if (selector === '.empty') return this.kind === 'loading';
+      if (selector === '[role="alert"]') return this.role === 'alert';
       return false;
     }
     closest(selector) {
@@ -60,7 +61,11 @@ function fixture() {
   class Observer {
     constructor(callback) { this.callback = callback; observers.push(this); }
     observe(target, options) { this.target = target; this.options = options; }
-    emit(records) { this.callback(records); }
+    emit(records) {
+      const {attributes, attributeFilter} = this.options;
+      this.callback(records.filter(record => record.type !== 'attributes' ||
+        ((attributes ?? !!attributeFilter) && (!attributeFilter || attributeFilter.includes(record.attributeName)))));
+    }
   }
   class Intersections {
     constructor(callback) { this.callback = callback; this.nodes = new Set(); intersections.push(this); }
@@ -112,6 +117,17 @@ loading.textContent = 'За период записей нет';
 f.mutate([{type: 'characterData', target: {parentElement: loading}}]); f.flush();
 assert.ok(!loading.classes.has('motion-loading'));
 assert.equal(loading['aria-busy'], undefined);
+loading.textContent = 'Загружаю переписку…';
+f.mutate([{type: 'childList', target: loading}]); f.flush();
+assert.equal(loading['aria-busy'], 'true', 'mail and carriers must also announce pending loads');
+loading.setAttribute('role', 'alert');
+f.mutate([{type: 'attributes', target: loading, attributeName: 'role'}]); f.flush();
+assert.equal(loading['aria-busy'], undefined, 'an alert must clear busy even before its text changes');
+assert.ok(!loading.classes.has('motion-loading'));
+loading.textContent = 'Загрузка прервана…';
+f.mutate([{type: 'childList', target: loading}]); f.flush();
+assert.equal(loading['aria-busy'], undefined, 'an error must never hide behind a busy state');
+assert.equal(loading.role, 'alert');
 f.value.textContent = '150 000 ₽';
 for (let index = 0; index < 20; index++) {
   f.mutate([{type: 'characterData', target: {parentElement: f.value}}]);

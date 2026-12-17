@@ -18,6 +18,7 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass
+from functools import lru_cache
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -27,7 +28,7 @@ from . import tender_followups, daily_calls
 from . import mail_credentials, workmail
 from . import supplier_directory
 from . import supplier_export, gpt_voice, help_requests
-from . import section_access, department_reports
+from . import section_access, department_reports, sellbird_panel, sellbird_profiles, personnel
 
 from . import money, onec_money, onec_suppliers, sales_panel, b24_calendar, call_analysis, call_records, employees, manual, metrics, sync, transcripts, workload
 from .common import (ROOT, connect, current_month, db_lock, load_config, load_rules, month_add, month_bounds,
@@ -49,10 +50,19 @@ BITRIX_APP_PATHS = {"/bitrix24/ttkgpt/", "/bitrix24/ttkgpt/install", "/bitrix24/
 # защита от подбора пароля: не больше LOGIN_MAX_FAILS неудачных попыток за LOGIN_WINDOW секунд
 LOGIN_MAX_FAILS = 10
 LOGIN_WINDOW = 15 * 60
+BODY_LIMITS = {
+    "/api/personnel": (personnel.MAX_BODY, "Размер набора статистики превышает 8 МБ."),
+    "/api/staff/workmail": (4096, "Неверный размер запроса подключения почты."),
+    "/api/help": (14_000_000, "Общий размер скриншотов — до 10 МБ."),
+    "/api/gpt-voice": (14_000_000, "Размер аудиозаписи превышает 10 МБ"),
+    "/api/gpt-upload": (14_000_000, "Размер запроса загрузки превышает лимит 10 МБ для изображения"),
+}
 
 
 class BadRequest(Exception):
-    pass
+    def __init__(self, message, code=400):
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass
@@ -79,6 +89,7 @@ def set_password(con, login, password):
     h, salt = hash_password(password)
     with db_lock():
         con.execute("INSERT OR REPLACE INTO users (login, pwd_hash, salt) VALUES (?,?,?)", (login, h, salt))
+        con.execute("DELETE FROM sessions WHERE login=?", (login,))
         con.commit()
 
 
@@ -126,6 +137,9 @@ class App:
 
     def login_blocked(self, key):
         now = time.monotonic()
+        if now >= getattr(self, "_next_login_cleanup", 0):
+            self.login_fails = {k: ts for k, ts in self.login_fails.items() if ts and now - ts[-1] < LOGIN_WINDOW}
+            self._next_login_cleanup = now + LOGIN_WINDOW
         fails = [t for t in self.login_fails.get(key, []) if now - t < LOGIN_WINDOW]
         self.login_fails[key] = fails
         return len(fails) >= LOGIN_MAX_FAILS
@@ -218,6 +232,12 @@ class App:
         dep = e.get("department") or self.rules["positions"].get(e.get("position"), {}).get("department")
         return self.rules.get("departments", {}).get(dep, dep) if dep else None
 
+    def last_sync(self, is_mgr):
+        last = sync.last_sync(self.con)
+        if is_mgr or not last:
+            return last
+        return {key: last[key] for key in ("id", "started", "finished", "status")}
+
     def bootstrap(self, me):
         is_mgr = me.get("role") == "manager"
         own_mail = self.config.get("mode") != "demo" and (is_mgr or any(
@@ -225,6 +245,10 @@ class App:
         # руководителю — все открытые сотрудники, в том числе без KPI (в меню они помечены «KPI не назначен»)
         emps = [e for e in self.config["employees"] if e.get("visible", e.get("role") != "manager")] if is_mgr else [me]
         visible_sections = list(section_access.SECTIONS) if is_mgr else section_access.visible(self.con, me.get("department"))
+        # A department cannot grant access to recruiting statistics.
+        visible_sections = [key for key in visible_sections if key != "personnel"]
+        if personnel.allowed(me):
+            visible_sections.append("personnel")
         metric_kinds = section_access.metric_kinds(me) if "metrics" in visible_sections else ()
         if not metric_kinds:
             visible_sections = [key for key in visible_sections if key != "metrics"]
@@ -234,7 +258,6 @@ class App:
                               if e["login"] != me["login"] and employees.can_view_colleague_kpi(me, e)]
         allowed_positions = {e.get("position") for e in [me, *department_kpi]} if "kpi" in visible_sections else set()
         cm = current_month()
-        last = sync.last_sync(self.con)
         return {
             "me": {"login": me["login"], "name": me["name"], "url": employee_url(self.config,me["login"]), "role": me.get("role", "employee")},
             **({"home_employees": [{"login": e["login"], "name": e["name"], "position": e.get("position")}
@@ -261,7 +284,7 @@ class App:
             "mode": self.config.get("mode", "demo"),
             "payout_mode": self.rules.get("payout", {}).get("mode", "binary"),
             "criteria_titles": CRITERIA_TITLES,
-            "last_sync": last,
+            "last_sync": self.last_sync(is_mgr),
             "sync_running": sync.is_running(),
             "operations_enabled": bool(self.config.get('operations',{}).get('enabled')),
         }
@@ -316,12 +339,16 @@ class App:
         rows = call_records.listing(self.con, self.config, emps=emps, deal=deal, date_from=date_from, date_to=date_to,
                                     with_listens=is_mgr, feedback_pending=is_mgr and q.get("feedback") == "pending")
         names = {e["login"]: e["name"] for e in self.config["employees"]}
-        feedback = call_feedback.listing(self.con, [r["id"] for r in rows], author=None if is_mgr else me["login"])
-        rechecks = call_recheck.listing(self.con, [r["id"] for r in rows], author=None if is_mgr else me["login"])
         for r in rows:
             r["emp_name"] = names.get(r["emp"], r["emp"])
             r["can_listen"] = call_records.can_listen(self.config, me, r)
+            if not r["can_listen"]:
+                r["analysis"] = None
             r["can_rate"] = not is_mgr and r["emp"] == me["login"] and r["can_listen"] and bool(r["analysis"])
+        audible_ids = [r["id"] for r in rows if r["can_listen"]]
+        feedback = call_feedback.listing(self.con, audible_ids, author=None if is_mgr else me["login"])
+        rechecks = call_recheck.listing(self.con, audible_ids, author=None if is_mgr else me["login"])
+        for r in rows:
             r["feedback"] = feedback.get(r["id"], [])
             for item in r["feedback"]:
                 item["author_name"] = names.get(item["author"], item["author"])
@@ -370,9 +397,25 @@ class App:
             if it["code"] == "tender_receivables" or it.get("uses_penalties"):
                 it["penalties"] = manual.penalties_block(self.con, login, month)
                 it["penalties"]["source_known"] = bool(it.get("penalties_source_known"))
-        r["trend"] = self.engine.year_trend(login, month[:4])
+        r["trend"] = self.engine.year_trend(login, month[:4], selected=r)
         r["weeks"] = weeks_of_month(month)
         return r
+
+
+@lru_cache(maxsize=64)
+def _read_public_file(path, fingerprint):
+    with open(path, "rb") as f:
+        body = f.read()
+    if path.endswith(".html"):
+        body = PAGE_HEAD + body + b"</body></html>"
+    return body, 'W/"' + hashlib.sha256(body).hexdigest() + '"'
+
+
+def _compress(body):
+    return gzip.compress(body, compresslevel=5, mtime=0)
+
+
+_compress_public_file = lru_cache(maxsize=64)(_compress)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -383,7 +426,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ---------- ответы
-    def encode_body(self, body):
+    def encode_body(self, body, compress=_compress):
         self.send_header("Vary", "Accept-Encoding")
         if len(body) < 1024:
             return body
@@ -400,15 +443,20 @@ class Handler(BaseHTTPRequestHandler):
             accepted[parts[0]] = quality
         if accepted.get("gzip", accepted.get("*", 0)) <= 0:
             return body
-        compressed = gzip.compress(body, compresslevel=5, mtime=0)
+        compressed = compress(body)
         if len(compressed) >= len(body):
             return body
         self.send_header("Content-Encoding", "gzip")
         return compressed
 
+    def send_dashboard_response(self, code):
+        self.send_response(code)
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+
     def send_json(self, obj, code=200, cookie=None):
         body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
-        self.send_response(code)
+        self.send_dashboard_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         if cookie is not None:
@@ -419,24 +467,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def send_file(self, path, ctype):
-        with open(path, "rb") as f:
-            body = f.read()
-        if path.endswith(".html"):
-            body = PAGE_HEAD + body + b"</body></html>"
-        etag = 'W/"' + hashlib.sha256(body).hexdigest() + '"'
+        stat = os.stat(path)
+        body, etag = _read_public_file(path, (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns))
         conditional = [tag.strip() for tag in self.headers.get("If-None-Match", "").split(",")]
         if etag in conditional or "*" in conditional:
-            self.send_response(304)
+            self.send_dashboard_response(304)
             self.send_header("ETag", etag)
             self.send_header("Vary", "Accept-Encoding")
             self.send_header("Cache-Control", "no-cache" if path.endswith(".html") else "public, max-age=86400")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        self.send_response(200)
+        self.send_dashboard_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("ETag", etag)
-        body = self.encode_body(body)
+        body = self.encode_body(body, compress=_compress_public_file)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         if path.endswith(".html"):  # после обновления дашборда браузер не должен показывать старую страницу
@@ -514,21 +559,32 @@ class Handler(BaseHTTPRequestHandler):
         return c["kpi_session"].value if "kpi_session" in c else None
 
     def body(self):
-        n = int(self.headers.get("Content-Length", 0) or 0)
-        if self.path.split("?", 1)[0] == "/api/staff/workmail" and not 0 < n <= 4096:
-            raise BadRequest("Неверный размер запроса подключения почты.")
-        if self.path.split("?", 1)[0] == "/api/help" and not 0 < n <= 14000000:
-            raise BadRequest("Общий размер скриншотов — до 10 МБ.")
-        if self.path.split("?", 1)[0] == "/api/gpt-voice" and not 0 < n <= 14000000:
-            raise BadRequest("Размер аудиозаписи превышает 10 МБ")
-        if self.path.split("?", 1)[0] == "/api/gpt-upload" and not 0 < n <= 14000000:
-            raise BadRequest("Размер запроса загрузки превышает лимит 10 МБ для изображения")
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or len(lengths) > 1:
+            raise BadRequest("Некорректный размер запроса")
+        if not lengths:
+            raise BadRequest("Укажите Content-Length", 411)
+        value = lengths[0].strip()
+        if not re.fullmatch("[0-9]+", value):
+            raise BadRequest("Некорректный размер запроса")
+        path = urlparse(self.path).path
+        limit, message = BODY_LIMITS.get(path, (1_048_576, "Размер запроса превышает 1 МБ"))
+        value = value.lstrip("0") or "0"
+        if len(value) > len(str(limit)) or int(value) > limit:
+            raise BadRequest(message, 413)
+        n = int(value)
         if not n:
+            if path in BODY_LIMITS:
+                raise BadRequest("Пустой запрос")
             return {}
-        if "application/json" not in (self.headers.get("Content-Type") or ""):
-            raise BadRequest("Ожидается JSON")
+        types = self.headers.get_all("Content-Type", [])
+        if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
+            raise BadRequest("Ожидается JSON", 415)
+        raw = self.rfile.read(n)
+        if len(raw) != n:
+            raise BadRequest("Тело запроса получено не полностью")
         try:
-            b = json.loads(self.rfile.read(n).decode("utf-8"))
+            b = json.loads(raw.decode("utf-8"))
         except ValueError:
             raise BadRequest("Некорректный JSON")
         if not isinstance(b, dict):
@@ -632,6 +688,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path == "/sellbird" or u.path.startswith("/sellbird/"):
+            return sellbird_panel.serve(self, u)
         if u.path in BITRIX_APP_PATHS:
             return self.bitrix_app_response("GET", u)
         if not u.path.startswith("/api/"):
@@ -648,8 +706,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.api("GET", u.path, {k: v[0] for k, v in parse_qs(u.query).items()})
 
+    def do_DELETE(self):
+        u = urlparse(self.path)
+        if u.path.startswith("/sellbird/"):
+            return sellbird_panel.serve(self, u)
+        self.send_error(405)
+
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == "/sellbird" or u.path.startswith("/sellbird/"):
+            return sellbird_panel.serve(self, u)
         if u.path in BITRIX_APP_PATHS:
             return self.bitrix_app_response("POST", u)
         self.api("POST", u.path, {k: v[0] for k, v in parse_qs(u.query).items()})
@@ -761,7 +827,10 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(response, FileResponse):
             self.send_response(200)
             self.send_header('Content-Type', response.content_type)
-            self.send_header('Content-Disposition', 'attachment; filename="' + response.filename + '"')
+            if response.content_type.startswith('text/javascript'):
+                self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+            else:
+                self.send_header('Content-Disposition', 'attachment; filename="' + response.filename + '"')
             self.send_header('Content-Length', str(len(response.body)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
@@ -772,11 +841,41 @@ class Handler(BaseHTTPRequestHandler):
             # Socket writes can wait on a slow client. Release database locks first.
             self.send_json(response.data, response.code, response.cookie)
 
+    def personnel_response(self, method, path, query, me):
+        if not personnel.allowed(me):
+            return JsonResponse({"error": "Нет доступа к разделу «Персонал»."}, 403)
+        if path == "/api/personnel/app.js" and method == "GET":
+            return FileResponse(personnel.app_script(), "personnel.js", "text/javascript; charset=utf-8")
+        if path not in ("/api/personnel", "/api/personnel/version"):
+            return JsonResponse({"error": "Не найдено"}, 404)
+        if method != "GET" and not (method == "POST" and path == "/api/personnel"):
+            return JsonResponse({"error": "Метод недоступен"}, 405)
+        # Read the upload without holding the dashboard's database lock, then check
+        # the session again in case the permission was revoked during the upload.
+        data = self.body() if method == "POST" else None
+        app = self.app
+        with app.lock:
+            if not personnel.allowed(app.session_user(self.token()) or {}):
+                return JsonResponse({"error": "Нет доступа к разделу «Персонал»."}, 403)
+            try:
+                if path == "/api/personnel/version":
+                    return JsonResponse({"revision": personnel.version(app.con)})
+                if data is not None:
+                    return JsonResponse(personnel.save(app.con, data))
+                if "report" in query:
+                    return JsonResponse(personnel.report(app.con, query["report"]))
+                return JsonResponse(personnel.listing(app.con))
+            except personnel.Conflict as exc:
+                return JsonResponse({"error": str(exc)}, 409)
+            except ValueError as exc:
+                raise BadRequest(str(exc)) from None
+
     def api_response(self, method, path, q):
         app = self.app
         stack = ExitStack()
         try:
-            b = self.body() if method == "POST" else {}
+            is_personnel = path == "/api/personnel" or path.startswith("/api/personnel/")
+            b = self.body() if method == "POST" and not is_personnel else {}
             if path == "/api/login" and method == "POST":
                 login = str(b.get("login") or "").strip().lower()
                 key = (self.client_ip(), login)
@@ -803,10 +902,13 @@ class Handler(BaseHTTPRequestHandler):
             if not me:
                 return JsonResponse({"error": "Требуется вход"}, 401)
             is_mgr = me.get("role") == "manager"
+            if is_personnel:
+                return self.personnel_response(method, path, q, me)
             if path == "/api/staff/workmail" and method == "POST":
                 def assigned():
                     recipient = help_requests.recipient(app.con)
-                    return recipient and recipient["login"] == me["login"] and app.config.get("mode") != "demo"
+                    return recipient and recipient["login"] == me["login"] and (
+                        app.config.get("mode") != "demo" or app.config.get("sellbird_external_mail") is True)
                 login = str(b.get("login") or "")
                 action = b.get("action","connect")
                 with app.lock:
@@ -825,15 +927,21 @@ class Handler(BaseHTTPRequestHandler):
                             except OSError:
                                 raise BadRequest("Не удалось удалить сохранённый пароль в Windows. Повторите попытку.") from None
                         return JsonResponse({"ok":True})
+                    if not sellbird_profiles.pilot_accounts_ready(app, login, me["login"]):
+                        raise BadRequest("Для рабочей почты смените стандартные пароли сотрудника, отладчика и администраторов тестовой копии.")
                     if action != "connect":
                         raise BadRequest("Неизвестная операция с ящиком.")
                 mailbox = str(b.get("mailbox") or "").strip().lower()
+                if binding and binding["mailbox"].lower() != mailbox:
+                    return JsonResponse({"error":"Сначала отключите текущий ящик кнопкой «Удалить почту»."},409)
                 password = b.pop("password",None)
                 try:
                     mail_credentials.validate(mailbox,password)
                     with app.lock:
                         if not assigned():
                             return JsonResponse({"error":"Назначение отладчика изменилось"},403)
+                        if not sellbird_profiles.pilot_accounts_ready(app, login, me["login"]):
+                            raise BadRequest("Перед подключением рабочей почты смените стандартные пароли.")
                         current = mail_credentials.binding_for(app.con,login)
                         if (current["revision"] if current else None) != revision:
                             return JsonResponse({"error":"Подключение изменилось. Откройте карточку заново."},409)
@@ -1042,20 +1150,21 @@ class Handler(BaseHTTPRequestHandler):
                     date_to = date_to or dt.date.today().isoformat()
                     if date_from > date_to:
                         raise BadRequest("Начало периода позже его конца")
-                    people = []
+                    allowed = {e["login"] for e in people or [me]}
+                    results = []
                     eligible = {e["login"] for e in sales_staff(app.con)}
                     for key in [k for k in (q.get("login") or "").split(",") if k][:20]:
                         if key not in eligible or not app.engine.employee(key):
                             continue  # ответственный не из дашборда — звонки по нему не выгружаются
-                        if not is_mgr and key not in {e["login"] for e in people or [me]}:
-                            people.append({"login": key, "error": "Нет доступа к воронке звонков сотрудника"})
+                        if not is_mgr and key not in allowed:
+                            results.append({"login": key, "error": "Нет доступа к воронке звонков сотрудника"})
                             continue
-                        people.append(app.engine.call_funnel(key, dt.date.fromisoformat(date_from),
-                                                             dt.date.fromisoformat(date_to)))
-                    thresholds = {person["min_call"] for person in people if "min_call" in person}
+                        results.append(app.engine.call_funnel(key, dt.date.fromisoformat(date_from),
+                                                              dt.date.fromisoformat(date_to)))
+                    thresholds = {person["min_call"] for person in results if "min_call" in person}
                     return JsonResponse({"date_from": date_from, "date_to": date_to,
                                            "min_call": thresholds.pop() if len(thresholds) == 1 else None,
-                                           "people": people})
+                                           "people": results})
                 if path == "/api/metrics":  # «Метрики»: где сейчас находится работа отдела — только руководителю
                     if q.get("kind") not in ("supply", "logistics", "sales"):
                         raise BadRequest("Неизвестный раздел метрик")
@@ -1153,7 +1262,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/staff":
                     def add_mail_setup(data):
                         recipient = help_requests.recipient(app.con)
-                        if app.config.get("mode") != "demo" and recipient and recipient["login"] == me["login"]:
+                        if (app.config.get("mode") != "demo" or app.config.get("sellbird_external_mail") is True) and recipient and recipient["login"] == me["login"]:
                             data["mail_setup"] = [dict(r) for r in app.con.execute("""
                                 SELECT e.login,e.name,a.mailbox,a.revision,a.revision='pilot' AS pilot,
                                        EXISTS(SELECT 1 FROM workmail_purge_queue p WHERE p.login=e.login) AS purging
@@ -1424,7 +1533,8 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/workload" and method == "GET":
                     portal = urlparse(portal_origin(app.config) or "").netloc
                     data = workload.build(app.con, app.config, viewer_logins=None if is_mgr else {e["login"] for e in people or [me]},
-                                          portal=portal or None, dept_titles=app.rules.get("departments"))
+                                          portal=portal or None, dept_titles=app.rules.get("departments"),
+                                          home=q.get("view") == "home")
                     if not is_mgr:
                         data.pop("configuration", None)
                     return JsonResponse(data)
@@ -1583,14 +1693,18 @@ class Handler(BaseHTTPRequestHandler):
                 return JsonResponse(sync.start_background(app.con, app.config))
             if path == "/api/sync":  # ход синхронизации; когда закончилась — итог последней
                 with app.lock:
-                    last = sync.last_sync(app.con)
-                return JsonResponse({**sync.progress(), "last_sync": last})
+                    last = app.last_sync(is_mgr)
+                progress = sync.progress()
+                if not is_mgr:
+                    progress.pop("step", None)
+                return JsonResponse({**progress, "last_sync": last})
             return JsonResponse({"error": "Не найдено"}, 404)
         except BadRequest as e:
-            return JsonResponse({"error": str(e)}, 400)
-        except Exception as e:  # noqa
+            self.close_connection = True
+            return JsonResponse({"error": str(e)}, e.code)
+        except Exception:  # noqa
             traceback.print_exc()
-            return JsonResponse({"error": f"Ошибка сервера: {e}"}, 500)
+            return JsonResponse({"error": "Ошибка сервера"}, 500)
         finally:
             stack.close()
 

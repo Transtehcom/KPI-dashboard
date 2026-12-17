@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from app import workmail, workmail_imap
-from app import common, help_requests, mail_credentials
+from app import common, employees, help_requests, mail_credentials
 from app.server import Handler
 
 
@@ -135,6 +135,35 @@ class WorkmailTests(unittest.TestCase):
             validate.side_effect=lambda *_: help_requests.configure(con,'other')
             self.assertEqual(post().code,403)
             self.assertEqual(vault.call_count,1)
+
+    def test_employee_deletion_requires_disconnect_and_keeps_purge_queued(self):
+        con = self.handler().app.con
+        with patch.object(mail_credentials, 'credential'), patch.object(mail_credentials, 'forget_credential'):
+            mail_credentials.save(con, 'owner', 'a@example.com', 'test')
+            with self.assertRaises(employees.EmployeeError):
+                employees.delete(con, 'owner', 'debug')
+            mail_credentials.disconnect(con, mail_credentials.binding_for(con, 'owner'))
+            employees.delete(con, 'owner', 'debug')
+        self.assertEqual(dict(con.execute('SELECT login,mailbox FROM workmail_purge_queue')), {'owner':'a@example.com'})
+
+    def test_password_refresh_allowed_but_new_address_requires_disconnect(self):
+        handler = self.handler()
+        con = handler.app.con
+        help_requests.configure(con, 'debug')
+        handler.app.session_user.return_value = {'login':'debug'}
+        def connect(mailbox):
+            handler.body = lambda: {'login':'owner','mailbox':mailbox,'password':'updated'}
+            return handler.api_response('POST','/api/staff/workmail',{})
+        with patch.object(mail_credentials,'validate') as validate, patch.object(mail_credentials,'credential'):
+            rev = mail_credentials.save(con,'owner','a@example.com','test')
+            con.execute("UPDATE employees SET sellbird_mail_revision=? WHERE login='owner'", (rev,))
+            refreshed = connect(' A@EXAMPLE.COM ').data['revision']
+            self.assertNotEqual(refreshed, rev)
+            staff = employees.listing(con,common.load_rules())['employees']
+            self.assertFalse(next(e for e in staff if e['login']=='owner')['sellbird_mail'])
+            self.assertEqual(connect('b@example.com').code, 409)
+            self.assertEqual(validate.call_count, 1)
+            self.assertEqual(mail_credentials.binding_for(con,'owner')['revision'], refreshed)
 
     def test_disconnect_requires_current_debugger_and_matching_binding(self):
         handler=self.handler()

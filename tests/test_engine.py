@@ -425,7 +425,8 @@ class EngineTest(unittest.TestCase):
         current = self.calc("lead", "base_development", "2026-10")
         expected = "https://crm.transtehcom.ru/crm/company/details/42/"
         self.assertEqual(current["details"]["links"], [[expected], [None]])
-        self.assertEqual(current["extra"][0]["links"][0], {"label": "Компания <А>", "url": expected})
+        self.assertEqual(current["extra"][0]["members"], [{"label": "Компания <А>", "url": expected},
+                                                         {"label": "Без CRM ID", "url": None}])
         self.assertEqual(current["components"][0]["fact"], 2)
         self.con.execute("INSERT INTO clients_monthly VALUES ('2026-09','co42','lead','Историческое имя',1,1)")
         past = self.calc("lead", "base_development", "2026-09")
@@ -594,6 +595,18 @@ class EngineTest(unittest.TestCase):
         r = self.engine.compute("pm", "2026-09")
         self.assertEqual(r["zero_all"], [])
         self.assertEqual(next(i for i in r["items"] if i["code"] == "receivables_pm")["status"], "fail")
+
+    def test_kp_letter_names_normalized_once_and_ties_preserve_letter_order(self):
+        from app.engine import match_kp_letters, org_key
+        offers = [{"client": "АО Маяк", "id": i, "dt": "2026-10-10"} for i in range(3)]
+        letters = [{"deal": "Маяк", "dt": "2026-10-01"},
+                   {"deal": "Маяк Урал", "dt": "2026-10-11"},
+                   {"deal": "ООО Маяк", "dt": "2026-10-09"}]
+        with mock.patch("app.engine.org_key", wraps=org_key) as normalize:
+            pairs = match_kp_letters(offers, letters, 7)
+        self.assertEqual(pairs, {0: letters[1], 1: letters[2]})
+        self.assertIs(pairs[0], letters[1])
+        self.assertLessEqual(normalize.call_count, len(offers) + len(letters))
 
     def test_kp_from_1c_plus_letters_without_double_count(self):
         from app.engine import match_kp_letters, org_key
@@ -832,6 +845,40 @@ class EngineTest(unittest.TestCase):
         self.assertEqual((f["total"], f["filters"]["responsibles"][0]["count"]), (0, 0))  # вариант фильтра остаётся в списке
 
     # ---------------------------------------------------------------- демо целиком
+    def test_overview_keeps_matrix_and_reserves_record_data_for_employee(self):
+        insert(self.con, "kp", [{"id": "k1", "emp": "pm", "dt": "2026-10-07", "client": "Маяк"}])
+        detail = self.item("pm", "operational_activity", "2026-10")
+        self.assertTrue(detail["extra"])
+        self.assertTrue(detail["review_rows"])
+        overview = self.engine.overview("2026-10")
+        group = next(g for g in overview["groups"] if g["position"] == "pm")
+        item = next(i for i in group["employees"][0]["items"] if i["code"] == "operational_activity")
+        for key in ("title", "amount", "payout", "pct", "status"):
+            self.assertEqual(item[key], detail[key])
+        for g in overview["groups"]:
+            for employee in g["employees"]:
+                for row in employee["items"]:
+                    self.assertFalse({"review_rows", "extra", "details", "components", "manual"} & row.keys())
+
+    def test_overview_calculates_selected_month_only_once(self):
+        with mock.patch.object(self.engine, "compute", wraps=self.engine.compute) as compute:
+            overview = self.engine.overview("2026-10")
+        row = overview["groups"][0]["employees"][0]
+        self.assertEqual([t["month"] for t in row["trend"]],
+                         ["2026-05", "2026-06", "2026-07", "2026-08", "2026-09", "2026-10"])
+        self.assertEqual(row["trend"][-1], {"month": "2026-10", "share": row["share"], "payout": row["payout"]})
+        self.assertEqual(compute.call_count, 6 * len(self.engine.employees()))
+
+    def test_employee_reuses_selected_month_in_year_chart(self):
+        from app.server import App
+        app = App.__new__(App)
+        app.engine, app.rules, app.con = self.engine, self.rules, self.con
+        with mock.patch.object(self.engine, "compute", wraps=self.engine.compute) as compute:
+            report = app.build_employee("pm", "2026-09")
+        self.assertEqual(report["trend"][8], self.engine.summary("pm", "2026-09"))
+        self.assertTrue(report["trend"][10]["future"])
+        self.assertEqual(compute.call_count, 10)
+
     def test_demo_overview_runs_for_all_months(self):
         cfg = {**CONFIG, "employees": EXAMPLE["employees"]}
         con = connect(":memory:")

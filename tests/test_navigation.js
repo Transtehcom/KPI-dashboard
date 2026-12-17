@@ -10,10 +10,14 @@ let hashChange;
 const state = {boot:{me:{role:'employee',login:'tender'}},view:'emp',login:'tender'};
 const location = {hash:'#calls'};
 let renders=0, loads=0;
-vm.runInNewContext(html.slice(start,end), {state, location, PREVIEW:null,
+const context = vm.createContext({state, location, PREVIEW:null,
   window:{addEventListener:(event,fn)=>{assert.equal(event,'hashchange');hashChange=fn;}},
-  isFunnelHash:h=>h==='funnel'||h==='funnel-fact',metricsView:()=>null,supFromHash:()=>{},
+  api:async()=>state.boot,supFromHash:()=>{},
   renderShell:()=>renders++,load:()=>loads++});
+vm.runInContext(html.slice(html.indexOf('  const METRICS ='),html.indexOf('  const dur =')),context);
+vm.runInContext(html.slice(html.indexOf('  const isFunnelHash ='),html.indexOf('  let sideCache =')),context);
+vm.runInContext(html.slice(html.indexOf('  function metricEntries('),html.indexOf('  function homeTile(')),context);
+vm.runInContext(html.slice(start,end),context);
 hashChange();
 assert.equal(state.view,'calls','employee history must open Calls');
 const previousLoads=loads;
@@ -21,8 +25,17 @@ hashChange();
 assert.equal(loads,previousLoads,'the hash event following a tab click must not reset the view');
 location.hash='#funnel-fact';hashChange();assert.equal(state.view,'funnel');assert.equal(state.fMode,'fact');
 location.hash='#calls';hashChange();assert.equal(state.view,'calls');
-location.hash='#workload';hashChange();assert.equal(state.view,'emp','employee cannot open Workload by URL');
+location.hash='#workload';hashChange();assert.equal(state.view,'home','employee cannot open Workload by URL');
+location.hash='#kpi';hashChange();assert.equal(state.view,'emp','employee can open their own KPI');
 location.hash='#staff';hashChange();assert.equal(state.view,'staff','employee can open read-only staff directory by URL');
+state.boot.visible_sections=['workload','metrics'];
+state.boot.metric_kinds=['logistics'];
+location.hash='#workload';hashChange();assert.equal(state.view,'workload','department has Workload access');
+location.hash='#calls';hashChange();assert.equal(state.view,'home','department cannot open hidden Calls');
+location.hash='#metrics-logistics';hashChange();assert.equal(state.view,'m-logistics');
+location.hash='#metrics-sales';hashChange();assert.equal(state.view,'home','department cannot open other metrics');
+delete state.boot.visible_sections;
+delete state.boot.metric_kinds;
 state.boot.me.role='manager';state.view='team';location.hash='#calls';hashChange();assert.equal(state.view,'calls');
 location.hash='#workload';hashChange();assert.equal(state.view,'workload');
 assert.ok(renders && loads);
@@ -46,4 +59,12 @@ location.hash='';hashChange();assert.equal(state.view,'home');
 state.boot.me.role='manager';location.hash='#team';hashChange();assert.equal(state.view,'team');
 location.hash='#home';hashChange();assert.equal(state.view,'home');
 
-assert.ok(html.includes('else if (h === "gpt" && !PREVIEW)'),"employee can reload the GPT route");
+vm.runInContext(html.slice(html.indexOf('  async function start()'),html.indexOf('  function syncInfo(')),context);
+state.boot.me.role='employee';
+state.boot.months=['2026-10'];
+state.boot.current_month='2026-10';
+location.hash='#gpt';
+context.start().then(()=>{
+  assert.equal(state.view,'gpt','employee can reload the GPT route');
+  assert.equal(state.login,'tender','reload restores the employee login');
+}).catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,0 +1,541 @@
+// Compiled with the local hh.ru table reader, importer and reference catalog by app.personnel.
+export function mount(container, api, initial, current, loseAccess, offline = false) {
+  const bundle = /* HH_RESOURCES */;
+  const {catalog: catalogRows, sources, example} = bundle;
+  const root = document.createElement('div');
+  root.className = 'personnel';
+  const style = document.createElement('style');
+  style.textContent = bundle.css;
+  container.replaceChildren(style, root);
+  const $ = sel => root.querySelector(sel);
+  const esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;')
+    .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+  const nf = n => n == null ? '—' : n.toLocaleString('ru-RU', {maximumFractionDigits:2});
+  const ratio = (a,b) => a != null && b ? a / b * 100 : null;
+  const pct = (a,b) => ratio(a,b) == null ? '—' : ratio(a,b).toLocaleString('ru-RU',
+    {minimumFractionDigits:2,maximumFractionDigits:2})+'%';
+  const diff = (a,b) => a == null || b == null ? '—' : (a>b?'+':'')+nf(a-b);
+  const money = n => n==null ? '—' : nf(n)+' ₽';
+  const button = (attr,label,primary=false) => '<button type="button" class="btn'+(primary?' primary':'')+'" '+attr+'>'+label+'</button>';
+  const panel = (label,hint,body) => '<section class="panel"><div class="panel-h"><h2>'+label+'</h2><span class="muted small">'+hint+'</span></div><div class="panel-b">'+body+'</div></section>';
+  const table = (labels,rows,opts='') => '<div class="hh-scroll"><table class="matrix '+opts+'"><thead><tr>'+
+    labels.map(t=>'<th>'+esc(t)+'</th>').join('')+'</tr></thead><tbody>'+
+    rows.map(row=>'<tr>'+row.map((v,i)=>'<td class="'+(i?'num':'who')+'">'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+
+  /* HH_READER */
+
+  const dimensions = fields.slice(3).map(([k,l])=>[k,l]);
+  const names = Object.fromEntries(dimensions);
+  const reasons = ['refused','rejected','lost','unknown'];
+  const stages = ['responses','invites','interviews','offers','hires'];
+  const summaryLabels = {active:'Активные вакансии',archive:'В архиве',drafts:'Черновики',unique:'Уникальные соискатели',
+    opened:'Просмотрено откликов, %',answered:'Получили ответ, %',delay:'Среднее время ответа, дни',
+    politeness:'Индекс вежливости, %',unread:'Не просмотрены',calls:'Звонки через hh.ru',
+    connections:'Соединения',expenses:'Затраты на публикации, ₽'};
+  const tabNames={cards:'Подбор',detail:'Отклики',loss:'Отказы',hr:'Работа HR',data:'Сравнение',catalog:'Показатели',guide:'Источники'};
+  if (!offline) tabNames.load='Загрузка данных';
+  const hand = ['name','city','id',...dimensions.map(([key])=>key)];
+  const label = row=>[row.name,row.city,row.id?'№ '+row.id:''].filter(Boolean).join(' · ');
+  const keyOf = row=>row.id?'id:'+row.id.toLowerCase():'name:'+norm(row.name)+'|'+norm(row.city);
+  const has = (o,k) => Object.prototype.hasOwnProperty.call(o,k);
+  let snapshot=initial, cur=initial.current, prev=initial.previous, sample=false;
+  let tab='cards',pick=-1,to='cur',sheets=[],currentSheet=0,header=0,mapping={},pendingPreview=null;
+  let topic='',kind='',query='', saving=false, versionRequest=0, page=0, changed=false;
+  let periodLabel='', summaryInput={};
+  const pageSize=24;
+  let printing=false;
+  const visibleRows=()=>printing?cur.rows:cur.rows.slice(page*pageSize,page*pageSize+pageSize);
+  let choiceVersion = 0;
+
+  function demoPeriod(index) {
+    const keys=['views','responses','invites','interviews','offers','hires',...reasons];
+    const rows=example[index?'now':'prev'].map((values,i)=>{
+      const row={name:example.roles[i],id:'sample-'+i};
+      keys.forEach((key,j)=>row[key]=values[j]);
+      row.progress=row.responses-row.hires-reasons.reduce((sum,key)=>sum+row[key],0);
+      return row;
+    });
+    const data=index?[94,78,1.3,84,9,38,27,48000]:[91,81,1.1,82,6,25,20,40500];
+    const summary={unique:example.uniq[index]};
+    ['opened','answered','delay','politeness','unread','calls','connections','expenses'].forEach((k,i)=>summary[k]=data[i]);
+    return {title:index?'01.11–30.11.2026':'02.10–31.10.2026',source:'demo',id:index?-2:-3,rows,summary};
+  }
+
+  function indexOf(period) {
+    const map=new Map();
+    for(const row of period?.rows||[]) {
+      const key=keyOf(row);
+      map.set(key,map.has(key)?null:row);
+    }
+    return map;
+  }
+  let nowIndex,oldIndex;
+  function match(row) {
+    const k=keyOf(row);
+    return nowIndex.get(k) && oldIndex.get(k);
+  }
+  function aggregate(rows) {
+    const total={name:"Сводка по загруженным вакансиям"};
+    for (const [k] of dimensions) {
+      // Only sum counters for which all vacancy rows are populated. Null is not zero.
+      if(k!=='suitable' && rows.every(r=>r[k]!=null)) total[k]=rows.reduce((s,r)=>s+r[k],0);
+    }
+    return total;
+  }
+  function stat(label, value, note) {
+    return '<div class="panel stat"><div class="eyebrow">'+esc(label)+'</div><div class="v">'+esc(value)+'</div><div class="h">'+esc(note)+'</div></div>';
+  }
+  function bars(row,keys,base=row.responses) {
+    return '<div class="hh-bars">'+keys.map(k=>{
+      const value=row[k],share=ratio(value,base);
+      const w=share==null?0:Math.min(100,share);
+      return '<div class="hh-line"><span>'+esc(names[k])+'</span><span class="hh-track"><i style="width:'+w.toFixed(2)+'%"></i></span><b>'+
+        nf(value)+'</b><small>'+pct(value,base)+'</small></div>';
+    }).join('')+'</div>';
+  }
+  function metric(title, value, delta) {
+    return '<div><div class="eyebrow">'+esc(title)+'</div><strong>'+esc(value)+'</strong>'+
+      (delta && delta!=='—'?'<small class="hh-delta">'+esc(delta)+'</small>':'')+'</div>';
+  }
+  function metricTable(row,prior,keys) {
+    const before=prior?['Было','Изменение']:[];
+    return table(['Показатель','Значение','Доля от откликов',...before],keys.map(k=>[
+      names[k],nf(row[k]),pct(row[k],row.responses),...(prior?[nf(prior[k]),diff(row[k],prior[k])]:[])]));
+  }
+  function companyRows() {
+    return table(['Вакансия','Просмотры','Отклики','Конверсия','Приглашения','Интервью','Офферы','Выходы'],
+      visibleRows().map(r=>[label(r),nf(r.views),nf(r.responses),
+        pct(r.responses,r.views),...[r.invites,r.interviews,r.offers,r.hires].map(nf)]));
+  }
+  function vacancy(r,j,prior) {
+    const overview=tab==='cards', refusals=tab==='loss', one=pick!==-1;
+    const keys=overview?['views','responses','rate',r.calls!=null?'calls':r.invites!=null?'invites':'progress']:
+      refusals?reasons:['responses','invites','progress','unread'];
+    const values=keys.map(k=>k==='rate'?metric('Конверсия',pct(r.responses,r.views),
+      prior && ratio(r.responses,r.views)!=null && ratio(prior.responses,prior.views)!=null
+        ?diff(ratio(r.responses,r.views),ratio(prior.responses,prior.views))+' п. п.':''):
+      metric(names[k],nf(r[k]),diff(r[k],prior?.[k]))).join('');
+    const series=overview?stages.slice(1):refusals?reasons:[...reasons,'progress','hires'];
+    const barKeys=series.filter(k=>r[k]!=null||prior?.[k]!=null);
+    const heading=overview?'Воронка подбора':refusals?'Кто отказался':'Исходы откликов';
+    let chart=barKeys.length?'<div class="hh-band">'+heading+' · '+nf(r.responses)+' откл.</div>'+bars(r,barKeys):'';
+    if(overview&&r.views!=null&&r.responses!=null&&!barKeys.length){
+      chart='<div class="hh-band">Доля откликов от просмотров</div>'+bars(r,['responses'],r.views);
+    }
+    if(!barKeys.length&&!overview){
+      chart='<div class="hh-tip">'+(refusals?'Нет разбивки по инициатору отказа.':'В отчёте нет исходов откликов.')+'</div>';
+    }
+    if(overview&&r.invites&&r.interviews!=null){
+      chart+='<div class="hh-tip">Интервью прошли '+pct(r.interviews,r.invites)+' приглашённых.</div>';
+    }
+    if(refusals&&r.responses&&r.refused!=null){
+      chart+='<div class="hh-tip">Доля отказов кандидатов от всех откликов — '+pct(r.refused,r.responses)+
+        (prior?.responses&&prior.refused!=null?' · раньше '+pct(prior.refused,prior.responses):'')+'.</div>';
+    }
+    const extra=dimensions.filter(([k])=>!keys.includes(k)&&!barKeys.includes(k)&&r[k]!=null &&
+      (overview||k==='discard'||k==='responses'));
+    const action=j<0||cur.rows.length===1?'':button('data-i="'+j+'"',one?'Все вакансии':'Подробнее');
+    const unmatched=prev&&!prior?'<p class="hh-warning">Нет однозначной пары за прошлый период. Проверьте ID или название и регион.</p>':'';
+    const note=prior?'<div class="hh-tip">Изменения к периоду «'+esc(prev.title)+'»'+(j<0?'':r.id?' по ID вакансии':' по названию и региону')+'.</div>':'';
+    return '<section class="panel vacancy"><div class="panel-h"><h2>'+esc(r.name)+'</h2>'+action+'</div><div class="panel-b">'+
+      '<div class="muted small">'+esc([r.city,r.id&&r.id.toString().startsWith("sample-")?"":r.id?'№ '+r.id:'',cur.title].filter(Boolean).join(' / '))+'</div>'+
+      '<div class="hh-nums">'+values+'</div>'+chart+
+      extra.map(([k,l])=>'<div class="hh-extra">'+esc(l)+'<b>'+nf(r[k])+'</b>'+(prior?'<small>'+diff(r[k],prior[k])+'</small>':'')+'</div>').join('')+
+      (one&&barKeys.length?metricTable(r,prior,barKeys):'')+note+unmatched+'</div></section>';
+  }
+  function comparison(row,old) {
+    if (!old) return panel(esc(label(row)),'Нет пары','Не удалось однозначно сопоставить вакансию. Проверьте ID, название и регион.');
+    const values=dimensions.filter(([k])=>row[k]!=null||old[k]!=null).map(([k,l])=>[
+      l,nf(old[k]),nf(row[k]),diff(row[k],old[k]),row[k]!=null&&old[k]?pct(row[k]-old[k],old[k]):'—']);
+    const a=ratio(row.responses,row.views), b=ratio(old.responses,old.views);
+    values.push(['Конверсия в отклик',pct(old.responses,old.views),pct(row.responses,row.views),
+      a==null||b==null?'—':diff(a,b)+' п. п.','—']);
+    if (pick===-2) for(const [k,l] of Object.entries(summaryLabels)) {
+      const v=cur.summary[k],p=prev.summary[k];
+      if(v!=null||p!=null)values.push([l,nf(p),nf(v),diff(v,p),v!=null&&p?pct(v-p,p):'—']);
+    }
+    return panel(esc(label(row)),pick===-2?'Итоги отчётов':row.id?'Связь по ID':'Связь по названию и региону',
+      table(['Показатель',prev.title,cur.title,'Разница','Прирост'],values));
+  }
+  function companySummary() {
+    const s=cur.summary;
+    const list=[['active','Активные вакансии'],['archive','В архиве'],['drafts','Черновики'],['politeness','Индекс вежливости']];
+    if (!list.some(([k])=>s[k]!=null)) return '';
+    return panel('Сводка по компании',esc(cur.title),'<div class="hh-nums">'+list.map(([k,n])=>
+      metric(n,nf(s[k])+(s[k]!=null&&k==='politeness'?'%':''))).join('')+'</div>');
+  }
+  function hrSummary() {
+    const s=cur.summary,company=aggregate(cur.rows);
+    const calls=s.calls??company.calls;
+    const partial=s.active>cur.rows.length;
+    const cost=den=>s.expenses!=null&&den?money(s.expenses/den):'—';
+    const part=k=>s[k]==null?'—':nf(s[k])+'%';
+    return '<div class="stats">'+stat('Просмотрено',part("opened"),'От всех поступивших откликов')+
+      stat('Получили ответ',part('answered'),'По данным работодателя')+
+      stat('Время ответа',s.delay!=null?nf(s.delay)+' дн.':'—','Среднее до сообщения')+
+      stat('Индекс вежливости',part('politeness'),'По данным hh.ru')+'</div>'+
+      panel("Обработка откликов и звонков",esc(cur.title),table(['Показатель','Значение','Уточнение'],[
+        ['Поступило откликов',nf(company.responses),'По вакансиям отчёта'],
+        ['Уникальные соискатели',nf(s.unique),'Только по сводке компании'],
+        ['Не просмотрено',nf(s.unread??company.unread),'Остаток на дату среза'],
+        ['Звонки',nf(calls),'Входящие и исходящие через сервис'],
+        ['Соединения',nf(s.connections),s.connections!=null&&calls?pct(s.connections,calls)+' от звонков':'Нет данных для расчёта доли']]))+
+      panel("Расходы на публикации",partial?"Для стоимости отклика и выхода нужны все вакансии":"По компании",table(['Показатель','Стоимость','Основание'],[
+        ['Публикации',money(s.expenses),'Сумма за период'],['На один отклик',partial?'—':cost(company.responses),nf(company.responses)+' откл.'],
+        ['На одного соискателя',cost(s.unique),nf(s.unique)+' чел.'],['На один выход',partial?'—':cost(company.hires),nf(company.hires)+' чел.']]))+
+      panel("Границы отчёта","Без начислений","Показатели hh.ru и выходы на работу показываются отдельно от KPI. Фактический выход подтверждает HR. Если в отчёте нет показателя, отображается прочерк.");
+  }
+
+  function options(values,selected,empty) {
+    return '<option value="">'+esc(empty)+'</option>'+[...new Set(values)].map(v=>'<option '+(selected===v?'selected':'')+'>'+esc(v)+'</option>').join('');
+  }
+  function catalog() {
+    return panel('Справочник показателей',catalogRows.length+' показателя',
+      '<div class="hh-tools"><input id="query" type="search" aria-label="Найти показатель" placeholder="Найти показатель" value="'+esc(query)+'">'+
+      '<select aria-label="Тема" id="topic">'+options(catalogRows.map(x=>x[0]),topic,'Все темы')+'</select>'+
+      '<select aria-label="Способ получения" id="kind">'+options(catalogRows.map(x=>x[2]),kind,'Все способы')+'</select>'+
+      button('id="reset"','Сбросить')+'</div><div id="results"></div>');
+  }
+  function results() {
+    const rows=catalogRows.filter(r=>(!kind||r[2]===kind)&&(!topic||r[0]===topic)&&r.join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+    $('#results').innerHTML='<p class="muted small">Найдено '+rows.length+' из '+catalogRows.length+'. Код открывает источник.</p>'+
+      (rows.length?'<div class="hh-scroll"><table class="matrix hh-reference"><thead><tr>'+
+        ['Тема','Показатель','Получение','Как считать','Что проверить','Код'].map(x=>'<th>'+x+'</th>').join('')+
+        '</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.slice(0,5).map(x=>'<td>'+esc(x)+'</td>').join('')+
+        '<td>'+button('data-ref="'+esc(r[5])+'"',esc(r[5]))+'</td></tr>').join('')+'</tbody></table></div>':'По запросу нет показателей.');
+  }
+  function guide() {
+    const lines=sources.map(([id,n,p,st,l])=>{
+      const url=l && (l.startsWith("https://")?l:"https://api.hh.ru/openapi/redoc#tag/"+l);
+      return '<tr data-source="'+esc(id)+'"><td>'+esc(id)+'</td><td>'+(url?'<a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+esc(n)+'</a>':esc(n))+
+        '</td><td>'+esc(p)+'</td><td>'+esc(st)+'</td></tr>';
+    });
+    return panel("Источники и доступ","Справка от 17.12.2026",
+      '<p>Здесь собраны источники для проверки показателей. Прямое подключение к API hh.ru не настроено. Сведения о кандидатах и переписка не нужны.</p>'+
+      '<div class="hh-scroll"><table class="matrix hh-reference"><thead><tr><th>Код</th><th>Источник</th><th>Метод или раздел</th><th>Ограничения</th></tr></thead><tbody>'+
+      lines.join('')+'</tbody></table></div>');
+  }
+  function manualRow(row={}) {
+    return '<tr>'+hand.map((k,i)=>'<td><input aria-label="'+esc(fields.find(f=>f[0]===k)[1])+'" '+
+      (i>2?'type="number" min="0" step="1"':'type="text" maxlength="'+[200,75,36][i]+'"')+
+      ' autocomplete="off" value="'+esc(row[k])+'"></td>').join('')+'</tr>';
+  }
+  function targetNote() {
+    return to==='prev' && cur?'Сравниваем с «'+cur.title+'».':'Сохранённые периоды останутся в истории.';
+  }
+  function uploadForm() {
+    const have=!!snapshot.current;
+    return panel("1. Выберите период и данные","Файл остаётся в браузере",
+      '<p>Загрузите сводку по вакансиям из hh.ru. Одна строка соответствует одной вакансии за выбранный период. Не загружайте резюме, имена и контакты кандидатов.</p>'+
+      '<div class="hh-tools"><select id="target" aria-label="Назначение"><option value="cur">Основной отчёт</option><option value="prev" '+
+      (to==='prev'?'selected ':'')+(have?'':'disabled')+'>Предыдущий период</option></select>'+
+      '<input id="label" autocomplete="off" aria-label="Период данных" maxlength="70" placeholder="Например, декабрь 2026" value="'+esc(periodLabel)+'">'+
+      '<label class="btn hh-file">Выбрать файл<input type="file" id="file" accept=".xlsx,.csv,.tsv,.txt"></label></div>'+
+      '<div class="hh-tip">XLSX, CSV или TSV до 15 МБ. Для XLS скопируйте таблицу с заголовками в поле ниже. '+
+      '<span id="targetNote">'+esc(targetNote())+'</span></div>'+
+      '<details class="hh-input"><summary>Вставить таблицу или заполнить вручную</summary>'+
+      '<textarea id="paste" autocomplete="off" aria-label="Таблица из буфера" placeholder="Название вакансии&#9;Просмотры&#9;Отклики"></textarea>'+
+      button('id="pasteRead"','Разобрать вставку')+
+      '<p>Заполните нужные столбцы. Если данных нет, оставьте ячейку пустой.</p>'+
+      (cur && cur.rows.length<=100?button('id="useCurrent"','Заполнить из отчёта «'+esc(cur.title)+'»'):'')+
+      '<div class="hh-scroll"><table class="matrix hh-hand"><thead><tr>'+hand.map(k=>'<th>'+esc(fields.find(f=>f[0]===k)[1])+'</th>').join('')+
+      '</tr></thead><tbody id="manualRows">'+Array.from({length:4},()=>manualRow()).join('')+'</tbody></table></div><div class="hh-tools">'+
+      button('id="addRow"','Ещё строка')+button('id="useRows"','Проверить строки')+'</div></details>'+
+      '<details class="hh-input"><summary>Сводка компании, работа HR и расходы · по желанию</summary><p>Укажите показатели компании за тот же период. Если сведений нет, оставьте поле пустым.</p>'+
+      '<div class="fieldsMap">'+Object.entries(summaryLabels).map(([k,l])=>'<label>'+esc(l)+'<input data-summary="'+k+'" inputmode="decimal" value="'+esc(summaryInput[k])+'"></label>').join('')+
+      '</div></details><div role="alert" id="notice"></div>')+
+      '<div id="mapView"></div>'+
+      panel("Как сохраняется статистика","Доступ по правам",
+        'После подтверждения пользователи раздела увидят новый отчёт. На сервер передаются только период, название, ID, регион вакансии и агрегированные показатели. Листы Excel, строки кандидатов, резюме и файлы не сохраняются.');
+  }
+  function method() {
+    const message = {
+      cards:'Конверсия — доля откликов от просмотров. Приглашения из поиска по базе и входящие отклики могут относиться к разным группам. Один человек может откликнуться на несколько вакансий.',
+      detail:'Отклики и резюме в работе могут пересекаться. Не складывайте их. Сравнивайте итоги на одинаковый день после поступления отклика.',
+      loss:'Отказ кандидата, отказ компании и отсутствие связи учитываются отдельно. Общую цифру отказов не складываем с причинами. Если инициатор не указан, его нельзя определить по общему счётчику.',
+      data:'Для сравнения нужны периоды равной длины с одинаковыми фильтрами. Сравнение накопительных счётчиков не равно потоку за месяц. Вакансии связываются по ID, при отсутствии ID — по уникальному сочетанию названия и региона.'
+    }[tab];
+    return message?panel('Как читать показатели','Методика',message+' Прочерк означает отсутствие данных или базы для расчёта.'):'';
+  }
+  function makePager(count) {
+    if (printing||count<=pageSize) return '';
+    return '<div class="hh-tools hh-pager">'+button('data-step="-1" '+(page===0?'disabled':''),'← Назад')+
+      '<span>'+(page*pageSize+1)+'–'+Math.min(count,(page+1)*pageSize)+' из '+count+'</span>'+
+      button('data-step="1" '+((page+1)*pageSize>=count?'disabled':''),'Далее →')+'</div>';
+  }
+  function contents() {
+    if (tab==='catalog') return catalog();
+    if (tab==='guide') return guide();
+    if (tab==='load') return uploadForm();
+    if (!cur) return panel('Добавьте первый отчёт','Нет сохранённых данных',
+      '<p>Выберите выгрузку из hh.ru, вставьте таблицу или заполните показатели вручную. Для знакомства с разделом можно открыть пример.</p>'+
+      '<div class="hh-tools">'+button('data-open="cur"','Загрузить отчёт',true)+button('id="sample"','Открыть пример')+'</div>');
+    if (tab==='hr') return hrSummary()+companySummary();
+    if (tab==='data'&&!prev) return panel("Второй период ещё не выбран","Нужны два отчёта",
+      '<p>Выберите предыдущий период или загрузите вторую таблицу по тем же вакансиям.</p>'+
+      (!offline?button('data-open="prev"','Загрузить предыдущий период',true):''))+method();
+    const total=pick===-2,all=pick===-1;
+    // For very large reports print a compact table per group instead of thousands of charts.
+    if(printing&&all&&cur.rows.length>200) {
+      const shown=tab==='loss'?['responses',...reasons,'discard']:tab==='detail'?['responses','unread','progress','hires',...reasons]:
+        ['views',...stages,'calls'];
+      const groups=tab==='data'?[['views','responses','progress','calls','suitable','unread'],stages.slice(1),[...reasons,'discard']]:[shown];
+      const sheet=(title,rows)=>groups.map(keys=>panel(esc(title),'Все вакансии',table(
+        ['Вакансия',...keys.map(k=>names[k])],rows.map(r=>[label(r),...keys.map(k=>nf(r[k]))])))).join('');
+      return sheet(cur.title,cur.rows)+(tab==='data'?sheet(prev.title,prev.rows):'')+method();
+    }
+    const rows=all?visibleRows():[total?aggregate(cur.rows):cur.rows[pick]];
+    const render=rows.map((r,j)=>{
+      const old=total?(prev?aggregate(prev.rows):null):match(r);
+      return tab==='data'?comparison(r,old):vacancy(r,all?(printing?j:page*pageSize+j):pick,old);
+    }).join('');
+    const body=tab==='data'?render:'<div class="hh-cards '+(rows.length===1?'single':'')+'">'+render+'</div>';
+    const missing=dimensions.filter(([k])=>rows.every(r=>r[k]==null)).map(d=>d[1].toLowerCase());
+    return body+(total&&tab!=='data'?panel("Вакансии в отчёте","Сумма только по заполненным показателям",companyRows()):'')+
+      (all||total?makePager(cur.rows.length):'')+(tab==='cards'?companySummary():'')+
+      (missing.length?'<div class="hh-tip">Нет данных в показанных строках · '+esc(missing.join(', '))+'</div>':'')+method();
+  }
+  function periods() {
+    if (sample) return [demoPeriod(1),demoPeriod(0)];
+    return offline?[initial.current,initial.previous].filter(Boolean):snapshot.reports;
+  }
+  function selector(key,period,other) {
+    const options=periods().map(r=>'<option value="'+r.id+'" '+(r.id===period?.id?'selected ':'')+(r.id===other?.id?'disabled':'')+'>'+
+      esc(r.title)+(r.created?' · № '+r.id:'')+'</option>').join('');
+    return '<label>'+(key==='cur'?'Период':'Сравнить с')+'<select data-period="'+key+'">'+
+      (key==='prev'?'<option value="">Без сравнения</option>':'')+options+'</select></label>';
+  }
+  function show() {
+    nowIndex=indexOf(cur); oldIndex=indexOf(prev);
+    const reportTab=!['catalog','guide','load'].includes(tab);
+    const controls=reportTab&&cur?
+      '<div class="hh-tools hh-filters">'+selector('cur',cur,prev)+selector('prev',prev,cur)+
+      (prev?button('id="swap" title="Поменять периоды местами" aria-label="Поменять периоды местами"','⇄'):'')+
+      (tab==='hr'?'':'<label>Вакансия<select id="vac"><option value="-1">Все вакансии</option><option value="-2" '+(pick===-2?'selected':'')+'>Сводка компании</option>'+
+      cur.rows.map((r,i)=>'<option value="'+i+'" '+(pick===i?'selected':'')+'>'+esc(label(r))+'</option>').join('')+'</select></label>')+'</div>':'';
+    const tools= (tab!=='load'&&(cur||!reportTab)?button('id="print"','Печать / PDF'):'')+
+      (!offline&&reportTab&&cur&&!sample?button('id="save"','Сохранить копию'):'')+
+      (!offline&&cur?button('id="sample"',sample?'К общим отчётам':'Пример'):'')+
+      (!offline&&tab!=='load'&&(cur||!reportTab)?button('data-open="cur"','Загрузить отчёт',true):'');
+    const note=sample?'Демонстрационные данные · не входят в отчёты компании':offline?'Сохранённая копия · '+esc(cur.title):
+      cur?esc(cur.title)+' · Вакансий в отчёте — '+cur.rows.length+(cur.summary?.active>cur.rows.length?' из '+cur.summary.active+' активных':''):'Общие отчёты по вакансиям hh.ru';
+    root.innerHTML='<div class="head"><div><div class="eyebrow">hh.ru · Аналитика подбора</div><h1>Персонал</h1><div class="sub">'+note+
+      '</div></div><div class="hh-tools hh-actions">'+tools+'</div></div>'+
+      '<div id="hh-status" role="status"></div><nav class="hh-tabs" aria-label="Аналитика подбора">'+
+      Object.entries(tabNames).map(([v,n])=>button('data-section="'+v+'" aria-pressed="'+(v===tab)+'"',n)).join('')+
+      '</nav>'+controls+(sample?'<div class="hh-warning">Пример на вымышленных вакансиях. Исход отклика показан на 14-й день. Данные не сохраняются.</div>':'')+
+      '<div class="hh-content" data-current-tab="'+tab+'">'+contents()+'</div>';
+    if(tab==='catalog')results();
+    if(changed) newer();
+  }
+  function go(next) {
+    batch++;
+    tab=next;
+    page=0;
+    show();
+    window.scrollTo(0,0);
+  }
+  function resetEntry() {
+    batch++;sheets=[];pendingPreview=null;periodLabel='';summaryInput={};mapping={};
+  }
+  function switchData(data) {
+    snapshot=data;cur=data.current;prev=data.previous;pick=-1;sample=false;
+    changed=false;resetEntry();
+  }
+  function newer() {
+    if($('#hh-status'))$('#hh-status').innerHTML='<div class="hh-warning">Появилась новая версия отчётов. '+
+      button('id="refreshHH"','Обновить список')+'</div>';
+  }
+  function errorMessage(e) {
+    if(!current())return;
+    if(e.message.includes('Нет доступа'))return loseAccess();
+    const box=$('#msg')||$('#notice')||$('#hh-status');
+    if(box)box.textContent=e.message;
+  }
+  async function saveReport() {
+    if (!pendingPreview||saving||offline) return;
+    const title=$('#label').value.trim();
+    if(!title) { notifyHH('Укажите период или дату снимка.');$('#label').focus();return; }
+    const summary={};
+    for (const [k,v] of Object.entries(summaryInput)) {
+      if(!v.trim()) continue;
+      const val=v.replace(/\s+/g,'').replace(',','.');
+      if(!/^\d+(\.\d+)?$/.test(val))return notifyHH('Проверьте поле «'+summaryLabels[k]+'».');
+      summary[k]=Number(val);
+    }
+    const different=report=>report?.id>0&&report.title.toLowerCase()!==title.toLowerCase();
+    const base=different(cur)?cur.id:to==='cur'&&different(prev)?prev.id:null;
+    if(to==='prev'&&!base)return notifyHH('Для сравнения выберите другой период.');
+    const payload={title,rows:pendingPreview,summary,revision:snapshot.revision,slot:to==='prev'?'previous':'current',base_id:base};
+    saving=true;
+    const submit=$('#use');
+    submit.disabled=true;submit.textContent='Сохраняем…';
+    try {
+      const updated=await api('/api/personnel',payload);
+      if(!current())return;
+      switchData(updated);
+      go(payload.slot==='previous'?'data':'cards');
+      $('#hh-status').textContent='Отчёт сохранён и доступен сотрудникам с правом просмотра.';
+    }catch(e) {
+      if(e.message.includes("другим сотрудником")) {changed=true;newer();}
+      errorMessage(e);
+    }finally{saving=false;submit.disabled=false;submit.textContent='Сохранить общий отчёт';}
+  }
+
+  function fileCopy() {
+    if(!cur||sample||offline)return;
+    if(!confirm('Скачать копию выбранных периодов? Её можно открыть без авторизации. Храните файл внутри компании.'))return;
+    const source=mount.toString().replace(/<\/script/gi,'<\\/script');
+    const data=JSON.stringify({current:cur,previous:prev,reports:[]}).replaceAll('<','\\u003c').replaceAll('>','\\u003e').replaceAll('&','\\u0026');
+    const common=document.querySelector('style').textContent.replace(/@font-face\s*{[^}]*}/g,'').replace(/url\([^)]*\)/g,'none');
+    const html='<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
+      '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'+
+      '<title>ТрансТехКом · Персонал</title><style>'+common+' body{font-family:Arial,sans-serif;--head:Arial,sans-serif;--mono:monospace}</style></head>'+
+      '<body><main class="main" id="main"></main><script>('+source+')(document.querySelector("main"),null,'+data+',()=>true,()=>{},true);<\/script></body></html>';
+    const address=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
+    const a=document.createElement('a');a.download='TTK-vacancies.html';a.href=address;a.click();
+    setTimeout(()=>URL.revokeObjectURL(address),2000);
+  }
+  /* HH_IMPORT */
+  root.addEventListener('input',event=>{
+    const el=event.target;
+    if(el.id==='query'){query=el.value;results();}
+    if(el.id==='label')periodLabel=el.value;
+    if(el.dataset.summary)summaryInput[el.dataset.summary]=el.value;
+    if ((el.id==='paste'||el.closest('#manualRows'))&&pendingPreview) {
+      pendingPreview=null;$('#mapView').replaceChildren();notifyHH('Данные изменились. Проверьте строки ещё раз.');
+    }
+  });
+  root.addEventListener('change',async event=>{
+    const el=event.target;
+    if(el.id==='topic'){topic=el.value;results();}
+    if(el.id==='kind'){kind=el.value;results();}
+    if(el.id==='vac'){pick=Number(el.value);page=0;show();}
+    if(el.dataset.period) {
+      const serial=++choiceVersion;
+      try{
+        const id=Number(el.value);
+        const selected=!id?null:(sample||offline?periods().find(r=>r.id===id):await api('/api/personnel?report='+id));
+        if(serial!==choiceVersion||!current())return;
+        if(el.dataset.period==='cur'){cur=selected;pick=-1;}else prev=selected;
+        page=0;show();
+      }catch(e){if(serial===choiceVersion&&current()){show();errorMessage(e);}}
+    }
+    if(el.id==='target'){
+      to=el.value;
+      $('#targetNote').textContent=targetNote();
+    }
+    if(el.id==='file')loadFile(el.files[0]);
+    if(el.id==='sheet'){currentSheet=Number(el.value);header=matchHeader(sheets[currentSheet].rows).best;renderMap();}
+    if(el.id==='rowNo'){header=Number(el.value);renderMap();}
+    if(el.dataset.col){mapping[el.dataset.col]=Number(el.value);preview();}
+  });
+  root.addEventListener('click',async event=>{
+    const b=event.target.closest('button');
+    if(!b||saving)return;
+    const data=b.dataset;
+    if (data.section||data.open||b.id==='sample'||b.id==='refreshHH') {
+      if(tab==='load'&&(pendingPreview||sheets.length||periodLabel||Object.values(summaryInput).some(Boolean)||$('#paste')?.value||
+        [...root.querySelectorAll('#manualRows input')].some(i=>i.value))&&!confirm('Покинуть загрузку? Несохранённые строки будут сброшены.'))return;
+      ++choiceVersion;
+      resetEntry();
+    }
+    if(data.section&&has(tabNames,data.section)) {
+      if(data.section==='load'){if(sample)switchData(snapshot);to='cur';}
+      return go(data.section);
+    }
+    if(data.open&&!offline){
+      if(sample)switchData(snapshot);
+      to=data.open;return go('load');
+    }
+    if(data.i!=null){pick=pick===Number(data.i)?-1:Number(data.i);return go(tab);}
+    if(data.step){page=Math.max(0,page+Number(data.step));show();window.scrollTo(0,0);return;}
+    if(data.ref){
+      go('guide');
+      const el=[...root.querySelectorAll('[data-source]')].find(row=>row.dataset.source===data.ref);
+      if(el){el.classList.add("hh-selected");el.scrollIntoView({block:'center'});}
+      return;
+    }
+    if(b.id==='swap'&&prev){++choiceVersion;[cur,prev]=[prev,cur];pick=-1;page=0;show();return;}
+    if(b.id==='print')return window.print();
+    if(b.id==='reset'){query=topic=kind='';return show();}
+    if(offline)return;
+    if(b.id==='save')return fileCopy();
+    if(b.id==='sample'){
+      if(sample)switchData(snapshot);
+      else {sample=true;cur=demoPeriod(1);prev=demoPeriod(0);pick=-1;}
+      return go('cards');
+    }
+    if(b.id==='refreshHH'){
+      try{
+        const updated=await api('/api/personnel');
+        if(current()){switchData(updated);go('cards');}
+      }catch(e){errorMessage(e);}
+      return;
+    }
+    if(b.id==='useCurrent'&&cur) {
+      const typed=[...root.querySelectorAll('#manualRows input, [data-summary]')].some(i=>i.value);
+      if(typed&&!confirm('Заменить введённые строки и сводку показателями выбранного отчёта?'))return;
+      ++batch;pendingPreview=null;sheets=[];$('#mapView').replaceChildren();notifyHH();
+      const blank=Math.max(0,Math.min(4,cur.summary.active||4)-cur.rows.length);
+      $('#manualRows').innerHTML=cur.rows.map(manualRow).join('')+Array.from({length:blank},()=>manualRow()).join('');
+      summaryInput={};
+      root.querySelectorAll('[data-summary]').forEach(i=>{
+        const k=i.dataset.summary;
+        i.value=summaryInput[k]=String(cur.summary[k]??'');
+      });
+      if(to==='cur'&&!periodLabel)$('#label').value=periodLabel=cur.title;
+      $('#manualRows tr:last-child input').focus();
+      return;
+    }
+    if(b.id==='addRow') {
+      if($('#manualRows').rows.length>=8000)return notifyHH("Не более 8 000 строк.");
+      $('#manualRows').insertAdjacentHTML('beforeend',manualRow());
+      $('#manualRows tr:last-child input').focus();
+    }
+    if(b.id==='pasteRead'||b.id==='useRows'){
+      batch++;notifyHH();$('#mapView').replaceChildren();pendingPreview=null;
+      try{
+        if(b.id==='pasteRead')ingest([{name:'Вставленная таблица',rows:csv($('#paste').value)}]);
+        else {
+          const values=[...root.querySelectorAll('#manualRows tr')].map(tr=>[...tr.querySelectorAll('input')].map(inp=>inp.value.trim())).filter(r=>r.some(Boolean));
+          if(!values.length||values.some(r=>!r[0]||!r.slice(3).some(Boolean)))throw Error('Укажите название вакансии и хотя бы одно число в каждой заполненной строке.');
+          ingest([{name:'Ручной ввод',rows:[hand.map(k=>fields.find(v=>v[0]===k)[1]),...values]}]);
+        }
+      }catch(e){notifyHH(e.message);}
+    }
+    if(b.id==='use')await saveReport();
+  });
+
+  function setPrintView(value) {
+    if(!root.isConnected||!current())return;
+    if(!cur||cur.rows.length<=pageSize||pick>=0||!['cards','detail','loss','data'].includes(tab))return;
+    printing=value;
+    $('.hh-content').innerHTML=contents();
+  }
+  const before=()=>setPrintView(true),after=()=>setPrintView(false);
+  window.addEventListener('beforeprint',before);
+  window.addEventListener('afterprint',after);
+  if(!offline) {
+    let probing=false;
+    const check=async()=>{
+      if(!root.isConnected||!current()) {
+        clearInterval(timer);
+        window.removeEventListener('focus',check);
+        window.removeEventListener('beforeprint',before);
+        window.removeEventListener('afterprint',after);
+        return;
+      }
+      if(document.hidden||saving||probing)return;
+      probing=true;
+      try{
+        const {revision}=await api('/api/personnel/version');
+        if(current()&&revision!==snapshot.revision&&!changed){changed=true;newer();}
+      }catch(e){if(current()&&e.message.includes('Нет доступа'))loseAccess();}
+      finally{probing=false;}
+    };
+    const timer=setInterval(check,30000);
+    window.addEventListener('focus',check);
+  }
+  show();
+}

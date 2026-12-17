@@ -366,6 +366,7 @@ CREATE TABLE IF NOT EXISTS baselines (
 
 -- сотрудники дашборда (раздел «Сотрудники»); при первом запуске переносятся из config.json (app/employees.py)
 CREATE TABLE IF NOT EXISTS help_recipient (id INTEGER PRIMARY KEY CHECK(id=1), login TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS retired_logins (login TEXT PRIMARY KEY COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS workmail_accounts (
     login TEXT PRIMARY KEY, mailbox TEXT UNIQUE COLLATE NOCASE NOT NULL, revision TEXT NOT NULL
 );
@@ -379,7 +380,12 @@ CREATE TABLE IF NOT EXISTS help_deliveries (
   sent INTEGER NOT NULL DEFAULT 0, busy INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(sender,request_id));
 CREATE TABLE IF NOT EXISTS employees (
   login TEXT PRIMARY KEY, name TEXT, department TEXT, title TEXT, position TEXT, b24_user_id INTEGER,
-  onec_manager TEXT, visible INTEGER, admin INTEGER, absences TEXT, sort INTEGER, listen_dept INTEGER, view_dept_kpi INTEGER NOT NULL DEFAULT 0);
+  onec_manager TEXT, visible INTEGER, admin INTEGER, absences TEXT, sort INTEGER, listen_dept INTEGER, view_dept_kpi INTEGER NOT NULL DEFAULT 0,
+  view_personnel INTEGER NOT NULL DEFAULT 0);
+-- Only aggregate vacancy counters and report labels. Never the imported files or candidate records.
+CREATE TABLE IF NOT EXISTS personnel_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, created TEXT NOT NULL,
+  row_count INTEGER NOT NULL, payload TEXT NOT NULL, base_id INTEGER, is_previous INTEGER NOT NULL DEFAULT 0);
 
 -- записи разговоров из телефонии Б24 (app/call_records.py). Не в SYNC_TABLES: синхронизация обновляет сведения
 -- о звонке, но не трогает скачанный файл. id — как у звонка в activities («call» + ID статистики),
@@ -446,7 +452,8 @@ ADDED_COLUMNS = {"activities": [("closed_dt", "TEXT"), ("contact", "TEXT")], "te
                  "crm_deals": [("entity", "TEXT")], "tenders": [("rejected", "INTEGER")],
                  "supply_funnel": [("doc", "TEXT"), ("status", "TEXT"), ("created_at", "TEXT"), ("closed_at", "TEXT"),
                                    ("due_at", "TEXT"), ("order_dt", "TEXT"), ("suppliers", "INTEGER")], "kp": [("doc", "TEXT"), ("ordered", "INTEGER")],
-                 "employees": [("listen_dept", "INTEGER"), ("view_dept_kpi", "INTEGER NOT NULL DEFAULT 0")], "call_analysis": [("secretary", "INTEGER")],
+                 "employees": [("listen_dept", "INTEGER"), ("view_dept_kpi", "INTEGER NOT NULL DEFAULT 0"),
+                               ("view_personnel", "INTEGER NOT NULL DEFAULT 0")], "call_analysis": [("secretary", "INTEGER")],
                  "transport_requests": [("history", "TEXT"), ("route", "TEXT"), ("carrier", "TEXT"), ("cost", "REAL"), ("due_at", "TEXT")],
                  "forwarder_orders": [("fact_sum", "REAL"), ("dop", "TEXT"), ("dof", "TEXT"), ("dpp", "TEXT"), ("dfp", "TEXT"),
                                       ("carrier_key", "TEXT"), ("carrier_card", "TEXT")],
@@ -468,6 +475,7 @@ ADDED_COLUMNS["workload_onec_documents"] = [("status", "TEXT"), ("payment_pct", 
                                            ("receipt_pct", "REAL"), ("closed_at_source", "TEXT")]
 ADDED_COLUMNS["task_ledger"] = [("project_id", "TEXT")]
 ADDED_COLUMNS["clients"] = [("strategy_count", "INTEGER"), ("strategy_date_count", "INTEGER")]
+ADDED_COLUMNS["employees"].extend([("sellbird_workspace", "TEXT"), ("sellbird_mail_revision", "TEXT")])
 ADDED_COLUMNS["activities"].append(("crm_activity_id", "TEXT"))
 ADDED_COLUMNS["activities"].append(("next_step_deadline", "TEXT"))
 ADDED_COLUMNS["activities"].append(("company_id", "TEXT"))

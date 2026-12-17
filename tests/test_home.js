@@ -16,6 +16,14 @@ for(const [local,word] of [['00:00','Добрый вечер'],['00:01','Доб�
   ['12:01','Добрый день'],['18:00','Добрый день'],['18:01','Добрый вечер'],['23:59','Добрый вечер']]) {
   assert.equal(context.homeGreeting('Кирилл Бартов',new Date('2026-11-13T'+local+':59+05:00')),word+', Кирилл');
 }
+assert.match(context.sellbirdButton(), /href="\/sellbird\/" target="_blank"/);
+assert.match(context.sellbirdButton(), /sellbird-mark\.svg/);
+const previousBoot = context.state.boot;
+context.state.boot = {me:{role:"employee"},visible_sections:[]};
+assert.equal(context.sellbirdButton(), "");
+context.state.boot.visible_sections = ["sellbird"];
+assert.ok(context.sellbirdButton());
+context.state.boot = previousBoot;
 assert.equal(context.homeSections(true).length,10);
 assert.equal(context.homeSections(false).length,5);
 assert.deepEqual(Array.from(context.homeSections(false),x=>x.href),['#kpi','#funnel','#calls','#gpt','#staff']);
@@ -36,6 +44,36 @@ assert.deepEqual(Array.from(sections.find(section=>section.key==='suppliers').pa
   context.state.boot = saved;
 }
 const panel={};
+async function homeWorkload() {
+  const person={login:'anna',name:'Анна',uid:7,included:true,group:'ОС'};
+  const me={...person,role:'manager'},select={addEventListener(){}},team={dataset:{scope:'team'},setAttribute(){}};
+  const body={children:[],append(el){this.children.push(el);}};
+  const stats={querySelector:s=>s==='select'?select:body};
+  const sector={dataset:{sector:'2'},matches:()=>false,classList:{toggle(){}},setAttribute(){}},detail={};
+  const personal={isConnected:true,querySelectorAll:()=>[],insertAdjacentHTML(){}};
+  const ring={querySelectorAll:()=>[sector],querySelector:()=>detail};
+  const chart={querySelector:()=>ring};
+  const efficiency={isConnected:true,querySelectorAll:()=>[team],querySelector:()=>chart};
+  const targets=[personal,efficiency],requests=[];
+  const ctx={state:{boot:{me,employees:[me],current_month:'2026-11'}},nf:String,esc:String,
+    document:{createElement:()=>({lastElementChild:targets.shift()})},
+    api:async path=>{requests.push(path);return {people:[person,{uid:8,name:'Иван'}],tasks:[
+      {uid:7,open:true,title:'Заказ'},{uid:8,open:true,title:'Заявка'}]};}};
+  vm.runInNewContext(html.slice(start,end),ctx);
+  vm.runInNewContext(html.slice(html.indexOf('  function workloadTimingApplicable('),html.indexOf('  function workloadComparisonPeriods(')),ctx);
+  ctx.bindHomeStats(stats,[{key:'workload'}]);
+  assert.deepEqual(requests,['/api/workload?view=home']);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(personal.innerHTML,/В работе/);
+  sector.onclick();
+  assert.match(detail.innerHTML,/Б24 · Заказ/);
+  assert.doesNotMatch(detail.innerHTML,/Заявка/);
+  team.onclick();
+  sector.onclick();
+  assert.match(detail.innerHTML,/Анна · Б24 · Заказ/);
+  assert.match(detail.innerHTML,/Иван · Б24 · Заявка/);
+}
+homeWorkload().catch(error=>{console.error(error);process.exitCode=1;});
 {
   const previous=context.state.boot;
   const me={login:'admin',name:'Admin',role:'manager'};
@@ -66,6 +104,22 @@ const data={generated:later,people:[{uid:1,group:'ОС'},{uid:2,group:'ОЛ'}],
   onec:{loaded:true},documents:[{uid:1,is_closed:true,deadline,closed_at:later}]};
 assert.deepEqual(Array.from(context.homeEfficiency(data,data.people[0],false),rows=>rows.length),[1,2,1,0]);
 assert.deepEqual(Array.from(context.homeEfficiency(data,data.people[0],true),rows=>rows.length),[1,2,1,1]);
+const reviewed={...data,tasks:[
+  {uid:1,title:"Сдана в срок",open:true,deadline,exec_at:deadline},
+  {uid:1,title:"Сдана позже",open:true,deadline,exec_at:later},
+  {uid:1,title:"Не сдана",open:true,deadline}],
+  documents:[{uid:1,entity:"Document_Заказ",number:"42",is_closed:false,deadline}]};
+const personal=context.homeWorkRows(reviewed,data.people[0],"2026-11");
+assert.deepEqual([...personal["В работе"]],["Б24 · Сдана в срок","Б24 · Сдана позже"]);
+assert.deepEqual([...personal["Просрочено сейчас"]],["Б24 · Не сдана","1С · Заказ 42"]);
+assert.deepEqual(Array.from(context.homeEfficiency(reviewed,data.people[0],false),rows=>rows.length),[1,1,0,2]);
+const withoutTime={generated:later,people:[data.people[0]],tasks:[
+  {uid:1,title:"На проверке",open:true,deadline,on_review:true,exec_at:null},
+  {uid:1,title:"Возврат на доработку",open:true,deadline,on_review:false,exec_at:null}]};
+const work=context.homeWorkRows(withoutTime,data.people[0],"2026-11");
+const efficiency=context.homeEfficiency(withoutTime,data.people[0],false);
+assert.deepEqual([[...work["В работе"]],[...work["Просрочено сейчас"]],[...efficiency[0]],[...efficiency[3]]],
+  [["Б24 · На проверке"],["Б24 · Возврат на доработку"],["Б24 · На проверке"],["Б24 · Возврат на доработку"]]);
 const detail={};
 const sector={dataset:{sector:"1"},matches:()=>true,classList:{toggle(){}},setAttribute(){}};
 const ring={querySelectorAll:()=>[sector],querySelector:()=>detail};

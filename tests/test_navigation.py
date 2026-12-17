@@ -8,7 +8,7 @@ import unittest
 class NavigationTest(unittest.TestCase):
     def run_script(self, name):
         root=pathlib.Path(__file__).resolve().parents[1]
-        result=subprocess.run([shutil.which("node"),str(root/"tests"/name)],cwd=root,
+        result=subprocess.run([shutil.which("node"),str(root/"tests"/name)],cwd=root,stdin=subprocess.DEVNULL,
                               capture_output=True,text=True,encoding="utf-8",timeout=15)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 

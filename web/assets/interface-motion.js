@@ -95,7 +95,7 @@
         if (!values.has(node)) values.set(node, node.textContent);
       });
       collect(scope, ".empty").forEach(node => {
-        const loading = node.textContent.trim().startsWith("Загрузка");
+        const loading = /^(Загрузка|Загружаю)(?:\s.*)?…$/.test(node.textContent.trim()) && !node.matches('[role="alert"]');
         node.classList.toggle("motion-loading", loading);
         if (loading) node.setAttribute("aria-busy", "true");
         else node.removeAttribute("aria-busy");
@@ -132,7 +132,7 @@
       }
     }
     if (relevant) schedule();
-  }).observe(root, {childList: true, subtree: true, characterData: true});
+  }).observe(root, {childList: true, subtree: true, characterData: true, attributeFilter: ["role"]});
 
   document.addEventListener("click", (event) => {
     if (disabled() || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
