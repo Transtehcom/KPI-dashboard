@@ -3,13 +3,14 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync('web/index.html', 'utf8');
 const source = html.slice(html.indexOf('  function renderEmp(d) {'), html.indexOf('    const zeroed = d.zero_all.length')) + '}';
-const main = {innerHTML:''};
+const main = {innerHTML:'',querySelectorAll:()=>[]};
 const context = {state:{boot:{me:{role:'employee'}}}, document:{getElementById:id=>id==='main'?main:null},
   esc:value=>String(value??'').replaceAll('<','&lt;'), mLabel:value=>value,
-  crmLink:label=>label, fmtVal:value=>value==null?'—':value*100+'%', fmtExtra:x=>x.value,
-  detailCell:(details,ri,ci,value)=>value??'—'};
+  crmLink:label=>label, fmtVal:value=>value==null?'—':value*100+'%'};
 vm.createContext(context);
 vm.runInContext(html.slice(html.indexOf('  function kpiRulesButton('), html.indexOf('  function showRules(')), context);
+vm.runInContext(html.slice(html.indexOf('  function fmtExtra('), html.indexOf('  async function api(')), context);
+vm.runInContext(html.slice(html.indexOf('  function detailCell('), html.indexOf('  function renderEmp(d) {')), context);
 vm.runInContext(source, context);
 context.renderEmp({draft:true, department:'Логистика',position_title:'Логист',name:'Сотрудник',month:'2026-10',setup_issues:[],
   items:[{n:6,weight:.15,title:'Исполнительская дисциплина',period:'Месяц',target_text:'100%',description:'Правила',
@@ -24,7 +25,21 @@ assert.ok(!main.innerHTML.includes('<input'));
 assert.match(main.innerHTML, /data-kpi-rules>Методика</);
 console.log('Logistics draft shows the source criterion and missing fields in read-only form');
 
-vm.runInContext(html.slice(html.indexOf('  function detailCell('), html.indexOf('  function renderEmp(d) {')), context);
+// The same draft view must work before and after the administrator assigns the role.
+const rules = JSON.parse(fs.readFileSync("kpi_rules.json", "utf8"));
+for (const role of ["hr", "marketing"]) {
+  const pos = rules.positions[role];
+  assert.ok(context.draftProfiles(rules.positions, []).includes('data-kpi-draft="' + role + '"'));
+  context.renderEmp({ ...pos, name:"Профиль", position_title:pos.title, month:"2026-12" });
+  assert.equal((main.innerHTML.match(/class="draft-gap"/g) || []).length, 6);
+  assert.equal((main.innerHTML.match(/class="draft-questions"/g) || []).length, 6);
+  assert.equal((main.innerHTML.match(/class="draft-sources"/g) || []).length, 6);
+  assert.ok(!/₽|<input|Проверка поручений/.test(main.innerHTML));
+  if (role === "hr") assert.ok(!/ЗУП|1С/.test(main.innerHTML));
+}
+assert.ok(!context.draftProfiles({ pm:rules.positions.pm }, []));
+assert.match(context.draftNotes({draft_notes:{gap:"<test>",source:"",manual:"",questions:[]}}), /&lt;test>/);
+
 const budgetDetails = {columns:['Заказ','Учёт'], rows:[['ORDER','Да']],
   budget_inclusion:{column:1,rows:[{ref:'customer',value:1}]}};
 let inclusion = context.detailCell(budgetDetails,0,1,'Да',true);

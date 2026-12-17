@@ -232,6 +232,7 @@ class App:
         if not is_mgr and "kpi" in visible_sections and me.get("view_dept_kpi"):
             department_kpi = [{"login": e["login"], "name": e["name"], "position": e["position"]} for e in self.config["employees"]
                               if e["login"] != me["login"] and employees.can_view_colleague_kpi(me, e)]
+        allowed_positions = {e.get("position") for e in [me, *department_kpi]} if "kpi" in visible_sections else set()
         cm = current_month()
         last = sync.last_sync(self.con)
         return {
@@ -245,9 +246,10 @@ class App:
             "positions": {k: {"title": v["title"], "department": v["department"], "salary": v["salary"],
                               "kpi_bonus": v["kpi_bonus"], "doc": v.get("doc"),
                               "draft": bool(v.get("draft")), "setup_issues": v.get("setup_issues", []),
-                              "items": [{x: i.get(x) for x in ("n", "title", "weight", "period", "target_text", "description")}
+                              "items": [{**{x: i.get(x) for x in ("n", "title", "weight", "period", "target_text", "description")},
+                                         **({"draft_notes": i["draft_notes"]} if v.get("draft") and i.get("draft_notes") else {})}
                                         for i in Engine.items_for(v, cm)]}  # регламент текущего месяца
-                          for k, v in self.rules["positions"].items()},
+                          for k, v in self.rules["positions"].items() if is_mgr or k in allowed_positions},
             "months": [month_add(cm, -k) for k in range(0, 12)],
             "current_month": cm,
             "department_employees": [{"login": e["login"], "name": e["name"], "position": e.get("position")}

@@ -1708,7 +1708,7 @@ class Engine:
         draft = bool(pos.get("draft"))
         bonus = pos["kpi_bonus"] or 0
         issues = list(pos.get("setup_issues") or [])
-        items, zero_all, warnings = [], [], issues[:1]
+        items, zero_all, warnings = [], [], [] if draft else issues[:1]
         absence = self._absence(e, ctx)
         absent = ctx["wd"] > 0 and absence["days"] >= ctx["wd"]  # весь месяц не работал: KPI не считается
         for it in self.items_for(pos, month):
@@ -1723,6 +1723,8 @@ class Engine:
             else:
                 fn = getattr(self, "calc_" + it["code"])
                 r = fn(e, ctx, it.get("params", {}))
+            if item_draft and it.get("draft_notes"):
+                r["draft_notes"] = it["draft_notes"]
             comps = r["components"]
             scored = [c for c in comps if not c["informative"]]
             pcts = [c["pct"] for c in scored if c["pct"] is not None]

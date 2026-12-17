@@ -564,6 +564,32 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .rule { border-top: 1px solid var(--line); padding-top: 12px; display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 4px 12px; }
 .rule .w { font: 600 13px var(--mono); color: var(--accent); }
 .rule p { margin: 2px 0 0; font-size: 13px; color: var(--fg-2); }
+.draft-list .panel-b { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:12px; }
+.draft-person { display:inline-block; font-size:12px; color:var(--accent); margin:9px 14px 0 2px; text-decoration:underline; text-underline-offset:3px; }
+.draft-link { width:100%; display:flex; text-align:left; justify-content:space-between; align-items:center; gap:12px; background:var(--surface-2); color:var(--fg); border:1px solid var(--line); border-left:3px solid var(--teal); padding:14px 16px; cursor:pointer; font:inherit; border-radius:8px; }
+.draft-link:hover, .draft-link:focus-visible { background:var(--accent-soft); border-color:var(--teal); }
+.draft-link strong { font-size:15px; }
+.draft-link small { display:flex; flex-wrap:wrap; gap:4px 18px; font-size:12px; color:var(--fg-2); margin-top:5px; }
+.draft-link > span:last-child { color:var(--accent); font-size:22px; }
+.draft-notes { display:grid; gap:14px; margin-top:14px; font-size:13px; line-height:1.55; color:var(--fg-2); overflow-wrap:anywhere; }
+.draft-notes b,.draft-sources dt { color:var(--fg); font-weight:600; }
+.draft-gap { padding:11px 14px; background:var(--warn-soft); border-radius:8px; }
+.draft-gap b { color:var(--warn); }
+.draft-gap p,.draft-questions ol { margin:4px 0 0; }
+.draft-questions ol { padding-left:21px; }
+.draft-questions li+li { margin-top:5px; }
+.draft-questions li::marker { color:var(--accent); font-weight:600; }
+.draft-sources { border-top:1px solid var(--line); padding-top:10px; }
+.draft-sources summary { cursor:pointer; font-weight:600; color:var(--accent); }
+.draft-sources dl { margin:10px 0 0; }
+.draft-sources dd { margin:2px 0 8px; }
+.drawer.draft-only > div { width:min(780px,100%); }
+.draft-only .rule { grid-template-columns:44px minmax(0,1fr); }
+.draft-only h3 { margin-bottom:6px; }
+@media(max-width:600px) {
+  .draft-only .rule { grid-template-columns:1fr; }
+  .draft-only.drawer > div { padding:16px; }
+}
 .preview-bar { background: var(--warn-soft); color: var(--fg); border-bottom: 1px solid var(--line); padding: 8px 20px; font-size: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .preview-bar select { min-height: 28px; padding: 2px 8px; }
 .empty { padding: 40px 16px; text-align: center; color: var(--fg-3); }
@@ -1535,8 +1561,10 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         return block.lastElementChild;
       }
       if (has("kpi") && (manager || person.login === me.login || state.boot.department_kpi?.some(e => e.login === person.login))) {
-        const target = section("Начислено по KPI · " + esc(mLabel(month)));
+        const draft = state.boot.positions?.[person.position]?.draft;
+        const target = section((draft ? "Черновик KPI · " : "Начислено по KPI · ") + esc(mLabel(month)));
         if (!person.position) target.textContent = "KPI не назначен";
+        else if (draft) target.textContent = "Показатели на согласовании. Расчёт отключён.";
         else api(`/api/employee-trend?login=${encodeURIComponent(person.login)}&month=${month}`).then(({trend}) => {
           if (!target.isConnected) return;
           const rows = trend.filter(r => r.month <= month).slice(-6);
@@ -1738,7 +1766,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     });
     document.getElementById("month").addEventListener("change", (e) => selectKpiMonth(e.target.value));
     document.getElementById("main").addEventListener("click", event => {
-      if (event.target.closest("[data-kpi-rules]")) showRules();
+      const draft = event.target.closest("[data-kpi-draft]");
+      if (draft) showRules(draft.dataset.kpiDraft);
+      else if (event.target.closest("[data-kpi-rules]")) showRules();
     });
     if (!isMgr && b.visible_sections) {
       root.querySelectorAll("nav.tabs [data-tab]").forEach(link => {
@@ -1789,13 +1819,13 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const groups = {};
     // группы — отделы сотрудников, должность — под именем
     b.employees.forEach((e) => { const k = e.department_title || "Без отдела"; (groups[k] = groups[k] || []).push(e); });
-    side.innerHTML = `<div class="nav-group"><a href="#team" class="nav-item ${state.view === "team" ? "active" : ""}" data-team><span class="nm">Вся команда</span><span class="pct">${ov ? pct(ov.totals.payout / ov.totals.fund) : ""}</span></a></div>` +
+    side.innerHTML = `<div class="nav-group"><a href="#team" class="nav-item ${state.view === "team" ? "active" : ""}" data-team><span class="nm">Вся команда</span><span class="pct">${ov?.totals.fund ? pct(ov.totals.payout / ov.totals.fund) : ""}</span></a></div>` +
       Object.entries(groups).map(([dep, list]) => `<div class="nav-group"><div class="eyebrow">${esc(dep)}</div>${list.map((e) => {
         const s = byLogin[e.login];
         return `<a href="#emp-${e.login}" class="nav-item ${state.view === "emp" && state.login === e.login ? "active" : ""}" data-login="${e.login}">
           <span class="nm">${esc(e.name)}</span><span class="pct">${b.positions[e.position]?.draft ? "черновик" : s ? pct(s.share) : e.position ? "" : "—"}</span>
           <span class="role">${esc(e.position_title || "")}${e.position ? "" : `${e.position_title ? " · " : ""}KPI не назначен`}</span>
-          <span class="mini"><i style="width:${s ? Math.min(100, s.share * 100) : 0}%"></i></span></a>`;
+          ${b.positions[e.position]?.draft ? "" : `<span class="mini"><i style="width:${s ? Math.min(100, s.share * 100) : 0}%"></i></span>`}</a>`;
       }).join("")}</div>`).join("");
     side.querySelectorAll("[data-login]").forEach((a) => a.addEventListener("click", (ev) => { ev.preventDefault(); openEmp(a.dataset.login); }));
     side.querySelector("[data-team]").addEventListener("click", (ev) => { ev.preventDefault(); state.view = "team"; location.hash = "team"; load(); });
@@ -2003,17 +2033,18 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         <div class="sub">${inProg ? "Месяц ещё идёт: показано выполнение на сегодня, выплата по итогам месяца может измениться." : "Итоги месяца по правилам из регламентов KPI."}</div></div></div>
       <section class="stats">
         <div class="panel stat"><div class="eyebrow">К выплате по KPI</div><div class="v">${nf(t.payout)} <small>₽</small></div><div class="h">из фонда ${rub(t.fund)}</div></div>
-        <div class="panel stat"><div class="eyebrow">Доля фонда</div><div class="v">${pct(t.payout / t.fund)}</div><div class="h">${t.employees} сотрудников</div></div>
-        <div class="panel stat"><div class="eyebrow">Пунктов KPI выполнено</div><div class="v">${t.items_met} <small>из ${t.items}</small></div><div class="h">${pct(t.items_met / t.items)} всех пунктов</div></div>
+        <div class="panel stat"><div class="eyebrow">Доля фонда</div><div class="v">${t.fund ? pct(t.payout / t.fund) : "—"}</div><div class="h">${t.employees} сотрудников</div></div>
+        <div class="panel stat"><div class="eyebrow">Пунктов KPI выполнено</div><div class="v">${t.items_met} <small>из ${t.items}</small></div><div class="h">${t.items ? pct(t.items_met / t.items) : "—"} всех пунктов</div></div>
         <div class="panel stat"><div class="eyebrow">KPI полностью</div><div class="v">${t.full} <small>из ${t.employees}</small></div><div class="h">получают 100% премии</div></div>
       </section>
+      ${draftProfiles(state.boot.positions, ov.groups)}
       ${alerts.length ? `<section class="panel"><div class="panel-h"><h2>Требует внимания</h2><span class="muted small">${alerts.length}</span></div>
         <div class="panel-b alerts">${alerts.slice(0, 8).map((a) => `<div class="alert ${a.level}"><span class="ic" aria-hidden="true">${a.level === "info" ? "i" : "!"}</span>
         <div><a href="#emp-${a.login}" data-login="${a.login}">${esc(a.name)}</a> — ${esc(a.text)}</div></div>`).join("")}
         ${alerts.length > 8 ? `<div class="muted small">и ещё ${alerts.length - 8}</div>` : ""}</div></section>` : ""}
-      ${ov.groups.map((g) => `<section class="panel">
+      ${ov.groups.filter(g => !state.boot.positions[g.position].draft).map((g) => `<section class="panel">
         <div class="panel-h"><div><div class="eyebrow">${esc(g.department)}</div><h2>${esc(g.title)}</h2></div>
-          <span class="muted small">${state.boot.positions[g.position].draft ? "Черновик · начисление отключено" : `оклад ${rub(state.boot.positions[g.position].salary)} + KPI ${rub(state.boot.positions[g.position].kpi_bonus)}`}</span></div>
+          <span class="muted small">оклад ${rub(state.boot.positions[g.position].salary)} + KPI ${rub(state.boot.positions[g.position].kpi_bonus)}</span></div>
         <div class="scroll"><table class="matrix"><thead><tr><th>Сотрудник</th>
           ${g.columns.map((c) => `<th>KPI ${c.n} · ${Math.round(c.weight * 100)}%<span class="kt">${esc(c.title)}</span></th>`).join("")}
           <th>К выплате</th><th>6 мес.</th></tr></thead><tbody>
@@ -2021,9 +2052,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${e.items.map((i) => { const k = statusKey(i.status); return `<td><div class="cell c-${k}" title="${esc(i.title)}: ${esc((STATUS[i.status] || [""])[0])}">
               <span class="p">${i.pct == null ? (i.status === "awaiting" ? "оценка" : "—") : pct(i.pct)}</span>
               <span class="bar"><i style="width:${i.pct == null ? 0 : Math.min(100, i.pct * 100)}%"></i></span>
-              <span class="r">${e.draft ? "Не рассчитывается" : `${i.payout ? rub(i.payout) : "0 ₽"} / ${nf(i.amount)}`}</span></div></td>`; }).join("")}
-            <td><span class="total ${e.zero_all.length ? "zero" : ""}">${e.draft ? "—" : rub(e.payout)}</span><div class="muted small">${e.draft ? "черновик" : e.absent ? "не работал(а)" : e.zero_all.length ? "обнулено" : pct(e.share) + " фонда"}</div></td>
-            <td>${e.draft ? "—" : sparkline(e.trend)}</td></tr>`).join("")}
+              <span class="r">${i.payout ? rub(i.payout) : "0 ₽"} / ${nf(i.amount)}</span></div></td>`; }).join("")}
+            <td><span class="total ${e.zero_all.length ? "zero" : ""}">${rub(e.payout)}</span><div class="muted small">${e.absent ? "не работал(а)" : e.zero_all.length ? "обнулено" : pct(e.share) + " фонда"}</div></td>
+            <td>${sparkline(e.trend)}</td></tr>`).join("")}
         </tbody></table></div></section>`).join("")}
       <p class="muted small">Ячейка: процент выполнения норматива пункта (100% — норма выполнена), под ним начислено / максимум по пункту. Выплата: ${state.boot.payout_mode === "binary" ? "пункт оплачивается полностью при выполнении нормы" : "стоимость пункта × показанный процент выполнения, максимум 100% стоимости; нижнего порога нет"}. Нажмите на строку, чтобы открыть дашборд сотрудника.</p>`;
     main.querySelectorAll("tr[data-login]").forEach((tr) => {
@@ -2337,6 +2368,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           <ul>${d.setup_issues.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div></section>
         <section class="cards">${d.items.map((i) => `<article class="panel"><div class="panel-h"><div><div class="eyebrow">KPI ${i.n} · ${Math.round(i.weight * 100)}% · Черновик</div><h2>${esc(i.title)}</h2></div></div>
           <div class="panel-b"><div class="muted small">${esc(i.period)} · ${esc(i.target_text)}</div><p>${esc(i.description)}</p>
+            ${draftNotes(i)}
             ${(i.components || []).map((c) => `<p class="small">${esc(c.name)} · <b>${fmtVal(c.fact, c.unit)}</b> · справочно</p>`).join("")}
             ${kpiExtra(i)}
             ${i.details ? `<details class="more"><summary>Проверка поручений · ${i.details.rows.length} записей</summary><div class="more-b">
@@ -5542,20 +5574,49 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   function kpiRulesButton() {
     return '<button class="btn" type="button" data-kpi-rules>Методика</button>';
   }
-  function showRules() {
+  function draftNotes(item) {
+    const n = item.draft_notes;
+    if (!n) return "";
+    return `<div class="draft-notes">
+      <div class="draft-gap"><b>Что мешает расчёту</b><p>${esc(n.gap)}</p></div>
+      <div class="draft-questions"><b>Вопросы для согласования</b>
+        <ol>${n.questions.map(question => `<li>${esc(question)}</li>`).join("")}</ol>
+      </div>
+      <details class="draft-sources"><summary>Как собирать данные</summary>
+        <dl><dt>Что можно автоматизировать</dt><dd>${esc(n.source)}</dd>
+        <dt>Что подтверждает сотрудник или руководитель</dt><dd>${esc(n.manual)}</dd></dl>
+      </details></div>`;
+  }
+
+  function draftProfiles(positions, groups) {
+    const drafts = Object.entries(positions).filter(([, p]) => p.draft);
+    if (!drafts.length) return "";
+    return `<section class="panel draft-list"><div class="panel-h"><h2>Черновики KPI</h2>
+      <span class="muted small">Без оценки и начислений</span></div>
+      <div class="panel-b">${drafts.map(([id, p]) => `<div><button type="button" class="draft-link" data-kpi-draft="${esc(id)}" aria-haspopup="dialog">
+        <span><strong>${esc(p.title)}</strong><small>Показателей · ${p.items.length} <span>Вопросов · ${p.items.reduce((v,i) => v + (i.draft_notes?.questions?.length || 0),0)}</span></small></span>
+        <span aria-hidden="true">→</span></button>
+        ${(groups.find(g => g.position === id)?.employees || []).map(e => `<a class="draft-person" data-login="${esc(e.login)}" href="#emp-${esc(e.login)}">${esc(e.name)}</a>`).join("")}</div>`).join("")}</div></section>`;
+  }
+  function showRules(onlyPosition) {
     const b = state.boot;
-    const own = b.me.role === "manager" ? Object.keys(b.positions) : [...b.employees, ...(b.department_kpi || [])].filter(e => e.login === state.login).map(e => e.position).filter(Boolean);
+    let own = b.me.role === "manager" ? Object.keys(b.positions) : [...b.employees, ...(b.department_kpi || [])].filter(e => e.login === state.login).map(e => e.position).filter(Boolean);
+    if (onlyPosition) {
+      if (!own.includes(onlyPosition) || !b.positions[onlyPosition]?.draft) return;
+      own = [onlyPosition];
+    }
+    const draftOnly = own.length > 0 && own.every(k => b.positions[k]?.draft);
     const dr = document.createElement("div");
-    dr.className = "drawer";
+    dr.className = draftOnly ? "drawer draft-only" : "drawer";
     dr.innerHTML = `<div role="dialog" aria-modal="true" aria-label="Методика расчёта KPI">
-      <div class="head"><div><div class="eyebrow">Методика</div><h1>Правила расчёта KPI</h1></div><button class="btn" type="button" data-close>Закрыть</button></div>
-      <p class="desc" style="margin:0">Правила взяты из регламентов KPI. Пункт с несколькими нормативами считается выполненным, когда выполнены все нормативы; процент выполнения пункта — по самому слабому из них.
-      ${b.payout_mode === "binary" ? "Пункт оплачивается полностью при выполнении 100% норматива." : "Выплата = стоимость пункта × целый процент выполнения из карточки / 100, максимум 100% стоимости. Нижнего порога нет: 29% от 2 000 ₽ = 580 ₽; 114% = 2 000 ₽. Обнуления за штрафы и ожидание обязательных данных сохраняются."}</p>
+      <div class="head"><div><div class="eyebrow">Методика</div><h1>${draftOnly ? "Черновик KPI" : "Правила расчёта KPI"}</h1></div><button class="btn" type="button" data-close>Закрыть</button></div>
+      ${draftOnly ? "" : `<p class="desc" style="margin:0">Правила взяты из регламентов KPI. Пункт с несколькими нормативами считается выполненным, когда выполнены все нормативы; процент выполнения пункта — по самому слабому из них.
+      ${b.payout_mode === "binary" ? "Пункт оплачивается полностью при выполнении 100% норматива." : "Выплата = стоимость пункта × целый процент выполнения из карточки / 100, максимум 100% стоимости. Нижнего порога нет: 29% от 2 000 ₽ = 580 ₽; 114% = 2 000 ₽. Обнуления за штрафы и ожидание обязательных данных сохраняются."}</p>`}
       ${own.map((k) => { const p = b.positions[k]; return `<section style="display:flex;flex-direction:column;gap:10px"><div><div class="eyebrow">${esc(p.department)} · ${esc(p.doc || "")}</div><h2>${esc(p.title)}</h2>
-        <div class="small muted">${p.draft ? "Черновик · начисление отключено · оклад и премия не заданы" : `Оклад ${rub(p.salary)} + KPI ${rub(p.kpi_bonus)}`}</div></div>
+        <div class="small muted">${p.draft ? "Черновик · показатели не оцениваются и не входят в итоги команды" : `Оклад ${rub(p.salary)} + KPI ${rub(p.kpi_bonus)}`}</div></div>
         ${p.draft ? `<div class="panel panel-b"><ul>${p.setup_issues.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
         ${p.items.map((i) => `<div class="rule"><div class="w">${Math.round(i.weight * 100)}%</div><div><h3>KPI ${i.n}. ${esc(i.title)}</h3>
-          <div class="small muted">${esc(i.period)} · ${esc(i.target_text)} · ${p.draft ? "Не рассчитывается" : `${nf(p.kpi_bonus * i.weight)} ₽`}</div><p>${esc(i.description)}</p></div></div>`).join("")}</section>`; }).join("")}
+          <div class="small muted">${esc(i.period)} · ${esc(i.target_text)} · ${p.draft ? "Не рассчитывается" : `${nf(p.kpi_bonus * i.weight)} ₽`}</div><p>${esc(i.description)}</p>${draftNotes(i)}</div></div>`).join("")}</section>`; }).join("")}
     </div>`;
     document.body.appendChild(dr);
     const close = () => dr.remove();
