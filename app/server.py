@@ -28,7 +28,7 @@ from . import tender_followups, daily_calls
 from . import mail_credentials, workmail
 from . import supplier_directory
 from . import supplier_export, gpt_voice, help_requests
-from . import section_access, department_reports, sellbird_panel, sellbird_profiles, personnel
+from . import section_access, department_reports, sellbird_panel, sellbird_profiles, personnel, hh_dashboard
 
 from . import money, onec_money, onec_suppliers, sales_panel, b24_calendar, call_analysis, call_records, employees, manual, metrics, sync, transcripts, workload
 from .common import (ROOT, connect, current_month, db_lock, load_config, load_rules, month_add, month_bounds,
@@ -51,6 +51,8 @@ BITRIX_APP_PATHS = {"/bitrix24/ttkgpt/", "/bitrix24/ttkgpt/install", "/bitrix24/
 LOGIN_MAX_FAILS = 10
 LOGIN_WINDOW = 15 * 60
 BODY_LIMITS = {
+    **{hh_dashboard.PREFIX + k: (8192, "Слишком длинный запрос hh.ru.")
+       for k in ("configure", "begin", "disconnect", "preview", "save", "forget")},
     "/api/personnel": (personnel.MAX_BODY, "Размер набора статистики превышает 8 МБ."),
     "/api/staff/workmail": (4096, "Неверный размер запроса подключения почты."),
     "/api/help": (14_000_000, "Общий размер скриншотов — до 10 МБ."),
@@ -94,15 +96,20 @@ def set_password(con, login, password):
 
 
 class App:
-    def __init__(self):
-        self.config = load_config()
+    def __init__(self, *, config=None, con=None):
+        self.config = config if config is not None else load_config()
         self.rules = load_rules()
-        self.con = connect()
+        self.con = con if con is not None else connect()
         employees.apply(self.con, self.config, self.rules)  # сотрудники — из базы (раздел «Сотрудники»)
         self.engine = Engine(self.con, self.rules, self.config)
         # та же блокировка, под которой синхронизация пишет в базу: расчёт не увидит недописанные таблицы
         self.lock = db_lock()
         self.operations_lock = threading.Lock()
+        # Off until explicitly enabled. Demo passwords must never unlock a live connector.
+        self.hh = None
+        if (self.config.get("mode","demo") != "demo" and isinstance(self.config.get("hh"),dict)
+                and self.config["hh"].get("enabled") is True):
+            self.hh = hh_dashboard.PersonnelHH()
         self.login_fails = {}  # (ip, login) -> [время неудачных попыток]
         self.money_busy = threading.Lock()  # идёт загрузка остатков и планов платежей из 1С («Деньги»)
         self.suppliers_busy = threading.Lock()  # идёт загрузка закупок из 1С («Поставщики»)
@@ -688,6 +695,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        link = getattr(self.app, "hh", None)
+        if link and (u.path == "/api/hh/callback" or (link.local and u.path == "/hh-finish")):
+            return link.callback(self, ticket=u.path == "/hh-finish")
         if u.path == "/sellbird" or u.path.startswith("/sellbird/"):
             return sellbird_panel.serve(self, u)
         if u.path in BITRIX_APP_PATHS:
@@ -844,6 +854,9 @@ class Handler(BaseHTTPRequestHandler):
     def personnel_response(self, method, path, query, me):
         if not personnel.allowed(me):
             return JsonResponse({"error": "Нет доступа к разделу «Персонал»."}, 403)
+        link = getattr(self.app, "hh", None)
+        if link and path.startswith(hh_dashboard.PREFIX):
+            return link.api(self, method, path, query)
         if path == "/api/personnel/app.js" and method == "GET":
             return FileResponse(personnel.app_script(), "personnel.js", "text/javascript; charset=utf-8")
         if path not in ("/api/personnel", "/api/personnel/version"):
@@ -864,11 +877,16 @@ class Handler(BaseHTTPRequestHandler):
                     return JsonResponse(personnel.save(app.con, data))
                 if "report" in query:
                     return JsonResponse(personnel.report(app.con, query["report"]))
-                return JsonResponse(personnel.listing(app.con))
+                listing = personnel.listing(app.con)
+                show_hh = link and (app.session_user(self.token()) or {}).get("role") == "manager"
             except personnel.Conflict as exc:
                 return JsonResponse({"error": str(exc)}, 409)
             except ValueError as exc:
                 raise BadRequest(str(exc)) from None
+
+        if show_hh:
+            listing["hh"] = link.status(hh_dashboard.identity(self), take_notice=True)
+        return JsonResponse(listing)
 
     def api_response(self, method, path, q):
         app = self.app
@@ -887,10 +905,14 @@ class Handler(BaseHTTPRequestHandler):
                         app.login_failed(key)
                         return JsonResponse({"error": "Неверный логин или пароль"}, 401)
                     app.login_fails.pop(key, None)
+                    if getattr(app, "hh", None):
+                        app.hh.clear(hh_dashboard.identity(self))
                     tok = app.new_session(login)
                 secure = "; Secure" if app.config.get("server", {}).get("secure_cookie") else ""
                 return JsonResponse({"ok": True}, cookie=f"kpi_session={tok}; HttpOnly; SameSite=Lax; Path=/{secure}")
             if path == "/api/logout" and method == "POST":
+                if getattr(app, "hh", None):
+                    app.hh.clear(hh_dashboard.identity(self))
                 with db_lock():
                     app.con.execute("DELETE FROM sessions WHERE token=?", (self.token(),))
                     app.con.commit()
@@ -899,6 +921,13 @@ class Handler(BaseHTTPRequestHandler):
             # соединение с базой одно на все потоки: без блокировки параллельные запросы мешают друг другу
             with app.lock:
                 me = app.session_user(self.token())
+            if method == "POST" and path.startswith(hh_dashboard.PREFIX) and (
+                    not me or me.get("role") != "manager"):
+                # Consume the bounded JSON before closing the Windows socket on denial.
+                # Otherwise unread bytes may turn the 401/403 into a connection reset.
+                self.body()
+                return JsonResponse({"error": "Требуется вход"}, 401) if not me else JsonResponse(
+                    {"error": "Подключение доступно только администратору."}, 403)
             if not me:
                 return JsonResponse({"error": "Требуется вход"}, 401)
             is_mgr = me.get("role") == "manager"

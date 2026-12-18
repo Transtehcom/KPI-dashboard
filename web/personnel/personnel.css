@@ -98,3 +98,25 @@
  .personnel .hh-nums{grid-template-columns:repeat(4,1fr)}
  .personnel .hh-track i{animation:none}
 }
+
+.personnel .hh-sync-state { display:flex; align-items:center; gap:16px; }
+.personnel .hh-sync-state h3 { margin:0 0 5px; font-size:17px; }
+.personnel .hh-sync-state p { line-height:1.55; font-size:14px; }
+.personnel .hh-sync-logo { display:grid;place-items:center;flex:none;width:52px;height:52px;background:#d81a2b;color:white;border-radius:50%;font:700 29px/1 Arial,sans-serif;letter-spacing:-1.5px; }
+.personnel #hh-api-note:empty {display:none}
+.personnel .hh-reading {color:var(--accent);font-weight:600}
+@media (prefers-reduced-motion:no-preference){.personnel .hh-reading{animation:hh-breathe .85s ease-in-out infinite alternate}}
+@keyframes hh-breathe{to{opacity:.55}}
+@media(max-width:480px){.personnel .hh-sync-state{align-items:start}.personnel .hh-sync-logo{width:37px;height:37px;font-size:21px}}
+
+.personnel .hh-keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:16px;margin-block:8px 0}
+.personnel .hh-key{min-width:0}
+.personnel .hh-key label{display:block;color:var(--fg-2);font-size:12px;font-weight:600;margin-bottom:6px}
+.personnel .hh-key>div,.personnel .hh-remember{display:flex;align-items:center;gap:8px}
+.personnel .hh-key input{width:100%;flex:1}
+.personnel .hh-key .btn{min-height:36px}
+.personnel .hh-remember{cursor:pointer;width:fit-content;font-size:13px;font-weight:500}
+.personnel .hh-remember input{min-height:0;width:16px;height:16px;accent-color:var(--accent);margin:0}
+.personnel [data-hh="forget"]{color:var(--fg-2);margin-inline-start:auto}
+.personnel [data-hh="forget"]:hover{color:#bc3445}
+@media print{.personnel .hh-keys,.personnel .hh-remember{display:none!important}}

@@ -34,6 +34,8 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     connections:'Соединения',expenses:'Затраты на публикации, ₽'};
   const tabNames={cards:'Подбор',detail:'Отклики',loss:'Отказы',hr:'Работа HR',data:'Сравнение',catalog:'Показатели',guide:'Источники'};
   if (!offline) tabNames.load='Загрузка данных';
+  let hhInfo=offline?null:initial.hh,hhPreview=null,hhMessage='';
+  if (hhInfo) tabNames.connection='Подключение hh.ru';
   const hand = ['name','city','id',...dimensions.map(([key])=>key)];
   const label = row=>[row.name,row.city,row.id?'№ '+row.id:''].filter(Boolean).join(' · ');
   const keyOf = row=>row.id?'id:'+row.id.toLowerCase():'name:'+norm(row.name)+'|'+norm(row.city);
@@ -46,6 +48,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
   let printing=false;
   const visibleRows=()=>printing?cur.rows:cur.rows.slice(page*pageSize,page*pageSize+pageSize);
   let choiceVersion = 0;
+  if (hhInfo && (!cur || hhInfo.notice || hhInfo.demo))tab='connection';
 
   function demoPeriod(index) {
     const keys=['views','responses','invites','interviews','offers','hires',...reasons];
@@ -211,7 +214,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
         '</td><td>'+esc(p)+'</td><td>'+esc(st)+'</td></tr>';
     });
     return panel("Источники и доступ","Справка от 17.12.2026",
-      '<p>Здесь собраны источники для проверки показателей. Прямое подключение к API hh.ru не настроено. Сведения о кандидатах и переписка не нужны.</p>'+
+      '<p>Здесь собраны источники для проверки показателей. Возможность загрузки зависит от подключения и прав менеджера. Сведения о кандидатах и переписка не нужны.</p>'+
       '<div class="hh-scroll"><table class="matrix hh-reference"><thead><tr><th>Код</th><th>Источник</th><th>Метод или раздел</th><th>Ограничения</th></tr></thead><tbody>'+
       lines.join('')+'</tbody></table></div>');
   }
@@ -263,14 +266,159 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       '<span>'+(page*pageSize+1)+'–'+Math.min(count,(page+1)*pageSize)+' из '+count+'</span>'+
       button('data-step="1" '+((page+1)*pageSize>=count?'disabled':''),'Далее →')+'</div>';
   }
+  function period30(quality) {
+    if(!quality)return panel('Работа HR за 30 дней','hh.ru','Нет доступа к этой сводке. Отсутствующие показатели не приняты за нулевые.');
+    const part=k=>quality[k]==null?'—':nf(quality[k])+'%';
+    return panel('Работа HR за 30 дней','Все доступные вакансии работодателя',
+      '<div class="hh-nums">'+metric('Отклики',nf(quality.received))+
+      metric('Прочитано',part('opened'))+metric('Ответили',part('answered'))+
+      metric('Индекс вежливости',part('politeness'))+'</div>'+
+      '<p>Среднее время ответа — '+(quality.delay==null?'нет данных':nf(quality.delay)+' дн.')+
+      '. Показатели работодателя рассчитаны за последние 30 дней. Счётчики активных вакансий показаны за всё время публикации.</p>');
+  }
+
+  function hhSettings() {
+    function field(key, label, type, length) {
+      return '<div class="hh-key"><label for="hh-'+key+'">'+label+'</label>'+
+        '<div><input id="hh-'+key+'" type="'+type+'" maxlength="'+length+'" autocomplete="off" '+
+        'spellcheck="false" autocapitalize="off" required>'+
+        button('data-hh-paste="'+key+'" aria-label="Вставить в поле '+label+'"','Вставить')+'</div></div>';
+    }
+    return panel('Подключение hh.ru','Настройка администратора',
+      '<div class="hh-sync-state"><b class="hh-sync-logo" aria-hidden="true">hh</b><div>'+
+      '<h3>Статистика вакансий</h3><p>Введите данные одобренного приложения из '+
+      '<a href="https://dev.hh.ru/admin" target="_blank" rel="noopener noreferrer">dev.hh.ru</a>. '+
+      'Пароль и код входа работодателя здесь не нужны.</p></div></div>'+
+      '<div class="hh-keys">'+field('contact','Почта разработчика','email',254)+
+      field('client','Client ID','text',1024)+field('secret','Client Secret','password',1024)+'</div>'+
+      '<label class="hh-remember"><input id="hh-remember" type="checkbox">Запомнить настройки на сервере дашборда</label>'+
+      '<div class="hh-tools">'+button('data-hh="configure"','Продолжить',true)+
+      '<span class="muted small">Без галочки ключи действуют до перезапуска сервера.</span></div>'+
+      '<div id="hh-api-note" class="hh-tip" role="status">'+esc(hhMessage||hhInfo.notice||'')+'</div>');
+  }
+
+  async function hhPaste(key) {
+    const input=$('#hh-'+key), note=$('#hh-api-note');
+    if(!input||!note)return;
+    input.focus();
+    input.select();
+    try {
+      const value=(await navigator.clipboard.readText()).trim();
+      if(!input.isConnected||!current())return;
+      if(!value||value.length>input.maxLength||/[\r\n\t]/.test(value)) {
+        note.textContent='Скопируйте одно значение и повторите вставку.';
+        return;
+      }
+      input.value=value;
+      note.textContent=key==='secret'?'Client Secret вставлен. Символы скрыты.':'Значение вставлено.';
+    } catch {
+      note.textContent='Вставьте значение вручную сочетанием Ctrl+V или через меню правой кнопки мыши.';
+    }
+  }
+
+  function hhPanel() {
+    if(hhInfo.configured===false)return hhSettings();
+    const prompt=hhInfo.demo?'Проверить на примере':'Войти как работодатель';
+    const intro=hhInfo.demo?
+      'Здесь можно проверить загрузку на учебных данных. Для подключения работодателя администратор запускает Start-HH-Firefox.cmd на офисном ПК.':
+      hhInfo.connected?'Загрузите показатели и проверьте их перед сохранением. Подключение действует до конца сеанса.':
+      'Подтвердите доступ к статистике в кабинете работодателя «Транстехком» на hh.ru.';
+    const info=panel('Подключение к hh.ru',hhInfo.demo?'Учебные данные':hhInfo.trial?'Тестовая копия':'Только статистика',
+      '<div class="hh-sync-state"><b class="hh-sync-logo" aria-hidden="true">hh</b><div><h3>'+
+      (hhInfo.connected?(hhInfo.demo?'Учебный источник готов':'Работодатель подтверждён'):'Статистика вакансий')+
+      '</h3><p>'+intro+'</p></div></div>'+
+      '<div class="hh-tools">'+(hhInfo.connected?
+        button('data-hh="preview"',hhPreview?'Обновить показатели':'Загрузить показатели',true)+
+        button('data-hh="disconnect"','Отключить сеанс'):button('data-hh="begin"',prompt,true))+
+      (hhInfo.configured?button('data-hh="forget"','Удалить настройки'):'')+'</div>'+
+      '<div id="hh-api-note" class="hh-tip" role="status">'+esc(hhMessage||hhInfo.notice||'')+'</div>');
+    if(!hhPreview)return info+panel('Что попадёт в отчёт','Только чтение',
+      '<p>Название, город, ID вакансии и доступные счётчики просмотров, откликов, приглашений и звонков. Отдельно показывается статистика работодателя за 30 дней.</p>'+
+      '<p>Проверить цифры можно до сохранения. Общий снимок увидят только сотрудники с доступом к «Персоналу». Резюме и переписка не запрашиваются.</p>');
+    const s=hhPreview.summary,rows=hhPreview.rows;
+    const total=k=>rows.length&&rows.every(r=>r[k]!=null)?nf(rows.reduce((a,r)=>a+r[k],0)):'—';
+    const view=panel('Проверка отчёта',esc(hhPreview.stamp.slice(0,10).split('-').reverse().join('.')+' '+hhPreview.stamp.slice(11,19))+' · Екатеринбург',
+      '<div class="hh-nums">'+metric('Активные',nf(s.active))+metric('В архиве',nf(s.archive))+
+      metric('Просмотры',total('views'))+metric('Отклики',total('responses'))+'</div>'+
+      '<p>Счётчики на дату чтения по доступным вакансиям. Прочерк означает, что показатель не получен.</p>'+
+      (rows.length?table(['Вакансия','Просмотры','Отклики','Приглашения','В работе','Не прочитано','Звонки'],
+      rows.map(r=>[label(r),...[r.views,r.responses,r.invites,r.progress,r.unread,r.calls].map(nf)])):
+      '<p>Нет доступных активных вакансий. Предыдущий отчёт сохранён без изменений.</p>')+
+      (hhPreview.notices||[]).map(n=>'<p class="hh-warning">'+esc(n)+'</p>').join(''));
+    return info+view+period30(hhPreview.quality)+(rows.length?panel('Сохранить в «Персонал»',hhInfo.trial||hhInfo.demo?'Тестовая база':'Общий отчёт',
+      '<p>Сохранится только проверенный снимок. Исходные ответы API, ключи и данные соискателей в него не попадут.</p>'+
+      '<div class="hh-tools">'+button('data-hh="save"','Сохранить общий отчёт',true)+button('data-hh="cancel"','Отменить')+'</div>'):'');
+  }
+
+  async function handleHH(action) {
+    if(!hhInfo||offline||saving)return;
+    if(action==='cancel') {hhPreview=null;hhMessage='Предпросмотр закрыт.';show();return;}
+    if(!['configure','forget','begin','preview','save','disconnect'].includes(action))return;
+    if(action==='forget'&&!confirm('Удалить настройки приложения hh.ru и завершить подключения всех администраторов? Сохранённые отчёты останутся.'))return;
+    const data=action==='save'?{key:hhPreview?.key}:{};
+    if(action==='configure'){
+      if(!window.isSecureContext){$('#hh-api-note').textContent='Откройте дашборд по защищённому адресу.';return;}
+      for(const key of ['contact','client','secret']){
+        const field=$('#hh-'+key);
+        field.value=field.value.trim();
+        if(!field.reportValidity())return;
+        data[key]=field.value;
+      }
+      data.remember=$('#hh-remember').checked;
+    }
+    saving=true;
+    const tag=$('#hh-api-note');
+    if(tag){tag.classList.add('hh-reading');tag.textContent=action==='save'?'Сохраняем отчёт…':action==='preview'?'Получаем статистику…':'Обновляем подключение…';}
+    root.querySelectorAll('button').forEach(el=>el.disabled=true);
+    try {
+      const result=await api('/api/personnel/hh/'+action,data);
+      if(!current())return;
+      if(action==='begin'){
+        const target=new URL(result.url,location.origin);
+        if(hhInfo.demo?target.origin!==location.origin||target.pathname!=='/api/hh/callback':
+           target.origin!=='https://hh.ru'||target.pathname!=='/oauth/authorize')throw Error('Неверный адрес входа.');
+        location.assign(target.href);
+        return;
+      }
+      if(action==='configure'||action==='forget'){
+        hhInfo=result;hhPreview=null;
+        hhMessage=action==='configure'?'Настройки приняты. Войдите как работодатель.':'Настройки приложения удалены.';
+      }
+      if(action==='disconnect'){hhInfo=result;hhPreview=null;hhMessage='Сеанс отключён. Сохранённые отчёты остались в истории.';}
+      if(action==='preview'){hhPreview=result;hhMessage='Показатели загружены. Проверьте их перед сохранением.';}
+      if(action==='save'){
+        hhPreview=null;
+        switchData(result);
+        hhMessage='Снимок сохранён.';
+        go('cards');
+        $('#hh-status').textContent=hhInfo.trial||hhInfo.demo?'Отчёт сохранён в тестовой копии.':'Отчёт сохранён в «Персонале».';
+        return;
+      }
+      show();
+    } catch (e) {
+      if(!current()||e.message==='auth')return;
+      hhMessage=e.message;
+      hhPreview=null;
+      if(action==='configure'&&tag?.isConnected){
+        tag.textContent=e.message;
+        tag.classList.remove('hh-reading');
+        root.querySelectorAll('button').forEach(el=>el.disabled=false);
+        return;
+      }
+      try{hhInfo=await api('/api/personnel/hh/status')}catch{}
+      if(current())show();
+    } finally { saving=false; }
+  }
+
   function contents() {
+    if(tab==='connection'&&hhInfo)return hhPanel();
     if (tab==='catalog') return catalog();
     if (tab==='guide') return guide();
     if (tab==='load') return uploadForm();
     if (!cur) return panel('Добавьте первый отчёт','Нет сохранённых данных',
       '<p>Выберите выгрузку из hh.ru, вставьте таблицу или заполните показатели вручную. Для знакомства с разделом можно открыть пример.</p>'+
       '<div class="hh-tools">'+button('data-open="cur"','Загрузить отчёт',true)+button('id="sample"','Открыть пример')+'</div>');
-    if (tab==='hr') return hrSummary()+companySummary();
+    if (tab==='hr') return (['hh','hh-demo'].includes(cur.source)?period30(cur.quality30):hrSummary())+companySummary();
     if (tab==='data'&&!prev) return panel("Второй период ещё не выбран","Нужны два отчёта",
       '<p>Выберите предыдущий период или загрузите вторую таблицу по тем же вакансиям.</p>'+
       (!offline?button('data-open="prev"','Загрузить предыдущий период',true):''))+method();
@@ -307,13 +455,13 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
   }
   function show() {
     nowIndex=indexOf(cur); oldIndex=indexOf(prev);
-    const reportTab=!['catalog','guide','load'].includes(tab);
+    const reportTab=!['catalog','guide','load','connection'].includes(tab);
     const controls=reportTab&&cur?
       '<div class="hh-tools hh-filters">'+selector('cur',cur,prev)+selector('prev',prev,cur)+
       (prev?button('id="swap" title="Поменять периоды местами" aria-label="Поменять периоды местами"','⇄'):'')+
       (tab==='hr'?'':'<label>Вакансия<select id="vac"><option value="-1">Все вакансии</option><option value="-2" '+(pick===-2?'selected':'')+'>Сводка компании</option>'+
       cur.rows.map((r,i)=>'<option value="'+i+'" '+(pick===i?'selected':'')+'>'+esc(label(r))+'</option>').join('')+'</select></label>')+'</div>':'';
-    const tools= (tab!=='load'&&(cur||!reportTab)?button('id="print"','Печать / PDF'):'')+
+    const tools= tab==='connection'?'':(tab!=='load'&&(cur||!reportTab)?button('id="print"','Печать / PDF'):'')+
       (!offline&&reportTab&&cur&&!sample?button('id="save"','Сохранить копию'):'')+
       (!offline&&cur?button('id="sample"',sample?'К общим отчётам':'Пример'):'')+
       (!offline&&tab!=='load'&&(cur||!reportTab)?button('data-open="cur"','Загрузить отчёт',true):'');
@@ -323,7 +471,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       '</div></div><div class="hh-tools hh-actions">'+tools+'</div></div>'+
       '<div id="hh-status" role="status"></div><nav class="hh-tabs" aria-label="Аналитика подбора">'+
       Object.entries(tabNames).map(([v,n])=>button('data-section="'+v+'" aria-pressed="'+(v===tab)+'"',n)).join('')+
-      '</nav>'+controls+(sample?'<div class="hh-warning">Пример на вымышленных вакансиях. Исход отклика показан на 14-й день. Данные не сохраняются.</div>':'')+
+      '</nav>'+controls+(cur&&reportTab&&['hh','hh-demo'].includes(cur.source)?'<div class="hh-warning">'+(cur.source==='hh-demo'?'Учебные данные. ':'')+'Снимок активных вакансий на дату выгрузки. Сравнение снимков показывает изменение накопительных счётчиков.</div>':'')+(sample?'<div class="hh-warning">Пример на вымышленных вакансиях. Исход отклика показан на 14-й день. Данные не сохраняются.</div>':'')+
       '<div class="hh-content" data-current-tab="'+tab+'">'+contents()+'</div>';
     if(tab==='catalog')results();
     if(changed) newer();
@@ -340,6 +488,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
   }
   function switchData(data) {
     snapshot=data;cur=data.current;prev=data.previous;pick=-1;sample=false;
+    if(!offline&&data.hh)hhInfo=data.hh;
     changed=false;resetEntry();
   }
   function newer() {
@@ -434,6 +583,8 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     const b=event.target.closest('button');
     if(!b||saving)return;
     const data=b.dataset;
+    if(data.hhPaste)return hhPaste(data.hhPaste);
+    if(data.hh)return handleHH(data.hh);
     if (data.section||data.open||b.id==='sample'||b.id==='refreshHH') {
       if(tab==='load'&&(pendingPreview||sheets.length||periodLabel||Object.values(summaryInput).some(Boolean)||$('#paste')?.value||
         [...root.querySelectorAll('#manualRows input')].some(i=>i.value))&&!confirm('Покинуть загрузку? Несохранённые строки будут сброшены.'))return;
@@ -441,7 +592,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       resetEntry();
     }
     if(data.section&&has(tabNames,data.section)) {
-      if(data.section==='load'){if(sample)switchData(snapshot);to='cur';}
+      if(data.section==='load'||data.section==='connection'){if(sample)switchData(snapshot);to='cur';}
       return go(data.section);
     }
     if(data.open&&!offline){

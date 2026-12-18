@@ -115,7 +115,7 @@ def listing(con):
     return result
 
 
-def save(con, data):
+def save(con, data, *, hh_stats=None):
     title, rows, summary = normalize(data)
     if type(data.get("revision")) is not int or data["revision"] != version(con):
         raise Conflict("Отчёты уже обновлены другим сотрудником. Обновите список и повторите сохранение.")
@@ -126,7 +126,17 @@ def save(con, data):
     if base_id is not None:
         if type(base_id) is not int or report(con, base_id)["title"].casefold() == title.casefold():
             raise ValueError("Для сравнения выберите разные периоды.")
-    payload = json.dumps({"rows": rows, "summary": summary}, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    record = {"rows": rows, "summary": summary}
+    # This value is supplied by the server, never by the generic upload endpoint.
+    if hh_stats is not None:
+        quality = hh_stats.get("quality")
+        if quality is not None:
+            if not isinstance(quality, dict) or set(quality) - {"opened", "answered", "delay", "politeness", "received"}:
+                raise ValueError("Недопустимые поля статистики hh.ru.")
+            quality = metrics(quality, True)
+        record["source"] = "hh-demo" if hh_stats["demo"] else "hh"
+        record["quality30"] = quality
+    payload = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     with con:
         con.execute("""INSERT INTO personnel_reports(title,created,row_count,payload,base_id,is_previous)
                      VALUES(?,?,?,?,?,?)""", (title, dt.datetime.now().isoformat(timespec="seconds"),
