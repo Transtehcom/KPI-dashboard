@@ -874,12 +874,20 @@ class Handler(BaseHTTPRequestHandler):
                 return JsonResponse({"error": "Нет доступа к разделу «Персонал»."}, 403)
             try:
                 if path == "/api/personnel/version":
-                    return JsonResponse({"revision": personnel.version(app.con)})
+                    result={"revision":personnel.version(app.con)}
+                    if query.get("calendar")=="1":
+                        result["archive_revision"]=personnel.archive_version(app.con)
+                    return JsonResponse(result)
                 if data is not None:
                     return JsonResponse(personnel.save(app.con, data))
                 if "report" in query:
                     return JsonResponse(personnel.report(app.con, query["report"]))
-                listing = personnel.listing(app.con)
+                if query.get("calendar")=="1":
+                    if not hasattr(app,"personnel_months"):
+                        app.personnel_months=personnel.MonthlyReports()
+                    listing=app.personnel_months.view(app.con,query)
+                else:
+                    listing=personnel.listing(app.con)
                 show_hh = link and (app.session_user(self.token()) or {}).get("role") == "manager"
             except personnel.Conflict as exc:
                 return JsonResponse({"error": str(exc)}, 409)

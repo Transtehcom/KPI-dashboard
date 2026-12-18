@@ -130,3 +130,27 @@
 .personnel .hh-auto-times{display:flex;align-items:baseline;gap:8px 26px;flex-wrap:wrap;border-block:1px solid var(--line);padding-block:12px}
 .personnel .hh-auto-times b{white-space:nowrap;font-variant-numeric:tabular-nums;margin-left:6px}
 .personnel [data-hh="hourly-now"]:disabled{opacity:.55}
+
+/* The calendar uses the dashboard KPI chart and keyboard navigation. */
+.personnel .hh-calendar{display:grid;grid-template-columns:minmax(290px, .85fr) minmax(0,1.35fr);gap:22px;align-items:center;margin-bottom:0}
+.personnel .hh-month-info,.personnel .hh-month-chart{min-width:0}
+.personnel .hh-month-info{display:grid;gap:8px}
+.personnel .hh-month-info>.eyebrow{margin-top:5px}
+.personnel .hh-calendar .big{line-height:1.05;font-variant-numeric:tabular-nums}
+.personnel .hh-calendar label{display:grid;gap:4px;font-size:12px;color:var(--fg-2);min-width:0}
+.personnel .hh-calendar select{min-height:32px;padding:5px 8px;max-width:100%}
+.personnel .hh-month-chart .chart-heading{align-items:flex-end}
+.personnel .hh-measures{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:6px 0}
+.personnel .hh-measure{appearance:none;display:grid;gap:4px;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:9px 10px;color:var(--fg);text-align:left;cursor:pointer;min-width:0;font:inherit}
+.personnel .hh-measure span{font-size:11px;overflow-wrap:anywhere;color:var(--fg-2)}
+.personnel .hh-measure b{font-size:16px;line-height:1.3;letter-spacing:-.03em;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.personnel .hh-measure:is(:hover,:focus-visible){background:var(--accent-soft);border-color:var(--teal)}
+.personnel .hh-calendar .payout-scroll .chart{min-width:0;max-width:810px}
+.personnel .hh-calendar .chart:has(rect[data-i="6"]){min-width:710px}
+.personnel .hh-calendar .chart svg{max-height:274px}
+.personnel .hh-calendar .chart rect[data-i]:hover{fill:color-mix(in srgb,var(--accent) 6%,transparent)}
+.personnel .hh-calendar .chart .lbl{font-weight:600}
+.personnel :is(.hh-filters,.hh-content){scroll-margin-top:118px}
+@media (max-width:1140px){.personnel .hh-calendar{grid-template-columns:minmax(0,1fr)}.personnel .hh-calendar .chart svg{max-height:232px}}
+@media (max-width:610px){.personnel .hh-measures{grid-template-columns:repeat(2,minmax(0,1fr))}.personnel .hh-calendar .hh-tools>label{flex:1 1 124px}.personnel .hh-calendar .chart:has(rect[data-i="3"]){min-width:460px}}
+@media (prefers-reduced-motion:no-preference){.metric-scroll .chart svg path{transform-box:fill-box;transform-origin:bottom;animation:hhRise .43s cubic-bezier(.2,.8,.25,1) both}@keyframes hhRise{from{transform:scaleY(0)}to{transform:scaleY(1)}}}

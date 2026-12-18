@@ -386,6 +386,9 @@ CREATE TABLE IF NOT EXISTS employees (
   onec_manager TEXT, visible INTEGER, admin INTEGER, absences TEXT, sort INTEGER, listen_dept INTEGER, view_dept_kpi INTEGER NOT NULL DEFAULT 0,
   view_personnel INTEGER NOT NULL DEFAULT 0);
 -- Only aggregate vacancy counters and report labels. Never the imported files or candidate records.
+CREATE TABLE IF NOT EXISTS personnel_archived (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT, vacancy TEXT NOT NULL, published TEXT NOT NULL,
+  closed TEXT NOT NULL, payload TEXT NOT NULL, UNIQUE(vacancy,closed));
 CREATE TABLE IF NOT EXISTS personnel_reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, created TEXT NOT NULL,
   row_count INTEGER NOT NULL, payload TEXT NOT NULL, base_id INTEGER, is_previous INTEGER NOT NULL DEFAULT 0);

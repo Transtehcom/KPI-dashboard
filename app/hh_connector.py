@@ -157,7 +157,61 @@ def quality_snapshot(raw):
     return quality
 
 
-def statistics(get):
+def archived_vacancies(get):
+    """Read employer archive dates and only the counters the archive actually supplies."""
+    result = []
+    seen = set()
+    first = None
+    for page in range(100):
+        batch=get(ARCHIVE,{"page":page,"per_page":50})
+        found=numeric(batch.get("found"),high=5000)
+        if "items" not in batch and "pages" not in batch:
+            return found, []
+        pages=numeric(batch.get("pages"),high=100)
+        if first is None:
+            first=found,pages
+        if (first!=(found,pages) or batch.get("page")!=page or not isinstance(batch.get("items"),list)):
+            raise HhError("Архив изменился во время загрузки. Повторите проверку.",409)
+        for raw in batch["items"]:
+            code=str(raw.get("id",""))
+            if not re.fullmatch(r"[1-9]\d{0,16}",code) or code in seen:
+                raise HhError("Не удалось однозначно определить вакансию в архиве.",409)
+            seen.add(code)
+            employer=raw.get("employer")
+            if employer is not None and (not isinstance(employer,dict) or str(employer.get("id"))!=EMPLOYER):
+                raise HhError("В архиве есть вакансии другого работодателя.",403)
+            def local_stamp(field):
+                try:
+                    value=dt.datetime.fromisoformat(raw[field])
+                    if value.tzinfo is None:
+                        raise ValueError()
+                    return value.astimezone(LOCAL).replace(tzinfo=None).isoformat(timespec="seconds")
+                except (KeyError,ValueError,TypeError):
+                    raise HhError("У архивной вакансии не определена дата.",502) from None
+            start=local_stamp("published_at")
+            finish=local_stamp("archived_at")
+            if finish<start:
+                raise HhError("Проверьте даты публикации и закрытия вакансии.",502)
+            name=str(raw.get("name") or "").strip()
+            if not name:
+                raise HhError("Название архивной вакансии отсутствует.",502)
+            row={"id":code,"name":name}
+            if isinstance(raw.get("area"),dict) and raw["area"].get("name"):
+                row["city"]=str(raw["area"]["name"])
+            counters=raw.get("counters") or {}
+            for key,source in (("views","views"),("responses","responses"),("invites","invitations"),
+                               ("progress","resumes_in_progress"),("unread","unread_responses"),("calls","calls")):
+                if isinstance(counters,dict) and counters.get(source) is not None:
+                    row[key]=numeric(counters[source])
+            result.append({"published":start,"closed":finish,"row":row})
+        if page+1>=pages:
+            break
+    if len(seen)!=found:
+        raise HhError("Не все архивные вакансии были получены.",409)
+    return found,result
+
+
+def statistics(get, *, include_archive=False):
     seen=set()
     rows=[]
     initial=None
@@ -182,9 +236,13 @@ def statistics(get):
         raise HhError("Получены не все вакансии. Данные не сохранены.",409)
     summary={"active":len(rows)}
     notices=[]
+    history=[]
     try:
-        archived=get(ARCHIVE,{"page":0,"per_page":1})
-        summary["archive"]=numeric(archived.get("found"))
+        if include_archive:
+            summary["archive"],history=archived_vacancies(get)
+        else:
+            archived=get(ARCHIVE,{"page":0,"per_page":1})
+            summary["archive"]=numeric(archived.get("found"))
     except HhError as e:
         if e.status in (401,429):
             raise
@@ -196,7 +254,10 @@ def statistics(get):
         if e.status in (401,429):
             raise
         notices.append("Статистика работодателя за 30 дней недоступна.")
-    return {"rows":rows,"summary":summary,"quality":quality,"notices":notices}
+    result={"rows":rows,"summary":summary,"quality":quality,"notices":notices}
+    if include_archive:
+        result["archived"]=history
+    return result
 
 
 @dataclass(frozen=True, repr=False)

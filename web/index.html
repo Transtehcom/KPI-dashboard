@@ -1356,7 +1356,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       toast("Доступ к разделу «Персонал» закрыт.");
     };
     try {
-      const initial = await api("/api/personnel");
+      const initial = await api("/api/personnel?calendar=1");
       if (!current()) return;
       const module = await import("/api/personnel/app.js");
       if (current()) module.mount(main, api, initial, current, loseAccess, false, monthChart);

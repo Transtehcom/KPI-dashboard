@@ -23,11 +23,14 @@ def store_snapshot(con, data, revision, now):
     """Called under the app's DB lock after network I/O. Never create identical copies."""
     if revision != personnel.version(con):
         raise personnel.Conflict("Набор отчётов изменился.")
-    if not data["rows"]:
-        return "empty"
     if data["notices"]:
         return "partial"
-    stamp = dt.datetime.fromtimestamp(now, hh.LOCAL).strftime("%d.%m.%Y %H:%M:%S")
+    if data.get("archived"):
+        personnel.record_archive(con, data["archived"])
+    if not data["rows"]:
+        return "empty"
+    observed = dt.datetime.fromtimestamp(now, hh.LOCAL)
+    stamp = observed.strftime("%d.%m.%Y %H:%M:%S")
     form = dict(title="Срез hh.ru · "+stamp, rows=data["rows"], summary=data["summary"],
                 slot="current", revision=revision)
     _, rows, summary = personnel.normalize(form)
@@ -35,13 +38,14 @@ def store_snapshot(con, data, revision, now):
     if last and last.get("source") == "hh":
         def indexed(items):
             return {r.get("id"): r for r in items}
-        if (indexed(rows) == indexed(last["rows"]) and summary == last["summary"]
+        saved=con.execute("SELECT created FROM personnel_reports WHERE id=?",(revision,)).fetchone()[0]
+        if (saved[:7]==observed.strftime("%Y-%m") and indexed(rows) == indexed(last["rows"]) and summary == last["summary"]
                 and data["quality"] == last.get("quality30")):
             return "unchanged"
         if last["title"] == form["title"]:
             raise personnel.Conflict("Подождите завершения текущего сохранения.")
         form["base_id"] = last["id"]
-    personnel.save(con, form, hh_stats={"demo":False, "quality":data["quality"]})
+    personnel.save(con, form, hh_stats={"demo":False, "quality":data["quality"]},observed_at=observed)
     return "updated"
 
 
@@ -189,7 +193,7 @@ class Hourly:
                     raise Reauthorize from None
                 raise
         verify()
-        return hh.statistics(get)
+        return hh.statistics(get, include_archive=True)
 
     def _finish(self, outcome, started):
         now = int(self.clock())

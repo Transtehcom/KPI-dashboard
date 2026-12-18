@@ -1,5 +1,5 @@
 // Compiled with the local hh.ru table reader, importer and reference catalog by app.personnel.
-export function mount(container, api, initial, current, loseAccess, offline = false) {
+export function mount(container, api, initial, current, loseAccess, offline = false, monthChart = null) {
   const bundle = /* HH_RESOURCES */;
   const {catalog: catalogRows, sources, example} = bundle;
   const root = document.createElement('div');
@@ -140,7 +140,8 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     const action=j<0||cur.rows.length===1?'':button('data-i="'+j+'"',one?'Все вакансии':'Подробнее');
     const unmatched=prev&&!prior?'<p class="hh-warning">Нет однозначной пары за прошлый период. Проверьте ID или название и регион.</p>':'';
     const note=prior?'<div class="hh-tip">Изменения к периоду «'+esc(prev.title)+'»'+(j<0?'':r.id?' по ID вакансии':' по названию и региону')+'.</div>':'';
-    return '<section class="panel vacancy"><div class="panel-h"><h2>'+esc(r.name)+'</h2>'+action+'</div><div class="panel-b">'+
+    return '<section class="panel vacancy"><div class="panel-h"><h2>'+esc(r.name)+'</h2>'+
+      (cur.closed_ids?.includes(r.id)?'<span class="chip s-nodata">Закрыта</span>':'')+action+'</div><div class="panel-b">'+
       '<div class="muted small">'+esc([r.city,r.id&&r.id.toString().startsWith("sample-")?"":r.id?'№ '+r.id:'',cur.title].filter(Boolean).join(' / '))+'</div>'+
       '<div class="hh-nums">'+values+'</div>'+chart+
       extra.map(([k,l])=>'<div class="hh-extra">'+esc(l)+'<b>'+nf(r[k])+'</b>'+(prior?'<small>'+diff(r[k],prior[k])+'</small>':'')+'</div>').join('')+
@@ -431,8 +432,9 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       if(action==='preview'){hhPreview=result;hhMessage='Показатели загружены. Проверьте их перед сохранением.';}
       if(action==='save'){
         hhPreview=null;
-        switchData(result);
-        hhMessage='Снимок сохранён.';
+        await useSavedReport(result);
+        if(!current())return;
+        hhMessage='Отчёт сохранён.';
         go('cards');
         $('#hh-status').textContent=hhInfo.trial||hhInfo.demo?'Отчёт сохранён в тестовой копии.':'Отчёт сохранён в «Персонале».';
         return;
@@ -461,7 +463,9 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     if (!cur) return panel('Добавьте первый отчёт','Нет сохранённых данных',
       '<p>Выберите выгрузку из hh.ru, вставьте таблицу или заполните показатели вручную. Для знакомства с разделом можно открыть пример.</p>'+
       '<div class="hh-tools">'+button('data-open="cur"','Загрузить отчёт',true)+button('id="sample"','Открыть пример')+'</div>');
-    if (tab==='hr') return (['hh','hh-demo'].includes(cur.source)?period30(cur.quality30):hrSummary())+companySummary();
+    if (tab==='hr') return (cur.has_hh||['hh','hh-demo'].includes(cur.source)?period30(cur.quality30):hrSummary())+companySummary();
+    if (tab==='data'&&!prev&&monthly())return panel("Сравнение месяцев","По одному отчёту за месяц",
+      snapshot.months.length>1?'<p>Выберите месяц в поле «Сравнить с».</p>':'<p>Сравнение появится, когда будут данные за второй месяц.</p>');
     if (tab==='data'&&!prev) return panel("Второй период ещё не выбран","Нужны два отчёта",
       '<p>Выберите предыдущий период или загрузите вторую таблицу по тем же вакансиям.</p>'+
       (!offline?button('data-open="prev"','Загрузить предыдущий период',true):''))+method();
@@ -486,12 +490,95 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       (all||total?makePager(cur.rows.length):'')+(tab==='cards'?companySummary():'')+
       (missing.length?'<div class="hh-tip">Нет данных в показанных строках · '+esc(missing.join(', '))+'</div>':'')+method();
   }
+  // Hourly snapshots remain available in the archive. The main view navigates calendar months.
+  let monthMetric='responses', yearShown='', lastScope=initial.scope||'all', lastMonth=initial.current?.month||'';
+  const monthly=()=>!offline&&!sample&&Array.isArray(snapshot.months);
+  const scopeNames={all:'Все вакансии месяца',active:'Активные в hh.ru',manual:'Ручные отчёты'};
+  const chartNames={responses:'Отклики',views:'Просмотры',conversion:'Конверсия',calls:'Звонки',
+                    count:'Вакансии',invites:'Приглашения',interviews:'Интервью',offers:'Офферы',hires:'Выходы'};
+  const shortDate=iso=>iso?iso.slice(0,10).split('-').reverse().join('.')+' '+iso.slice(11,16):'';
+  function calendarUrl(scope='all',month='',compare=''){
+    const query=new URLSearchParams({calendar:'1',scope});
+    if(month)query.set('month',month);
+    if(compare)query.set('compare',compare);
+    return '/api/personnel?'+query;
+  }
+  function monthPoint(){
+    return snapshot.months.find(r=>r.month===cur?.month);
+  }
+  function metricValue(value,key=monthMetric){
+    if(value==null)return '—';
+    return nf(value)+(key==='conversion'?'%':'');
+  }
+  function calendarPanel(){
+    if(!monthly()||!cur?.month||!monthChart)return '';
+    const point=monthPoint();
+    if(!point)return '';
+    const years=[...new Set(snapshot.months.map(p=>p.month.slice(0,4)))].sort().reverse();
+    if(!years.includes(yearShown))yearShown=cur.month.slice(0,4);
+    const enabled=Object.keys(chartNames).filter(k=>['count','views','responses','conversion','calls'].includes(k)||
+      snapshot.months.some(p=>p[k]!=null));
+    if(!enabled.includes(monthMetric))monthMetric='responses';
+    const opts=(pairs,chosen)=>pairs.map(([v,title])=>'<option value="'+esc(v)+'" '+(chosen===v?'selected':'')+'>'+esc(title)+'</option>').join('');
+    const source=snapshot.scopes.includes('active')?'<label>Состав<select id="hh-scope">'+
+      opts(snapshot.scopes.filter(k=>k!=='manual').map(k=>[k,scopeNames[k]]),snapshot.scope)+'</select></label>':'';
+    const monthOpts=snapshot.reports.map(r=>[r.id,r.title]);
+    const tip=cur.has_hh?'По каждой вакансии показаны последние известные значения за месяц. Счётчики hh.ru накопительные.':'По данным загруженного отчёта за месяц.';
+    return '<section class="panel hero hh-calendar"><div class="hh-month-info">'+
+      '<div class="hh-tools"><label>Месяц<select id="hh-month">'+opts(monthOpts,cur.month)+'</select></label>'+source+'</div>'+
+      '<div class="eyebrow">'+esc(chartNames[monthMetric])+' · '+esc(cur.title)+'</div><div class="big">'+metricValue(point[monthMetric])+'</div>'+
+      '<div class="hh-measures">'+['count','views','responses','conversion','calls'].filter(k=>k!==monthMetric).map(k=>
+        '<button type="button" class="hh-measure" data-metric="'+k+'"><span>'+chartNames[k]+'</span><b>'+metricValue(point[k],k)+'</b></button>').join('')+'</div>'+
+      '<p class="muted small">'+tip+'</p>'+
+      (cur.excluded?'<p class="muted small">Закрыты раньше этого месяца и остались в истории загрузок · '+cur.excluded+'</p>':'')+'</div>'+
+      '<div class="hh-month-chart"><div class="chart-heading"><div class="eyebrow">Динамика по месяцам</div>'+
+      '<div class="hh-tools"><label>Показатель<select id="hh-metric">'+opts(enabled.map(k=>[k,chartNames[k]]),monthMetric)+'</select></label>'+
+      '<label>Год<select id="hh-year">'+opts(years.map(k=>[k,k]),yearShown)+'</select></label></div></div>'+
+      '<div class="payout-scroll metric-scroll" role="region" aria-label="Статистика подбора по месяцам" tabindex="0"><div id="hh-chart" class="chart"></div></div></div></section>';
+  }
+  function paintMonthChart(){
+    const chart=$('#hh-chart');
+    if(!chart||!monthly()||!monthChart)return;
+    const series=snapshot.months.filter(p=>p.month.startsWith(yearShown+'-')).map(p=>({month:p.month,value:p[monthMetric]}));
+    monthChart(chart,series,{selected:cur.month,label:chartNames[monthMetric],
+      format:v=>metricValue(v),limit:monthMetric==='conversion'?100:null,
+      select:month=>{
+        if(month===cur.month)moveToVacancies();
+        else changeMonth(calendarUrl(snapshot.scope,month),true);
+      }});
+  }
+  function moveToVacancies(){
+    const body=$('.hh-filters')||$('.hh-content');
+    body?.scrollIntoView?.({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});
+  }
+  async function changeMonth(url,scroll=false){
+    if(offline||saving)return;
+    const serial=++choiceVersion;
+    root.setAttribute('aria-busy','true');
+    try{
+      const data=await api(url);
+      if(!current()||serial!==choiceVersion)return;
+      switchData(data);show();
+      if(scroll)moveToVacancies();
+    }catch(e){
+      if(current()&&serial===choiceVersion&&e.message!=='auth'){show();errorMessage(e);}
+    }finally{
+      if(current()&&serial===choiceVersion)root.removeAttribute('aria-busy');
+    }
+  }
+  function switchMeasure(value){
+    if(!Object.hasOwn(chartNames,value))return;
+    monthMetric=value;
+    show();
+    $('#hh-metric')?.focus({preventScroll:true});
+  }
+
   function periods() {
     if (sample) return [demoPeriod(1),demoPeriod(0)];
     return offline?[initial.current,initial.previous].filter(Boolean):snapshot.reports;
   }
   function selector(key,period,other) {
-    const options=periods().map(r=>'<option value="'+r.id+'" '+(r.id===period?.id?'selected ':'')+(r.id===other?.id?'disabled':'')+'>'+
+    const options=periods().map(r=>'<option value="'+r.id+'" '+(r.id===(period?.month||period?.id)?'selected ':'')+(r.id===(other?.month||other?.id)?'disabled':'')+'>'+
       esc(r.title)+(r.created?' · № '+r.id:'')+'</option>').join('');
     return '<label>'+(key==='cur'?'Период':'Сравнить с')+'<select data-period="'+key+'">'+
       (key==='prev'?'<option value="">Без сравнения</option>':'')+options+'</select></label>';
@@ -500,25 +587,31 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     nowIndex=indexOf(cur); oldIndex=indexOf(prev);
     const reportTab=!['catalog','guide','load','connection'].includes(tab);
     const controls=reportTab&&cur?
-      '<div class="hh-tools hh-filters">'+selector('cur',cur,prev)+selector('prev',prev,cur)+
-      (prev?button('id="swap" title="Поменять периоды местами" aria-label="Поменять периоды местами"','⇄'):'')+
+      '<div class="hh-tools hh-filters">'+(monthly()?'':selector('cur',cur,prev))+
+      (!monthly()||(tab==='data'&&snapshot.months.length>1)?selector('prev',prev,cur):'')+
+      (prev&&(!monthly()||tab==='data')?button('id="swap" title="Поменять периоды местами" aria-label="Поменять периоды местами"','⇄'):'')+
       (tab==='hr'?'':'<label>Вакансия<select id="vac"><option value="-1">Все вакансии</option><option value="-2" '+(pick===-2?'selected':'')+'>Сводка компании</option>'+
       cur.rows.map((r,i)=>'<option value="'+i+'" '+(pick===i?'selected':'')+'>'+esc(label(r))+'</option>').join('')+'</select></label>')+'</div>':'';
     const schedule=hhInfo?.hourly;
-    const tools= tab==='connection'?'':(schedule?.available&&reportTab&&!sample?
+    const tools= tab==='connection'?'':(!offline&&!sample&&reportTab&&snapshot.revision?
+      button('id="hh-history"',monthly()?'История загрузок':'По месяцам'):'')+(schedule?.available&&reportTab&&!sample?
       button('data-section="connection"',schedule.enabled?'hh · Каждый час':schedule.state==='reauth'?'hh · Возобновить загрузку':'hh · Настроить автозагрузку'):'')+
       (tab!=='load'&&(cur||!reportTab)?button('id="print"','Печать / PDF'):'')+
       (!offline&&reportTab&&cur&&!sample?button('id="save"','Сохранить копию'):'')+
       (!offline&&cur?button('id="sample"',sample?'К общим отчётам':'Пример'):'')+
       (!offline&&tab!=='load'&&(cur||!reportTab)?button('data-open="cur"','Загрузить отчёт',true):'');
     const note=sample?'Демонстрационные данные · не входят в отчёты компании':offline?'Сохранённая копия · '+esc(cur.title):
+      monthly()&&cur?esc(cur.title)+' · '+esc(scopeNames[snapshot.scope])+' · Всего '+nf(cur.rows.length)+
+      (cur.closed_ids?.length?' · Из них закрыто '+nf(cur.closed_ids.length):'')+' · Данные на '+esc(shortDate(cur.asof)):
       cur?esc(cur.title)+' · Вакансий в отчёте — '+cur.rows.length+(cur.summary?.active>cur.rows.length?' из '+cur.summary.active+' активных':''):'Общие отчёты по вакансиям hh.ru';
     root.innerHTML='<div class="head"><div><div class="eyebrow">hh.ru · Аналитика подбора</div><h1>Персонал</h1><div class="sub">'+note+
       '</div></div><div class="hh-tools hh-actions">'+tools+'</div></div>'+
       '<div id="hh-status" role="status"></div><nav class="hh-tabs" aria-label="Аналитика подбора">'+
       Object.entries(tabNames).map(([v,n])=>button('data-section="'+v+'" aria-pressed="'+(v===tab)+'"',n)).join('')+
-      '</nav>'+controls+(cur&&reportTab&&['hh','hh-demo'].includes(cur.source)?'<div class="hh-warning">'+(cur.source==='hh-demo'?'Учебные данные. ':'')+'Снимок активных вакансий на дату выгрузки. Сравнение снимков показывает изменение накопительных счётчиков.</div>':'')+(sample?'<div class="hh-warning">Пример на вымышленных вакансиях. Исход отклика показан на 14-й день. Данные не сохраняются.</div>':'')+
+      '</nav>'+(reportTab?calendarPanel():'')+controls+(cur&&reportTab&&['hh','hh-demo'].includes(cur.source)?'<div class="hh-warning">'+(cur.source==='hh-demo'?'Учебные данные. ':'')+'Снимок активных вакансий на дату выгрузки. Сравнение снимков показывает изменение накопительных счётчиков.</div>':'')+(sample?'<div class="hh-warning">Пример на вымышленных вакансиях. Исход отклика показан на 14-й день. Данные не сохраняются.</div>':'')+
       '<div class="hh-content" data-current-tab="'+tab+'">'+contents()+'</div>';
+    paintMonthChart();
+    root.removeAttribute('aria-busy');
     if(tab==='catalog')results();
     if(changed) newer();
   }
@@ -532,9 +625,20 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
   function resetEntry() {
     batch++;sheets=[];pendingPreview=null;periodLabel='';summaryInput={};mapping={};
   }
+  async function useSavedReport(data) {
+    // Keep an explicit previous period or an arbitrary Excel date range available in History.
+    if(monthly()&&data.current?.id===data.revision){
+      try{
+        const months=await api(calendarUrl());
+        if(months.current?.id===data.revision)data=months;
+      }catch(e){if(e.message==='auth')throw e;}
+    }
+    switchData(data);
+  }
   function switchData(data) {
     snapshot=data;cur=data.current;prev=data.previous;pick=-1;sample=false;
     if(!offline&&data.hh)hhInfo=data.hh;
+    if(data.months){lastScope=data.scope;lastMonth=data.current?.month||'';yearShown=lastMonth.slice(0,4);}
     changed=false;resetEntry();
   }
   function newer() {
@@ -568,7 +672,8 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     try {
       const updated=await api('/api/personnel',payload);
       if(!current())return;
-      switchData(updated);
+      await useSavedReport(updated);
+      if(!current())return;
       go(payload.slot==='previous'?'data':'cards');
       $('#hh-status').textContent='Отчёт сохранён и доступен сотрудникам с правом просмотра.';
     }catch(e) {
@@ -603,10 +708,18 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
   });
   root.addEventListener('change',async event=>{
     const el=event.target;
+    if(el.id==='hh-month')return changeMonth(calendarUrl(snapshot.scope,el.value));
+    if(el.id==='hh-scope'){
+      const selected=snapshot.scope_months?.[el.value]?.includes(cur.month)?cur.month:'';
+      return changeMonth(calendarUrl(el.value,selected));
+    }
+    if(el.id==='hh-year'){yearShown=el.value;paintMonthChart();return;}
+    if(el.id==='hh-metric')return switchMeasure(el.value);
     if(el.id==='topic'){topic=el.value;results();}
     if(el.id==='kind'){kind=el.value;results();}
     if(el.id==='vac'){pick=Number(el.value);page=0;show();}
     if(el.dataset.period) {
+      if(monthly())return changeMonth(calendarUrl(snapshot.scope,cur.month,el.value||'none'));
       const serial=++choiceVersion;
       try{
         const id=Number(el.value);
@@ -629,6 +742,8 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     const b=event.target.closest('button');
     if(!b||saving)return;
     const data=b.dataset;
+    if(data.metric)return switchMeasure(data.metric);
+    if(b.id==='hh-history')return changeMonth(monthly()?'/api/personnel':calendarUrl(lastScope,lastMonth));
     if(data.hhPaste)return hhPaste(data.hhPaste);
     if(data.hh)return handleHH(data.hh);
     if (data.section||data.open||b.id==='sample'||b.id==='refreshHH') {
@@ -653,6 +768,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       if(el){el.classList.add("hh-selected");el.scrollIntoView({block:'center'});}
       return;
     }
+    if(b.id==='swap'&&prev&&monthly())return changeMonth(calendarUrl(snapshot.scope,prev.month,cur.month));
     if(b.id==='swap'&&prev){++choiceVersion;[cur,prev]=[prev,cur];pick=-1;page=0;show();return;}
     if(b.id==='print')return window.print();
     if(b.id==='reset'){query=topic=kind='';return show();}
@@ -665,7 +781,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     }
     if(b.id==='refreshHH'){
       try{
-        const updated=await api('/api/personnel');
+        const updated=await api(monthly()?calendarUrl(snapshot.scope):'/api/personnel');
         if(current()){switchData(updated);go('cards');}
       }catch(e){errorMessage(e);}
       return;
@@ -727,13 +843,14 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       if(document.hidden||saving||probing)return;
       probing=true;
       try{
-        const {revision}=await api('/api/personnel/version');
+        const {revision,archive_revision}=await api(monthly()?'/api/personnel/version?calendar=1':'/api/personnel/version');
+        const differs=revision!==snapshot.revision||(monthly()&&archive_revision!==snapshot.archive_revision);
         if(!current()||saving)return;
         if(tab==='connection'&&hhInfo?.hourly&&hhInfo.configured&&!hhPreview){
           const status=await api('/api/personnel/hh/status');
           if(!current()||saving||tab!=='connection'||hhPreview)return;
-          if(revision!==snapshot.revision && !sample){
-            const latest=await api('/api/personnel');
+          if(differs && !sample){
+            const latest=await api(monthly()?calendarUrl(snapshot.scope):'/api/personnel');
             if(!current()||saving||tab!=='connection'||hhPreview)return;
             switchData(latest);hhMessage='';show();return;
           }
@@ -741,7 +858,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
             hhInfo=status;hhMessage='';show();
           }
         }
-        if(revision!==snapshot.revision&&!changed){changed=true;newer();}
+        if(differs&&!changed){changed=true;newer();}
       }catch(e){if(current()&&e.message.includes('Нет доступа'))loseAccess();}
       finally{probing=false;}
     };
