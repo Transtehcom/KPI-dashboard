@@ -9,6 +9,7 @@ import os
 import re
 import socket
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +36,20 @@ def configure_brain(root):
     os.replace(tmp.name, path)
 
 
+def claim_workspace(lease):
+    # The outgoing server may have closed its listener while still finishing
+    # a request. Remain inside the dashboard's 16-second startup window.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(.15)
+
+
 def main():
     key, mode = sys.argv[1:]
     if not re.fullmatch(r"[a-f0-9]{32}", key) or mode not in ("demo", "live"):
@@ -43,9 +58,7 @@ def main():
     root = Path("/home/sellbird/kpi-workspaces") / mode / key
     root.mkdir(parents=True, exist_ok=True)
     lease = (root / ".worker.lock").open("a")
-    try:
-        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    if not claim_workspace(lease):
         return
     os.chdir(root)
     os.environ.update(HOME=str(root), SELLBIRD_HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"))

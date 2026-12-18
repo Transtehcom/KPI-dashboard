@@ -56,3 +56,23 @@ class OperatorTest(unittest.TestCase):
                     valid.replace("auth.openai.com", "auth.openai.com.example.test"),
                     valid + "&redirect_uri=http://outside.test", valid + "\n"):
             self.assertFalse(valid_browser_login(bad))
+
+    def test_worker_waits_for_a_draining_workspace_without_taking_a_live_lock(self):
+        import runpy
+        import sys
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+
+        fake = SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=Mock())
+        worker = Path(__file__).resolve().parents[1] / "app" / "sellbird_workspace_worker.py"
+        with patch.dict(sys.modules, {"fcntl":fake}):
+            claim = runpy.run_path(str(worker))["claim_workspace"]
+        lease = object()
+        fake.flock.side_effect = [BlockingIOError(), None]
+        with patch("time.sleep") as pause:
+            self.assertTrue(claim(lease))
+            pause.assert_called_once()
+            fake.flock.assert_called_with(lease, 6)
+        fake.flock.side_effect = BlockingIOError()
+        with patch("time.monotonic", side_effect=[0, 11]):
+            self.assertFalse(claim(lease))
