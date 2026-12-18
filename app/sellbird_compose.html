@@ -1,5 +1,18 @@
 <details class="sec" id="personal-compose"><summary>Написать письмо</summary>
 <form class="w pad" id="personal-draft"><p id="personal-sender"></p>
+<section id="kpi-codex-box" hidden translate="no">
+  <label for="kpi-brief">Задача для Codex</label>
+  <textarea class="form-input" id="kpi-brief" rows="3" maxlength="3000" placeholder="Например, уточнить сроки закупки оборудования и предложить встречу"></textarea>
+  <p class="cal-hint">В Codex передаётся только это задание. Не указывайте пароли и контактные данные.</p>
+  <button type="button" class="btn" id="kpi-write">Подготовить письмо с Codex</button>
+  <span id="kpi-codex-status" role="status" aria-live="polite"></span>
+  <div id="kpi-proposal" hidden>
+    <p><b id="kpi-proposed-title"></b></p>
+    <p id="kpi-proposed-text" class="kpi-proposed-text"></p>
+    <button class="btn" type="button" id="kpi-apply">Подставить тему и текст</button>
+    <button class="btn" type="button" id="kpi-cancel">Убрать вариант</button>
+  </div>
+</section>
 <label>Кому<input class="form-input" name="to" type="email" required></label>
 <label>Тема<input class="form-input" name="subject" maxlength="250" required></label>
 <label>Текст письма<textarea class="form-input" name="body" maxlength="30000" required></textarea></label>

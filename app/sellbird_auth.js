@@ -75,16 +75,94 @@ async function kpiRefreshOutbox() {
   catch { return false; }
 }
 
+// The personal panel reports the writing account independently of the test panel's MCP session.
+function kpiCodexState(state) {
+  const box = document.getElementById("kpi-codex-box");
+  if (!box || kpiLeaving) return;
+  box.dataset.connection = state;
+  if (typeof renderAgentChip === "function") renderAgentChip();
+}
+
+function bindSellbirdWriter(form) {
+  const part = id => document.getElementById("kpi-" + id);
+  const box = part("codex-box");
+  if (!box) return;
+  const brief = part("brief"), generate = part("write"), feedback = part("codex-status");
+  const proposal = part("proposal"), subject = part("proposed-title"), text = part("proposed-text");
+  const clear = () => {
+    proposal.hidden = true;
+    subject.textContent = "";
+    text.textContent = "";
+  };
+  let turn = 0;
+  form.addEventListener("reset", () => {turn++; clear(); feedback.textContent = ""; generate.disabled = false;});
+  part("cancel").addEventListener("click", () => {clear(); feedback.textContent = "";});
+  part("apply").addEventListener("click", () => {
+    if (proposal.hidden || kpiLeaving) return;
+    if ((form.elements.subject.value || form.elements.body.value) &&
+        !confirm("Заменить введённые тему и текст предложением Codex?")) return;
+    form.elements.subject.value = subject.textContent;
+    form.elements.body.value = text.textContent;
+    form.elements.body.dispatchEvent(new Event("input", {bubbles:true}));
+    clear();
+    feedback.textContent = "Проверьте письмо и сохраните черновик.";
+  });
+  const ready = async () => {
+    try {
+      const r = await authFetch("/api/personal/codex");
+      if (!r.ok) throw new Error();
+      const data = await r.json();
+      if (turn || kpiLeaving) return;
+      box.hidden = false;
+      kpiCodexState(data.configured ? "connected" : "login");
+      feedback.textContent = data.configured ? "Вход в Codex выполнен." :
+        "Ожидается вход администратора в Codex для Sellbird.";
+    } catch {
+      if (!turn) kpiCodexState("offline");
+    }
+  };
+  generate.addEventListener("click", async () => {
+    const task = brief.value.trim();
+    if (!task) { feedback.textContent = "Опишите, о чём написать."; brief.focus(); return; }
+    if (generate.disabled || kpiLeaving) return;
+    const run = ++turn;
+    clear();
+    generate.disabled = true;
+    feedback.textContent = "Codex готовит вариант письма…";
+    try {
+      const response = await authFetch("/api/personal/suggest", {method:"POST",
+        headers:{"Content-Type":"application/json"}, body:JSON.stringify({brief:task})});
+      const data = await response.json();
+      if (kpiLeaving || run !== turn) return;
+      if (!response.ok || typeof data.subject !== "string" || typeof data.body !== "string") {
+        if (typeof data.detail === "string" && /вход/i.test(data.detail)) kpiCodexState("login");
+        feedback.textContent = data.error || data.detail || "Не удалось получить вариант от Codex.";
+        return;
+      }
+      kpiCodexState("connected");
+      subject.textContent = data.subject;
+      text.textContent = data.body;
+      proposal.hidden = false;
+      feedback.textContent = brief.value.trim() === task ?
+        "Вариант готов. Письмо не отправлено." : "Вариант по предыдущему заданию. Новые правки сохранены в форме.";
+    } catch {
+      if (run===turn && !kpiLeaving) feedback.textContent = "Не удалось получить ответ Codex.";
+    } finally { if (run===turn) generate.disabled = false; }
+  });
+  ready();
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   const form = document.getElementById("personal-draft");
   if (!form) return;
+  bindSellbirdWriter(form);
   const status = document.getElementById("personal-status");
   let revision = 0;
   form.addEventListener("input", () => { revision++; status.textContent = ""; });
   showPersonalSender(document.getElementById("personal-sender"));
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    const button = form.querySelector("button");
+    const button = form.querySelector('button[type="submit"]');
     if (button.disabled) return;
     const submitted = revision;
     button.disabled = true;

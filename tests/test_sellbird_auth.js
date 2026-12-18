@@ -285,3 +285,80 @@ test("a queue refusal cannot be reported as a successful check", async () => {
   await events.click();
   assert.equal(fields["personal-status"].textContent, "Очередь недоступна");
 });
+
+async function writer(reply) {
+  const calls = [];
+  const env = panel(async (url, opts) => {
+    if (url.pathname.endsWith("/personal/codex")) return Response.json({configured:true});
+    calls.push({path:url.pathname, opts});
+    return reply();
+  });
+  const {fields, form, ctx} = env;
+  for (const id of ["codex-box","brief","write","codex-status","proposal","proposed-title","proposed-text","apply","cancel"]) {
+    fields["kpi-" + id] = {dataset:{}, hidden:true, value:"", addEventListener(type, fn) { this[type] = fn; }};
+  }
+  ctx.Event = Event;
+  ctx.confirm = () => true;
+  form.elements = {
+    to:{value:"someone@example.test"}, subject:{value:"Моя тема"},
+    body:{value:"Мой текст", dispatchEvent(event) {this.changed = event.type;}}
+  };
+  ctx.bindSellbirdWriter(form);
+  await new Promise(resolve => setImmediate(resolve));
+  return {...env, calls};
+}
+
+test("Codex only receives a brief and requires an explicit action to replace a draft", async () => {
+  const {ctx, fields, form, calls} = await writer(() => Response.json({subject:"Новая тема",body:"<i>Текст</i>"}));
+  assert.equal(fields["kpi-codex-box"].dataset.connection, "connected");
+  fields["kpi-brief"].value = "Уточнить сроки";
+  await fields["kpi-write"].click();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/sellbird/first/api/personal/suggest");
+  assert.deepEqual(JSON.parse(calls[0].opts.body), {brief:"Уточнить сроки"});
+  assert.equal(fields["kpi-proposal"].hidden, false);
+  assert.equal(fields["kpi-proposed-text"].textContent, "<i>Текст</i>");
+  assert.equal(form.elements.subject.value, "Моя тема");
+  ctx.confirm = () => false;
+  fields["kpi-apply"].click();
+  assert.equal(form.elements.body.value, "Мой текст");
+  ctx.confirm = () => true;
+  fields["kpi-apply"].click();
+  assert.equal(form.elements.body.value, "<i>Текст</i>");
+  assert.equal(form.elements.body.changed, "input");
+  assert.equal(form.elements.subject.value, "Новая тема");
+  assert.equal(form.elements.to.value, "someone@example.test");
+  assert.equal(fields["kpi-proposal"].hidden, true);
+  assert.equal(calls.length, 1);
+});
+
+test("a stale Codex response never reappears after a reset or workspace change", async () => {
+  for (const reason of ["reset","account"]) {
+    let finish;
+    const pending = new Promise(resolve => {finish = resolve;});
+    const {events, fields, form} = await writer(() => pending);
+    fields["kpi-brief"].value = "Уточнить сроки";
+    const click = fields["kpi-write"].click();
+    if (reason === "reset") events.reset();
+    else events.storage({key:"kpi-session-changed"});
+    finish(Response.json({subject:"Old",body:"Previous session"}));
+    await click;
+    assert.equal(fields["kpi-proposal"].hidden, true);
+    assert.equal(form.elements.subject.value, "Моя тема");
+  }
+});
+
+test("personal account status describes generation even when personal MCP is disconnected", async () => {
+  const {ctx, fields} = panel(async () => Response.json({}));
+  const lbl = {};
+  fields["agent-chip"] = {querySelector:() => lbl, setAttribute() {}};
+  fields["kpi-drafts-only"] = {};
+  fields["kpi-codex-box"] = {dataset:{connection:"connected"}};
+  Object.assign(ctx, {_report:{chip:"not_connected"}, setupSteps(){}, renderDraft(){}, renderAgentChip(){}, needsItems(){}});
+  vm.runInNewContext(fs.readFileSync("app/sellbird_summary.js", "utf8"), ctx);
+  ctx.renderAgentChip();
+  assert.equal(lbl.textContent,"Codex для писем");
+  assert.equal(ctx._report.chip,"not_connected");
+  ctx.kpiCodexState("login");
+  assert.equal(lbl.textContent,"Codex · нужен вход");
+});

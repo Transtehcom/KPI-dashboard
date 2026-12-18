@@ -4,6 +4,7 @@ import functools
 import json
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -86,9 +87,12 @@ class PersonalPanel(PanelConnection):
                 pass
             if self.process is None or self.process.poll() is not None:
                 script = "/mnt/" + WORKER.drive[0].lower() + WORKER.as_posix()[2:]
+                python = Path(sys.executable).resolve()
+                win_python = "/mnt/" + python.drive[0].lower() + python.as_posix()[2:]
                 self.process = subprocess.Popen(
                     ["wsl.exe", "-d", "Sellbird-Ubuntu", "-u", "sellbird", "--cd", "/tmp", "--",
-                     "env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "/home/sellbird/app/.venv/bin/python", "-I",
+                     "env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "TTK_WINDOWS_PYTHON=" + win_python,
+                     "/home/sellbird/app/.venv/bin/python", "-I",
                      script, self.key, self.mode], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
             deadline = time.monotonic() + 16

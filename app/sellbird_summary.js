@@ -70,8 +70,39 @@ needsItems = data => kpiDraftsOnly ? [] : originalNeedsItems(data).map(item => {
     detail: "Проверьте черновики в разделе «Исходящие»."} : item;
 });
 
+function kpiWriterLabel() {
+  const state = document.getElementById("kpi-codex-box")?.dataset?.connection;
+  return {connected:"Codex для писем", login:"Codex · нужен вход", offline:"Codex недоступен"}[state] ||
+    "Проверяем Codex…";
+}
+
+if (kpiDraftsOnly) {
+  loadAgent = function () {
+    const body = document.getElementById("agent-body");
+    if (!body) return;
+    body.innerHTML = '<div class="card" translate="no"><h2 id="kpi-agent-state"></h2>' +
+      '<p>Опишите задачу в разделе «Исходящие» и нажмите «Подготовить письмо с Codex».</p>' +
+      '<p>В модель уходит только задание. Адрес получателя, личные письма и черновики остаются в вашем кабинете.</p>' +
+      '<p>Вы сами решаете, подставить ли предложенные тему и текст. Отправка отключена.</p>' +
+      '<a class="btn btn-primary" href="#outbox">Открыть исходящие</a></div>';
+    document.getElementById("kpi-agent-state").textContent = kpiWriterLabel();
+  };
+}
+
 const originalAgentChip = renderAgentChip;
 renderAgentChip = function () {
+  if (kpiDraftsOnly) {
+    const label = kpiWriterLabel();
+    const status = document.getElementById("kpi-agent-state");
+    if (status) status.textContent = label;
+    const chip = document.getElementById("agent-chip");
+    if (!chip) return;
+    const ready = document.getElementById("kpi-codex-box")?.dataset?.connection === "connected";
+    chip.className = "agentchip " + (ready ? "connected" : "not-connected");
+    chip.querySelector(".lbl").textContent = label;
+    chip.setAttribute("aria-label", label + ". Как подготовить письмо");
+    return;
+  }
   originalAgentChip();
   const chip = document.getElementById("agent-chip");
   if (!chip || !_report) return;

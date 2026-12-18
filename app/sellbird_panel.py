@@ -65,6 +65,17 @@ def mounted_content(path, data, prefix, *, drafts_only=False):
         form = COMPOSE_FORM.read_bytes()
         if drafts_only:
             form = re.sub(rb'<button [^>]*id="personal-dispatch"[^>]*>.*?</button>', b"", form)
+            data = data.replace(b'<h1 tabindex="-1">Your agent</h1>',
+                                '<h1 tabindex="-1">Подготовка писем</h1>'.encode(), 1)
+            data = re.sub(rb"<p>Your coding agent works Sellbird for you through its own key\..*?</p>",
+                          b"", data, count=1)
+            data = data.replace(b'id="control-label">Stopped', 'id="control-label">Рассылки выключены'.encode())
+            data = data.replace(b"Start and stop Sellbird's heartbeat loop, and watch what it is doing.",
+                                "В личном кабинете доступна подготовка черновиков.".encode())
+            data = data.replace(b"No logs yet. Start Sellbird to see activity.",
+                                "Событий рассылки пока нет.".encode())
+            data = data.replace(b'<span class="lbl">Your agent</span>',
+                                '<span class="lbl">Проверяем Codex…</span>'.encode(), 1)
             form = '<p hidden id="kpi-drafts-only">Только черновики. Отправка отключена.</p>'.encode() + form
             data = data.replace("Проверьте письмо в разделе «Исходящие» и согласуйте его перед отправкой.".encode(),
                                 "Сохранённые письма доступны в разделе «Исходящие».".encode())
@@ -98,6 +109,18 @@ def mounted_content(path, data, prefix, *, drafts_only=False):
                   "Перед отправкой согласуйте письмо в разделе «Исходящие».")
         data = data.replace(b"Nothing sends until you approve it, unless you turned on autopilot.", notice.encode())
         if drafts_only:
+            # The personal panel has no campaign loop. Keep the actual engine flag intact.
+            for old, new in (("headerText.textContent = running ? 'Running' : 'Stopped';",
+                              "headerText.textContent = running ? 'Running' : 'Только черновики';"),
+                             ("label.textContent = running ? 'Running' : 'Stopped';",
+                              "label.textContent = running ? 'Running' : 'Рассылки выключены';"),
+                             ("Sellbird is stopped. Open the engine controls.",
+                              "Личный кабинет работает в режиме черновиков."),
+                             ("Sellbird wakes every few minutes, does what needs doing, and sleeps.",
+                              "Подготовка писем доступна в исходящих. Автоотправка отключена.")):
+                data = data.replace(old.encode(), new.encode())
+            data = data.replace(b"engine ? (running ? 'Running' : 'Stopped') : ''",
+                                "engine ? (running ? 'Работает' : 'Рассылки выключены') : ''".encode())
             data = data.replace(b"return raw || 'today';", b"return raw || 'outbox';", 1)
             data = data.replace(b"pill: 'Waiting for you'", "pill: 'Мои черновики'".encode(), 1)
             data = data.replace(b"(st.outbox_pending || 0) + (st.needs_human || 0) + (st.social_waiting || 0)",
@@ -115,6 +138,14 @@ def mounted_content(path, data, prefix, *, drafts_only=False):
                                 "Черновики появятся здесь после сохранения.".encode())
     if path == "/static/app.css" and drafts_only:
         data += b"""
+#kpi-codex-box {padding: 16px; margin: 0 0 16px; border: 1px solid currentColor; border-radius: 12px;}
+#kpi-codex-box[hidden], #kpi-proposal[hidden] {display: none !important;}
+#kpi-codex-box .form-input {width: 100%; margin-top: 6px;}
+#kpi-codex-status {margin: 8px 0; display: block; font-size: 13px;}
+#kpi-proposal {margin-top: 12px; padding-top: 8px; border-top: 1px solid currentColor;}
+#kpi-proposed-text {white-space: pre-wrap; overflow-wrap: anywhere;}
+#header-dot.stopped, #control-dot.stopped {background: #6678b5;}
+#control-label.stopped {color: inherit;}
 #outbox-banner, #today-needs, #outbox .only-you, #outbox-actions,
 #events-test, #btn-start, button[onclick^="openInGmail"], button[onclick^="limitsToggle"],
 button[onclick^="socialAct"][onclick*="approve"], button[onclick^="textAct"][onclick*="approve"],
@@ -204,8 +235,9 @@ def serve(handler, url):
     route = decoded.rstrip("/")
     # Going live must not, by itself, enable dispatch, approvals or campaign actions.
     drafts_only = handler.app.config.get("sellbird_drafts_only", mode == "live") is not False
+    suggest = path == "/api/personal/suggest" and mode == "live" and handler.command == "POST"
     if drafts_only and handler.command != "GET" and not (
-            handler.command == "POST" and (path == "/api/personal/draft" or
+            handler.command == "POST" and (path == "/api/personal/draft" or suggest or
                                            re.fullmatch(r"/api/outbox/[A-Za-z0-9_-]+/edit", path))):
         return handler.send_json({"error": "Только черновики. Отправка отключена."}, 403)
     if handler.command != "GET" and (decoded.startswith("/api/inboxes/connect/")
@@ -251,7 +283,16 @@ def serve(handler, url):
         except (OSError, RuntimeError) as exc:
             message = str(exc) if isinstance(exc, PermissionError) else "Пароль рабочего ящика недоступен."
             return handler.send_json({"error": message, "message": message}, 403)
+    if suggest and (not 0 < size <= 16384 or url.query or
+                    handler.headers.get("Content-Type","").split(";",1)[0].strip().lower() != "application/json"):
+        return handler.send_json({"error": "Проверьте описание письма."}, 400)
     body = handler.rfile.read(size) if size else None
+    if suggest:
+        try:
+            from .sellbird_writer import prompt
+            prompt(json.loads(body))
+        except (ValueError,TypeError):
+            return handler.send_json({"error":"Проверьте задание. Уберите адреса, телефоны и секреты."},400)
     if handler.command != "GET" and route == "/api/sending-mode":
         try:
             if json.loads(body or b"{}") != {"mode": "approval"}:
@@ -279,6 +320,14 @@ def serve(handler, url):
             panel.invalidate(credential)
             if handler.command != "GET" or attempt:
                 raise PanelUnavailable
+        if suggest:
+            with handler.app.lock:
+                current = handler.app.session_user(handler.token())
+                if (not current or current.get("login")!=me["login"] or
+                        (current.get("role")!="manager" and
+                         "sellbird" not in section_access.visible(handler.app.con,current.get("department"))) or
+                        sellbird_profiles.workspace_key(handler.app.con,current["login"])!=key):
+                    return handler.send_json({"error":"Доступ к кабинету изменился.","code":"kpi_session_changed"},403)
         if res.status >= 500:
             raise PanelUnavailable
         if res.status == 200:

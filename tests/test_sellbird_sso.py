@@ -48,6 +48,70 @@ class SellbirdAccessTests(unittest.TestCase):
             self.assertEqual(self.handler.send_json.call_args.args[1], 403)
         self.panel.connect.assert_not_called()
 
+    def prepare_writer(self, payload):
+        self.handler.app.config = {"mode": "live", "sellbird_drafts_only": True}
+        self.handler.app.con.execute("UPDATE department_section_access SET sections='[\"sellbird\"]'")
+        self.handler.command = "POST"
+        self.handler.headers["Origin"] = "http://127.0.0.1:18155"
+        self.handler.headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode()
+        self.handler.rfile = io.BytesIO(data)
+        self.handler.headers["Content-Length"] = str(len(data))
+        self.panel.credential.return_value = "pane-credential"
+        conn = Mock()
+        self.panel.connect.return_value = conn, "instance"
+        resp = conn.getresponse.return_value
+        resp.status = 200
+        resp.read.return_value = b'{"subject":"Test","body":"Test"}'
+        resp.getheader.return_value = None
+        return conn
+
+    def test_personal_writer_is_scoped_and_has_no_mailbox_or_dispatch_access(self):
+        prompt = {"brief":"Срок отгрузки"}
+        conn = self.prepare_writer(prompt)
+        self.handler.headers["X-KPI-Transport"] = "untrusted"
+        self.handler.headers["Authorization"] = "untrusted"
+        with patch.object(sellbird_profiles, "sender_for") as mailbox:
+            sellbird_panel.serve(self.handler, urlparse(self.prefix + "/api/personal/suggest"))
+        mailbox.assert_not_called()
+        conn.request.assert_called_once_with("POST", "/api/personal/suggest", json.dumps(prompt).encode(),
+                                             {"Content-Type":"application/json", "Origin":"http://127.0.0.1:5556",
+                                              "Authorization":"Bearer pane-credential"})
+        self.handler.send_response.assert_called_once_with(200)
+        self.handler.send_header.assert_any_call("Cache-Control", "no-store")
+        self.assertEqual(self.handler.wfile.getvalue(), b'{"subject":"Test","body":"Test"}')
+
+    def test_writer_refuses_extraneous_input_before_contacting_service(self):
+        self.prepare_writer({"brief":"test","to":"to@example.test"})
+        sellbird_panel.serve(self.handler, urlparse(self.prefix + "/api/personal/suggest"))
+        self.assertEqual(self.handler.send_json.call_args.args[1], 400)
+        self.panel.connect.assert_not_called()
+
+    def test_writer_rechecks_role_after_waiting_for_the_model(self):
+        conn = self.prepare_writer({"brief":"test"})
+
+        def revoke():
+            self.handler.app.con.execute("UPDATE department_section_access SET sections='[]'")
+            return b'{"subject":"Only for original user","body":"Test"}'
+
+        conn.getresponse.return_value.read.side_effect = revoke
+        sellbird_panel.serve(self.handler, urlparse(self.prefix + "/api/personal/suggest"))
+        self.assertEqual(self.handler.send_json.call_args.args[1], 403)
+        self.assertEqual(self.handler.send_json.call_args.args[0]["code"], "kpi_session_changed")
+        self.assertEqual(self.handler.wfile.getvalue(), b"")
+
+    def test_writer_blocks_a_switch_to_another_account_even_for_admins(self):
+        conn = self.prepare_writer({"brief":"test"})
+
+        def switch_user():
+            self.me = {"login":"second", "role":"manager", "department":"sales"}
+            return b'{"subject":"Only for original user","body":"Test"}'
+
+        conn.getresponse.return_value.read.side_effect = switch_user
+        sellbird_panel.serve(self.handler, urlparse(self.prefix + "/api/personal/suggest"))
+        self.assertEqual(self.handler.send_json.call_args.args[1], 403)
+        self.assertEqual(self.handler.wfile.getvalue(), b"")
+
     def test_allowed_employee_uses_service_session_and_revocation_applies_immediately(self):
         self.handler.app.con.execute("UPDATE department_section_access SET sections='[\"sellbird\"]'")
         conn = Mock()

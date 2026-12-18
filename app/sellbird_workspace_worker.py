@@ -1,5 +1,7 @@
 """Run one personal workspace using the shared WSL Sellbird installation."""
 import asyncio
+import contextlib
+import runpy
 import base64
 import fcntl
 import json
@@ -47,6 +49,23 @@ def main():
         return
     os.chdir(root)
     os.environ.update(HOME=str(root), SELLBIRD_HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"))
+    operator = None
+    with contextlib.ExitStack() as stack:
+        if mode == "live":
+            operator = runpy.run_path(str(Path(__file__).with_name("sellbird_operator.py")))
+            # The worker must not inherit the Windows user's or the old WSL user's login.
+            os.environ["CODEX_HOME"] = str(operator["PROFILE"])
+            py = os.environ.get("TTK_WINDOWS_PYTHON", "")
+            if py and Path(py).is_file():
+                address = stack.enter_context(operator["bridge"](py))
+                operator["install_provider"](address)
+            else:
+                # A misconfigured launcher must still serve manual drafts.
+                operator = None
+        serve_personal(root, mode, operator)
+
+
+def serve_personal(root, mode, operator):
     from sellbird import home
     home.seed_home(root, home.bundled_defaults())
     configure_brain(root)
@@ -59,6 +78,9 @@ def main():
     import uvicorn
 
     router = APIRouter()
+    if operator is not None:
+        writer = runpy.run_path(str(Path(__file__).with_name("sellbird_writer.py")))
+        writer["add_routes"](router, operator)
     dispatch_lock = asyncio.Lock()
 
     @router.get("/api/agent/report")
