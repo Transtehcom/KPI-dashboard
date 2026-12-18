@@ -12,8 +12,37 @@
 	encode gzip
 }
 
+# Only accept the registered hh.ru redirect while the local pilot is running.
+(hh_firefox_callback) {
+	@hh_return {
+		method GET
+		path /api/hh/callback
+	}
+	@hh_idle {
+		method GET
+		path /api/hh/callback
+		not file {
+			root "{$LOCALAPPDATA}/TTK-HH-Pilot"
+			try_files firefox-callback.enabled
+		}
+	}
+	header @hh_return {
+		Cache-Control no-store
+		Referrer-Policy no-referrer
+	}
+	respond @hh_idle 404
+	reverse_proxy @hh_return 127.0.0.1:18756 {
+		header_up -Cookie
+		header_up -Authorization
+		header_up -Proxy-Authorization
+		header_up -Referer
+		header_up Host kpi.transtehcom.ru
+	}
+}
+
 https://kpi.transtehcom.ru:8443 {
 	import office_https
+	import hh_firefox_callback
 	reverse_proxy 127.0.0.1:8081
 }
 
@@ -31,6 +60,7 @@ https://360.transtehcom.ru:8443 {
 
 https://kpi.transtehcom.ru:443 {
 	import office_lan_https
+	import hh_firefox_callback
 	reverse_proxy 127.0.0.1:8081
 }
 
