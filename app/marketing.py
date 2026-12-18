@@ -100,19 +100,31 @@ def enrich(leads, uid, stages, touches, deals, names, stamp, assignments=None):
     return list(out.values())
 
 
-def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=""):
+def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end="", department=None):
     """Apply the access boundary before totals, filters, conversions or employee details."""
     rows, times, managers_seen, tags = [], defaultdict(list), {}, set()
     exact_times = defaultdict(list)
+    from .section_access import department_key
+    departments = {str(e["b24_user_id"]):department_key(e.get("department"))
+                   for e in cfg.get("employees",[]) if e.get("b24_user_id")}
+    by_department, manager_counts, tag_counts = defaultdict(int), defaultdict(int), defaultdict(int)
+    chosen_tags = set(tag) if isinstance(tag,(list,tuple)) else ({tag} if tag else set())
     for r in raw:
         if permitted is not None and r["owner"] not in permitted:
             continue
         day=r["created"][:10]
         if (start and day<start) or (end and day>end):
             continue
+        dep = departments.get(r["owner"], "")
+        by_department[dep]+=1
+        if department is not None and dep!=department:
+            continue
         tags.update(r["tags"])
+        for label in set(r["tags"]):
+            tag_counts[label]+=1
         managers_seen[r["owner"]]=r["manager"]
-        if (managers and r["owner"] not in managers) or (tag and tag not in r["tags"]):
+        manager_counts[r["owner"]]+=1
+        if (managers and r["owner"] not in managers) or (chosen_tags and not chosen_tags.intersection(r["tags"])):
             continue
         item = dict(r,url=object_url(cfg,"lead",r["id"]),
                     company_url=object_url(cfg,"company",r["company"]))
@@ -153,7 +165,9 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
                                 sorted(exact_times.items(),key=lambda entry:entry[0][1].casefold())],
                 managers=[dict(id=k[0],name=k[1],count=len(t),seconds=round(sum(t)/len(t))) for k,t in
                           sorted(times.items(),key=lambda entry:entry[0][1].casefold())],
-                filters=dict(tags=sorted(tags),managers=[dict(id=i,name=n) for i,n in
+                filters=dict(tags=sorted(tags),tag_counts=dict(tag_counts),
+                             departments=[dict(id=k,name=k or "Без отдела",count=c) for k,c in sorted(by_department.items())],
+                             managers=[dict(id=i,name=n,count=manager_counts[i]) for i,n in
                     sorted(managers_seen.items(),key=lambda m:m[1].casefold())]),rows=rows)
 
 
@@ -185,7 +199,7 @@ def read_trial(con, config, login, month):
     return json.loads(item[0]) if item else None
 
 
-def report(con, config, *, start="", end="", tag="", managers=None, people=None):
+def report(con, config, *, start="", end="", tag="", managers=None, people=None, department=None):
     who=author(config)
     if not who:
         return {"available":False,"message":"Не определён автор маркетинговых лидов."}
@@ -208,7 +222,8 @@ def report(con, config, *, start="", end="", tag="", managers=None, people=None)
     rows=[]
     for row in selected:
         rows.extend(json.loads(row[2]))
-    result=summarize(rows,config,permitted=roster,managers=managers,tag=tag,start=start,end=end)
+    result=summarize(rows,config,permitted=roster,managers=managers,tag=tag,start=start,end=end,
+                     department=department)
     result.update(available=True,months=available,selected=[x[0] for x in selected],
                   author=who["name"],stamp=max((r[1] for r in selected),default=months[-1][1]),
                   start=start,end=end)
@@ -305,3 +320,52 @@ def start_refresh(con, config):
     except Exception:
         _refresh_lock.release()
         raise
+
+
+def indicators(trial):
+    """Ratios for the read-only marketing display. Never used by the payroll engine."""
+    items=trial.get("items") or {}
+    scores={}
+    for code in ("marketing_companies", "marketing_investments"):
+        v=items.get(code)
+        scores[code]=min(1.0, v["candidates"]/v["goal"]) if v and v.get("goal") else None
+    incoming=items.get("marketing_inbound")
+    if incoming and incoming.get("overdue"):
+        scores["marketing_inbound"]=0.0
+    elif incoming and not incoming.get("unknown") and incoming.get("recent"):
+        scores["marketing_inbound"]=1.0
+    else:
+        scores["marketing_inbound"]=None
+    # Neither a company quality check nor a count of tagged tasks establishes plan acceptance.
+    scores["marketing_crm"]=None
+    scores["marketing_materials"]=None
+    v=items.get("marketing_discipline")
+    scores["marketing_discipline"]=min(1.0,v["ontime"]/v["due"]/.95) if v and v.get("due") else None
+    return scores
+
+
+def trend(con, config, login):
+    """Only summary values leave this endpoint. Source lists stay on the selected month."""
+    who=author(config)
+    if not who or who["login"]!=login:
+        return []
+    rows=con.execute("""SELECT month, trial FROM marketing_months
+                       WHERE login=? AND author=? ORDER BY month""",(login,str(who["b24_user_id"])))
+    return [{"month":r[0],"scores":indicators(json.loads(r[1]))} for r in rows]
+
+
+def with_trial_overview(con, config, result):
+    who=author(config)
+    if not who:
+        return result
+    for group in result.get("groups",[]):
+        if group["position"]!="marketing":
+            continue
+        for employee in group["employees"]:
+            if employee["login"]!=who["login"] or not employee.get("draft"):
+                continue
+            trial=read_trial(con,config,who["login"],result["month"])
+            if trial:
+                employee["trial_scores"]=indicators(trial)
+                group["trial"]=True
+    return result

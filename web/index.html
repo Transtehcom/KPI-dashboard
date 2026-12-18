@@ -538,6 +538,15 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .inline-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
 .inline-form input { width: 140px; min-height: 30px; }
 
+.trial-banner,.trial-filters {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.trial-banner {justify-content:space-between;font-size:13px;line-height:1.55;border-left:3px solid var(--teal);background:var(--surface);padding:11px 16px;margin-bottom:15px;border-radius:6px}
+.trial-banner .btn {text-decoration:none;color:var(--fg)}
+.trial-filters select {min-height:32px}
+#trialTrend {min-width:0}
+#trialTrend [data-trial-name] {margin-top:7px}
+.payout-scroll.metric-scroll {overflow-x:auto}
+.payout-scroll.metric-scroll .chart {min-width:420px;max-width:820px}
+.chart .month-value {font-size:11px;font-weight:600;fill:var(--accent)}
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 .chart text { fill: var(--fg-3); font: 11px var(--mono); }
@@ -1350,7 +1359,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const initial = await api("/api/personnel");
       if (!current()) return;
       const module = await import("/api/personnel/app.js");
-      if (current()) module.mount(main, api, initial, current, loseAccess);
+      if (current()) module.mount(main, api, initial, current, loseAccess, false, monthChart);
     } catch (error) {
       if (!current() || error.message === "auth") return;
       if (error.message.includes("Нет доступа")) loseAccess();
@@ -1992,7 +2001,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       Object.entries(groups).map(([dep, list]) => `<div class="nav-group"><div class="eyebrow">${esc(dep)}</div>${list.map((e) => {
         const s = byLogin[e.login];
         return `<a href="#emp-${e.login}" class="nav-item ${state.view === "emp" && state.login === e.login ? "active" : ""}" data-login="${e.login}">
-          <span class="nm">${esc(e.name)}</span><span class="pct">${b.positions[e.position]?.draft ? "черновик" : s ? pct(s.share) : e.position ? "" : "—"}</span>
+          <span class="nm">${esc(e.name)}</span><span class="pct">${s?.trial_scores ? "пробно" : b.positions[e.position]?.draft ? "черновик" : s ? pct(s.share) : e.position ? "" : "—"}</span>
           <span class="role">${esc(e.position_title || "")}${e.position ? "" : `${e.position_title ? " · " : ""}KPI не назначен`}</span>
           ${b.positions[e.position]?.draft ? "" : `<span class="mini"><i style="width:${s ? Math.min(100, s.share * 100) : 0}%"></i></span>`}</a>`;
       }).join("")}</div>`).join("");
@@ -2040,13 +2049,16 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     if (state.view === "funnel") {
       try {
         if (state.fMode === "marketing" && !PREVIEW && state.boot?.marketing_funnel) {
-          const filters=state.marketingFilters || {};
-          const query=new URLSearchParams({kind:"marketing"});
-          for(const key of ["date_from","date_to","tag","manager"])if(filters[key])query.set(key,filters[key]);
-          const [module,report]=await Promise.all([import("/assets/marketing.js?v=2"),api("/api/funnel?"+query)]);
+          const filters=state.marketingFilters ||= {period:{mode:"all"}};
+          const [date_from,date_to]=periodRange(filters.period);
+          const query=new URLSearchParams({kind:"marketing",date_from,date_to});
+          if(filters.tags?.length)query.set("tag",filters.tags.join("|"));
+          if(filters.managers?.length)query.set("manager",filters.managers.join(","));
+          if(filters.department)query.set("department",filters.department);
+          const [module,report]=await Promise.all([import("/assets/marketing.js?v=3"),api("/api/funnel?"+query)]);
           if(current())await paint(()=>module.funnel(main,report,filters,next=>{
             if(current()){state.marketingFilters=next;load()}
-          }));
+          }, {drawFunnel,periodHtml,bindPeriod,hbars,showReportSection}));
           return;
         }
         const [dFrom, dTo] = funnelPeriod();
@@ -2075,11 +2087,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       if (view === "team") renderTeam(sideCache[month]);
       else if (who && !who.position) renderNoKpi(who, isMgr);
       else { const data = await api(`/api/employee?login=${encodeURIComponent(login)}&month=${month}`); if (current() && data.marketing_trial) {
-          const module=await import("/assets/marketing.js?v=2");
-          if(current())await paint(()=>{
-            const page=module.trial(main,data,mLabel(data.month),isMgr,state.boot?.marketing_funnel);
-            page.querySelector("#mk-method")?.addEventListener("click",()=>showRules("marketing"));
-          });
+          const module=await import("/assets/marketing.js?v=3");
+          if(current())await paint(()=>renderEmp(module.trial(data)));
         } else if (current()) await paint(() => renderEmp(data)); }
       if (isMgr && view !== "team" && !sideCache[month] && current()) {
         api("/api/overview?month=" + month).then((overview) => {
@@ -2141,46 +2150,60 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     });
   }
 
-  function payoutChart(trend, bonus, currentMonth) {
-    const W = trend.length > 6 ? 780 : 520, H = 190, L = 54, R = 8, T = 14, B = 26;
+  function payoutChart(trend, bonus, currentMonth, metric = null) {
+    const W = trend.length > 6 ? 780 : 520, H = 190, L = metric ? 66 : 54, R = 8, T = metric ? 23 : 14, B = 26;
     const n = trend.length, bw = Math.min(46, ((W - L - R) / n) * 0.56), step = (W - L - R) / n;
     const y = (v) => T + (H - T - B) * (1 - v / (bonus || 1));
     const ticks = [0, 0.5, 1].map((k) => k * bonus);
-    let s = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="Выплата KPI по месяцам. Выберите месяц для просмотра">`;
+    let s = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${metric ? esc(metric.label) : "Выплата KPI"} по месяцам. Выберите месяц для просмотра">`;
     ticks.forEach((t) => { s += `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)" ${t ? 'stroke-dasharray="3 4"' : ""}/>
-      <text x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${nf(t)}</text>`; });
+      <text x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${metric ? esc(metric.format(t)) : nf(t)}</text>`; });
     trend.forEach((t, i) => {
       const x = L + step * i + (step - bw) / 2, v = Math.max(0, t.payout), top = y(v);
-      const inProg = t.month === currentMonth;
+      const inProg = t.month === (metric?.selected || currentMonth);
       const hgt = Math.max(0, y(0) - top);
       const r = Math.min(4, hgt);
       if (hgt > 0) s += `<path d="M${x} ${y(0)} V${top + r} Q${x} ${top} ${x + r} ${top} H${x + bw - r} Q${x + bw} ${top} ${x + bw} ${top + r} V${y(0)} Z" fill="${inProg ? "var(--bar-2)" : "var(--bar)"}"/>`;
       else s += `<line x1="${x}" x2="${x + bw}" y1="${y(0) - 1}" y2="${y(0) - 1}" stroke="${t.payout == null ? "var(--line-strong)" : "var(--bad)"}" stroke-width="2"/>`;
+      if (metric) s += `<text class="lbl month-value" x="${x + bw / 2}" y="${top - 6}" text-anchor="middle">${t.payout == null ? "—" : esc(metric.format(t.payout))}</text>`;
       s += `<text class="lbl" x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">${mShort(t.month)}</text>`;
-      const valueLabel = t.payout == null ? (t.future ? "Месяц ещё не наступил" : "Нет данных") : `Выплата ${rub(t.payout)}`;
-      s += `<rect x="${L + step * i}" y="${T}" width="${step}" height="${H - T}" fill="transparent" data-i="${i}" role="button" tabindex="0" aria-label="${esc(`Открыть KPI за ${mLabel(t.month)}. ${valueLabel}`)}"/>`;
+      if (metric && t.absent) return;
+      const valueLabel = t.payout == null ? (t.future ? "Месяц ещё не наступил" : "Нет данных") : metric ? metric.format(t.payout) : `Выплата ${rub(t.payout)}`;
+      s += `<rect x="${L + step * i}" y="${T}" width="${step}" height="${H - T}" fill="transparent" data-i="${i}" role="button" tabindex="0" ${metric ? `aria-pressed="${inProg}"` : ""} aria-label="${esc(`Открыть ${metric ? metric.label : "KPI"} за ${mLabel(t.month)}. ${valueLabel}`)}"/>`;
     });
     s += `</svg><div class="tip" hidden></div>`;
     return s;
   }
-  function bindChart(el, trend, currentMonth) {
+  function bindChart(el, trend, currentMonth, metric = null) {
+    if (!el) return;
     const tip = el.querySelector(".tip");
     el.querySelectorAll("rect[data-i]").forEach((r) => {
       const t = trend[+r.dataset.i];
       const show = () => {
         const bb = r.getBoundingClientRect(), pb = el.getBoundingClientRect();
-        const value = t.payout == null ? (t.future ? "Месяц ещё не наступил" : "Нет данных") : `<b>${rub(t.payout)}</b> · ${pct(t.share)} фонда`;
+        const value = t.payout == null ? (t.future ? "Месяц ещё не наступил" : "Нет данных") : metric ? `<b>${esc(metric.format(t.payout))}</b> · ${esc(metric.label)}` : `<b>${rub(t.payout)}</b> · ${pct(t.share)} фонда`;
         tip.innerHTML = `${mLabel(t.month)}${t.month === currentMonth ? " (идёт)" : ""}<br>${value}`;
         tip.style.left = bb.left - pb.left + bb.width / 2 + "px"; tip.style.top = "8px"; tip.hidden = false;
       };
       r.addEventListener("mouseenter", show); r.addEventListener("focus", show);
-      r.addEventListener("click", () => selectKpiMonth(t.month));
+      const choose = () => metric ? metric.select(t.month) : selectKpiMonth(t.month);
+      r.addEventListener("click", choose);
       r.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); selectKpiMonth(t.month); }
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); choose(); }
       });
       r.addEventListener("mouseleave", () => (tip.hidden = true));
       r.addEventListener("blur", () => (tip.hidden = true));
     });
+  }
+
+  function monthChart(el, series, opts) {
+    if (!series.length) { el.innerHTML = '<div class="muted small">Нет данных за этот период.</div>'; return; }
+    const trend = series.map(row => ({month:row.month,payout:row.value,absent:row.absent}));
+    const max = Math.max(0,...series.map(row=>row.value||0));
+    const step = 10 ** Math.floor(Math.log10(Math.max(1,max)));
+    const scale = opts.limit || Math.max(2,Math.ceil(max / step)*step);
+    el.innerHTML = payoutChart(trend,scale,state.boot.current_month,opts);
+    bindChart(el,trend,state.boot.current_month,opts);
   }
 
   function bindPayoutYear(el, data) {
@@ -2210,6 +2233,39 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   }
 
   // ---------- команда
+  function marketingTeamCell(employee, item) {
+    const score = employee.trial_scores?.[item.code];
+    const tone = score == null ? "nodata" : score >= 1 ? "met" : "progress";
+    return `<td><div class="cell c-${tone}" title="${esc(item.title)} · без начислений">
+      <span class="p">${score == null ? "—" : pct(score)}</span>
+      <span class="bar"><i style="width:${Math.round(100*(score||0))}%"></i></span>
+      <span class="r">${score == null ? "Нет оценки" : "Пробно"}</span></div></td>`;
+  }
+
+  function bindTrialTrend(panel,d) {
+    const picker=panel.querySelector('[data-trial-metric]'), year=panel.querySelector('[data-trial-year]');
+    if(state.trialMetric&&d.items.some(i=>i.code===state.trialMetric))picker.value=state.trialMetric;
+    function draw() {
+      state.trialMetric=picker.value;
+      const item=d.items.find(i=>i.code===picker.value);
+      const points=(d.marketing_trend||[]).filter(r=>r.month.startsWith(year.value+"-"))
+        .map(row=>({month:row.month,value:row.scores[picker.value]==null?null:row.scores[picker.value]*100}));
+      monthChart(panel.querySelector(".chart"),points,{selected:d.month,limit:100,select:selectKpiMonth,
+        label:"KPI "+item.n, format:v=>nf(v)+"%"});
+      panel.querySelector('[data-trial-name]').textContent=item.title;
+    }
+    picker.onchange=draw;year.onchange=draw;draw();
+  }
+
+  function trialTrend(d) {
+    const years=[...new Set(d.marketing_trend.map(r=>r.month.slice(0,4)))].sort().reverse();
+    return `<div id="trialTrend"><div class="chart-heading"><div class="eyebrow">Выполнение норматива, %</div>
+      <div class="trial-filters"><select data-trial-metric aria-label="Показатель диаграммы">${d.items.map(i=>`<option value="${esc(i.code)}">KPI ${i.n}</option>`).join("")}</select>
+      <label>Год <select data-trial-year>${years.map(y=>`<option ${d.month.startsWith(y)?"selected":""}>${esc(y)}</option>`).join("")}</select></label></div></div>
+      <div class="muted small" data-trial-name></div>
+      <div class="payout-scroll metric-scroll" tabindex="0" role="region" aria-label="Пробные результаты по месяцам"><div class="chart"></div></div></div>`;
+  }
+
   function renderTeam(ov) {
     const main = document.getElementById("main");
     const t = ov.totals, inProg = ov.month === state.boot.current_month;
@@ -2229,19 +2285,19 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         <div class="panel-b alerts">${alerts.slice(0, 8).map((a) => `<div class="alert ${a.level}"><span class="ic" aria-hidden="true">${a.level === "info" ? "i" : "!"}</span>
         <div><a href="#emp-${a.login}" data-login="${a.login}">${esc(a.name)}</a> — ${esc(a.text)}</div></div>`).join("")}
         ${alerts.length > 8 ? `<div class="muted small">и ещё ${alerts.length - 8}</div>` : ""}</div></section>` : ""}
-      ${ov.groups.filter(g => !state.boot.positions[g.position].draft).map((g) => `<section class="panel">
+      ${ov.groups.filter(g => !state.boot.positions[g.position].draft || g.trial).map((g) => `<section class="panel">
         <div class="panel-h"><div><div class="eyebrow">${esc(g.department)}</div><h2>${esc(g.title)}</h2></div>
-          <span class="muted small">оклад ${rub(state.boot.positions[g.position].salary)} + KPI ${rub(state.boot.positions[g.position].kpi_bonus)}</span></div>
+          <span class="muted small">${g.trial ? "Пробный расчёт · без начислений" : `оклад ${rub(state.boot.positions[g.position].salary)} + KPI ${rub(state.boot.positions[g.position].kpi_bonus)}`}</span></div>
         <div class="scroll"><table class="matrix"><thead><tr><th>Сотрудник</th>
           ${g.columns.map((c) => `<th>KPI ${c.n} · ${Math.round(c.weight * 100)}%<span class="kt">${esc(c.title)}</span></th>`).join("")}
           <th>К выплате</th><th>6 мес.</th></tr></thead><tbody>
           ${g.employees.map((e) => `<tr data-login="${e.login}" tabindex="0"><td class="who">${esc(e.name)}</td>
-            ${e.items.map((i) => { const k = statusKey(i.status); return `<td><div class="cell c-${k}" title="${esc(i.title)}: ${esc((STATUS[i.status] || [""])[0])}">
+            ${e.items.map((i) => { if(g.trial)return marketingTeamCell(e,i); const k = statusKey(i.status); return `<td><div class="cell c-${k}" title="${esc(i.title)}: ${esc((STATUS[i.status] || [""])[0])}">
               <span class="p">${i.pct == null ? (i.status === "awaiting" ? "оценка" : "—") : pct(i.pct)}</span>
               <span class="bar"><i style="width:${i.pct == null ? 0 : Math.min(100, i.pct * 100)}%"></i></span>
               <span class="r">${i.payout ? rub(i.payout) : "0 ₽"} / ${nf(i.amount)}</span></div></td>`; }).join("")}
-            <td><span class="total ${e.zero_all.length ? "zero" : ""}">${rub(e.payout)}</span><div class="muted small">${e.absent ? "не работал(а)" : e.zero_all.length ? "обнулено" : pct(e.share) + " фонда"}</div></td>
-            <td>${sparkline(e.trend)}</td></tr>`).join("")}
+            ${g.trial ? '<td class="muted">—</td><td class="muted">—</td>' : `<td><span class="total ${e.zero_all.length ? "zero" : ""}">${rub(e.payout)}</span><div class="muted small">${e.absent ? "не работал(а)" : e.zero_all.length ? "обнулено" : pct(e.share) + " фонда"}</div></td>
+            <td>${sparkline(e.trend)}</td>`}</tr>`).join("")}
         </tbody></table></div></section>`).join("")}
       <p class="muted small">Ячейка: процент выполнения норматива пункта (100% — норма выполнена), под ним начислено / максимум по пункту. Выплата: ${state.boot.payout_mode === "binary" ? "пункт оплачивается полностью при выполнении нормы" : "стоимость пункта × показанный процент выполнения, максимум 100% стоимости; нижнего порога нет"}. Нажмите на строку, чтобы открыть дашборд сотрудника.</p>`;
     main.querySelectorAll("tr[data-login]").forEach((tr) => {
@@ -2545,7 +2601,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const rememberedYear = state.payoutYear?.login === d.login && state.payoutYear?.month === d.month ? state.payoutYear : null;
     const chartYear = rememberedYear?.year || d.month.slice(0, 4);
     const chartTrend = chartYear === d.month.slice(0, 4) ? d.trend : rememberedYear.trend;
-    if (d.draft) {
+    const trial=!!d.trialMode;
+    if (d.draft && !trial) {
       main.innerHTML = `<div class="head"><div><div class="eyebrow">${esc(d.department)} · ${esc(d.position_title)}</div><h1>${crmLink(d.name, d.url)}</h1>
         <div class="sub">${mLabel(d.month)} · Черновик KPI</div></div>${isMgr ? `<button class="btn" id="backBtn">К команде</button>` : kpiRulesButton()}</div>
         <section class="panel"><div class="panel-h"><h2>Черновик · начисление премии отключено</h2></div><div class="panel-b">
@@ -2566,37 +2623,40 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       bindKpiExtra(main, d);
       restoreView(); return;
     }
+    const scored=d.items.filter(i=>i.pct!=null);
     const zeroed = d.zero_all.length > 0;
     main.innerHTML = `
       <div class="head"><div><div class="eyebrow">${esc(d.department)} · ${esc(d.position_title)}</div><h1>${crmLink(d.name, d.url)}</h1>
         <div class="sub">${mLabel(d.month)} · ${inProg ? `идёт ${d.working_days_elapsed}-й рабочий день из ${d.working_days}` : `${d.working_days} рабочих дней`}</div></div>
         ${isMgr ? `<button class="btn" type="button" id="backBtn">← Вся команда</button>` : kpiRulesButton()}</div>
+      ${trial?`<div class="trial-banner"><span><b>Пробный расчёт</b> · Данные Битрикс24 на ${esc(operationsMoment(d.marketing_trial.asof))}. На премию и итоги команды не влияет.</span>${b.marketing_funnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}</div>`:""}
       <section class="panel hero">
-        <div><div class="eyebrow">${inProg ? "Начислено на сегодня" : "KPI к выплате"}</div>
-          <div class="big" style="margin-top:8px;${zeroed ? "color:var(--bad)" : ""}">${nf(d.payout)} <small>₽ из ${nf(d.kpi_bonus)}</small></div>
+        <div><div class="eyebrow">${trial?"Показатели с расчётом":inProg ? "Начислено на сегодня" : "KPI к выплате"}</div>
+          <div class="big" style="margin-top:8px;${zeroed ? "color:var(--bad)" : ""}">${trial?`${scored.length} <small>из ${d.items.length} KPI</small>`:`${nf(d.payout)} <small>₽ из ${nf(d.kpi_bonus)}</small>`}</div>
           <div class="weights" role="group" aria-label="Перейти к пункту KPI">${d.items.map((i) => {
             const completion = Number.isFinite(i.pct) ? Math.round(Math.max(0, Math.min(1, i.pct)) * 100) : 0;
             const stateClass = zeroed && i.payout ? "zeroed" : i.status === "met" ? "met" : completion > 0 ? "partial" : "";
-            return `<button type="button" class="seg ${stateClass}" data-kpi-jump aria-controls="kpi-${esc(i.code)}" aria-label="Перейти к KPI ${i.n}. ${esc(i.title)}" style="flex:${i.weight};--completion:${completion}%" title="KPI ${i.n}. ${esc(i.title)} — выполнено ${completion}% · ${rub(i.payout)} из ${rub(i.amount)}">${i.n}</button>`;
+            return `<button type="button" class="seg ${stateClass}" data-kpi-jump aria-controls="kpi-${esc(i.code)}" aria-label="Перейти к KPI ${i.n}. ${esc(i.title)}" style="flex:${i.weight};--completion:${completion}%" title="KPI ${i.n}. ${esc(i.title)} — ${i.pct==null?"нет оценки":`выполнено ${completion}%`}${trial?"":` · ${rub(i.payout)} из ${rub(i.amount)}`}">${i.n}</button>`;
           }).join("")}</div>
           <div class="legend"><span><i style="background:var(--good)"></i>выполнен</span><span><i style="background:rgba(245,158,11,.38);border:1px solid rgba(245,158,11,.7)"></i>частично выполнен</span><span><i style="border:1.5px solid var(--line-strong)"></i>нет выполнения</span>${zeroed ? `<span><i style="background:repeating-linear-gradient(135deg,var(--bad-soft) 0 3px,var(--surface) 3px 6px);border:1.5px solid var(--bad)"></i>обнулено</span>` : ""}<span>ширина — вес пункта</span></div>
           ${zeroed ? d.zero_all.map((z) => `<div class="zero-note" style="margin-top:10px">${esc(z)}</div>`).join("") : ""}
           ${d.absence && d.absence.days ? `<div class="muted small" style="margin-top:10px">${d.absent ? "Весь месяц не работал(а), KPI не считается" : `Не работал(а) ${d.absence.days} из ${d.working_days} рабочих дней`}: ${esc(d.absence.periods.join(", "))}</div>` : ""}
           ${d.absence && d.absence.truancy_days ? `<div class="small" style="margin-top:6px;color:var(--bad)">Прогулы: ${d.absence.truancy_days} раб. дн. — от норм не освобождают (${esc(d.absence.truancy.join(", "))})</div>` : ""}
-          <div class="kv"><div><span class="eyebrow">Оклад</span><b>${rub(d.salary)}</b></div><div><span class="eyebrow">Пунктов выполнено</span><b>${d.met_count} из ${d.item_count}</b></div><div><span class="eyebrow">Итого с окладом</span><b>${rub(d.salary + d.payout)}</b></div></div>
+          ${trial ? `<div class="kv"><div><span class="eyebrow">Норма достигнута</span><b>${scored.filter(i=>i.pct>=1).length} из ${scored.length}</b></div><div><span class="eyebrow">Нет оценки</span><b>${d.items.length-scored.length}</b></div><div><span class="eyebrow">Начисления</span><b>Отключены</b></div></div>` : `<div class="kv"><div><span class="eyebrow">Оклад</span><b>${rub(d.salary)}</b></div><div><span class="eyebrow">Пунктов выполнено</span><b>${d.met_count} из ${d.item_count}</b></div><div><span class="eyebrow">Итого с окладом</span><b>${rub(d.salary + d.payout)}</b></div></div>`}
         </div>
-        <div id="payTrend"><div class="chart-heading"><div class="eyebrow">Выплата KPI за год, ₽</div><label class="muted small">Год <input type="number" data-chart-year aria-label="Год диаграммы выплат KPI" min="1" max="9999" step="1" value="${esc(chartYear)}"></label></div>
-          <div class="payout-scroll" tabindex="0" role="region" aria-label="Диаграмма выплат за год, прокрутка вправо и влево"><div class="chart" id="payChart">${payoutChart(annualTrend(chartTrend, chartYear, b.current_month), d.kpi_bonus, b.current_month)}</div></div></div>
+        ${trial ? trialTrend(d) : `<div id="payTrend"><div class="chart-heading"><div class="eyebrow">Выплата KPI за год, ₽</div><label class="muted small">Год <input type="number" data-chart-year aria-label="Год диаграммы выплат KPI" min="1" max="9999" step="1" value="${esc(chartYear)}"></label></div>
+          <div class="payout-scroll" tabindex="0" role="region" aria-label="Диаграмма выплат за год, прокрутка вправо и влево"><div class="chart" id="payChart">${payoutChart(annualTrend(chartTrend, chartYear, b.current_month), d.kpi_bonus, b.current_month)}</div></div></div>`}
       </section>
       <section class="cards">${d.items.map((i) => {
         const st = STATUS[i.status] || STATUS.nodata;
         const hasAudits = !PREVIEW && i.components.some((c) => c.audit);
         const criterionCount = Math.max(1, i.components.filter((c) => !c.informative).length);
         return `<article class="panel card" id="kpi-${esc(i.code)}" tabindex="-1" data-kpi-code="${esc(i.code)}">
-          <div class="card-h"><div class="meta">KPI ${i.n} · вес ${Math.round(i.weight * 100)}% · ${nf(i.amount)} ₽ · ${esc(i.period)}</div>
-            <div class="card-score"><div class="p">${i.pct == null ? "—" : pct(i.pct)}</div><div class="r">${rub(i.payout)}</div></div>
+          <div class="card-h"><div class="meta">KPI ${i.n} · вес ${Math.round(i.weight * 100)}% · ${trial?"Пробно":nf(i.amount)+" ₽"} · ${esc(i.period)}</div>
+            <div class="card-score"><div class="p">${i.pct == null ? "—" : pct(i.pct)}</div><div class="r">${trial?"норматив":rub(i.payout)}</div></div>
             <h3>${esc(i.title)}</h3><div class="tgt"><span class="chip ${st[1]}">${st[0]}</span> &nbsp;${esc(i.target_text)}</div></div>
           <div class="card-b">${i.components.map((c) => compRow(c, inProg, i.code) + (i.aggregation === "equal_mean" && !c.informative ? `<div class="muted small">Выполнение пункта: ${pct(c.pct == null ? null : Math.min(1, Math.max(0, c.pct)), 2)} · вклад в KPI: ${c.pct == null && !i.pay_known_components ? "—" : nf(Math.min(1, Math.max(0, c.pct ?? 0)) * 100 / criterionCount, 2) + " п. п."} из ${nf(100 / criterionCount, 2)}</div>` : "")).join("")}
+            ${trial&&i.trialNote?`<div class="small muted">${esc(i.trialNote)}</div>`:""}
             ${i.followup_summary ? followupSummary(i.followup_summary) : ""}
             ${i.aggregation === "equal_mean" ? `<div class="muted small">Каждый критерий даёт ${nf(100 / criterionCount, 2)}% KPI. Выполнение каждого пункта: факт / норма, максимум 100%. Общий процент — среднее ${criterionCount} критериев, округлённое сначала до десятых, затем до целого (5 вверх). Выплата — от итогового процента.${i.pay_known_components ? " До загрузки данных по критерию его вклад равен 0. Выплата за известную часть начисляется." : ""}</div>` : ""}
             ${i.plan && isMgr ? `<form class="inline-form" data-plan="${i.plan.metric}"><label for="plan-${i.n}">План на ${MONTHS[+d.month.slice(5) - 1].toLowerCase()}, ₽</label><input id="plan-${i.n}" type="number" min="0" step="10000" value="${i.plan.value ?? ""}"><button class="btn" type="submit">Сохранить план</button>${i.plan.is_default ? `<span class="muted">сейчас — план по умолчанию</span>` : ""}</form>` : ""}
@@ -2626,7 +2686,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       card.focus({preventScroll: true});
     }));
     bindChart(document.getElementById("payChart"), annualTrend(chartTrend, chartYear, b.current_month), b.current_month);
-    bindPayoutYear(document.getElementById("payTrend"), d);
+    if(trial)bindTrialTrend(document.getElementById("trialTrend"),d);
+    else bindPayoutYear(document.getElementById("payTrend"), d);
     bindAudits(main, d);
     bindKpiExtra(main, d);
     const reviewScope = JSON.stringify([d.login,d.month]);
@@ -5449,24 +5510,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       : "Отбор по тегам. Выбранные направления объединяются.";
 
     // --- графика: ширина (длина) — количество, насыщенность цвета и толщина полосы — сумма
-    const panel = (x) => {
-      const fx = d[x.kind], amt = hasAmount(fx), ss = fx.sections;
-      const maxC = Math.max(1, ...ss.map((s) => s.count)), maxA = Math.max(1, ...ss.map((s) => s.amount || 0));
-      const w = ss.map((s) => s.count / maxC), tone = ss.map((s) => (amt ? logShare(s.amount || 0, maxA) : s.count / maxC));
-      const shape = (i) => bars
-        ? `<div class="fn-bar"><i style="width:${Math.max(1.5, w[i] * 100)}%;height:${amt ? Math.round(12 + 30 * tone[i]) : 28}px;background:${toneColor(tone[i])}"></i></div>`
-        : `<div class="fn-shape">${funnelShape(i, ss.length, tone[i])}</div>`;
-      return `<section class="panel"><div class="panel-h"><h2>${x.title}</h2><span class="muted small">${nf(fx.total)} ${x.gen} ${fact ? "затронуто за период" : "в воронке"}</span></div>
-        <div class="fn" role="list">
-        ${ss.map((s, i) => `<div class="fn-row ${x.kind === K.kind && i === sel ? "sel" : ""}" role="listitem" tabindex="0" data-kind="${x.kind}" data-sec="${i}" aria-label="${x.title}, ${esc(s.title)}: ${s.count}">
-          ${shape(i)}
-          <div class="fn-lab"><span class="t">${esc(s.title)}</span><span class="c">${nf(s.count)}</span>
-            ${amt ? `<span class="a">${money(s.amount)}</span>` : ""}
-            <span class="h">${s.share_of_total != null ? `${pct(s.share_of_total, 1)} ${fact ? "затронутых" : "воронки"}` : ""}${s.avg_days_on_stage != null && !fact ? ` · в среднем ${nf(s.avg_days_on_stage)} дн. на стадии` : ""}</span></div>
-        </div>`).join("")}
-        </div>
-        <div class="fn-legend"><span class="fn-scale"></span><span>${bars ? "Длина полосы — количество. " : ""}${amt ? `Цвет${bars ? " и толщина" : ""} — сумма: чем темнее, тем больше. Шкала логарифмическая: видна разница и между тысячами, и между миллиардами` : "Цвет — количество: чем темнее, тем больше"}.</span></div></section>`;
-    };
+    const panel = (x) => drawFunnel(x, d[x.kind], bars, x.kind === K.kind ? sel : -1, fact);
 
     // --- документ для печати: параметры отчёта, затем по каждой воронке графика и таблицы
     const printFunnel = (x) => {
@@ -5484,7 +5528,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         <h3>${x.title}: этапы воронки</h3>
         <table class="pr pr-stages"><thead><tr><th>Этап</th><th>${x.kind === "leads" ? "Статусы" : "Стадии"} CRM</th><th class="n">Количество</th>${amt ? `<th class="n">Сумма, ₽</th>` : ""}<th class="n">Доля воронки</th><th class="n">Дней на стадии (в среднем)</th></tr></thead><tbody>
           ${ss.map((s) => `<tr><td><b>${esc(s.title)}</b></td><td>${s.by_stage.map((b) => `${esc(b.stage)}${many ? ` (${esc(b.category)})` : ""} — ${nf(b.count)}`).join("; ") || "—"}</td>
-            <td class="n">${nf(s.count)}</td>${amt ? `<td class="n">${nf(s.amount)}</td>` : ""}<td class="n">${s.share_of_total != null ? pct(s.share_of_total, 1) : "—"}</td><td class="n">${s.avg_days_on_stage ?? "—"}</td></tr>`).join("")}
+            <td class="n">${nf(s.count)}</td>${amt ? `<td class="n">${nf(s.amount)}</td>` : ""}<td class="n">${s.note ? esc(s.note) : s.share_of_total != null ? pct(s.share_of_total, 1) : "—"}</td><td class="n">${s.avg_days_on_stage ?? "—"}</td></tr>`).join("")}
           <tr class="tot"><td colspan="2">Итого в воронке</td><td class="n">${nf(fx.total)}</td>${amt ? `<td class="n">${nf(total)}</td>` : ""}<td></td><td></td></tr>
         </tbody></table>
         ${chosen.length === 1 ? "" : `<h3>По ответственным</h3>
@@ -5616,6 +5660,25 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     document.getElementById("fPrintBtn").addEventListener("click", () => window.print());
     loadCalendar();
     restoreView();
+  }
+
+  function drawFunnel(x, fx, bars, selected, fact=false) {
+      const ss = fx.sections, amt = ss.some(s => s.amount);
+      const maxC = Math.max(1, ...ss.map((s) => s.count)), maxA = Math.max(1, ...ss.map((s) => s.amount || 0));
+      const w = ss.map((s) => s.count / maxC), tone = ss.map((s) => (amt ? logShare(s.amount || 0, maxA) : s.count / maxC));
+      const shape = (i) => bars
+        ? `<div class="fn-bar"><i style="width:${Math.max(1.5, w[i] * 100)}%;height:${amt ? Math.round(12 + 30 * tone[i]) : 28}px;background:${toneColor(tone[i])}"></i></div>`
+        : `<div class="fn-shape">${funnelShape(i, ss.length, tone[i])}</div>`;
+      return `<section class="panel"><div class="panel-h"><h2>${x.title}</h2><span class="muted small">${nf(fx.total)} ${x.gen} ${fact ? "затронуто за период" : "в воронке"}</span></div>
+        <div class="fn" role="list">
+        ${ss.map((s, i) => `<div class="fn-row ${i === selected ? "sel" : ""}" role="listitem" tabindex="0" data-kind="${x.kind}" data-sec="${i}" ${s.group ? `data-group="${esc(s.group)}"` : ""} aria-label="${x.title}, ${esc(s.title)}: ${s.count}">
+          ${shape(i)}
+          <div class="fn-lab"><span class="t">${esc(s.title)}</span><span class="c">${nf(s.count)}</span>
+            ${amt ? `<span class="a">${money(s.amount)}</span>` : ""}
+            <span class="h">${s.share_of_total != null ? `${pct(s.share_of_total, 1)} ${fact ? "затронутых" : "воронки"}` : ""}${s.avg_days_on_stage != null && !fact ? ` · в среднем ${nf(s.avg_days_on_stage)} дн. на стадии` : ""}</span></div>
+        </div>`).join("")}
+        </div>
+        <div class="fn-legend"><span class="fn-scale"></span><span>${bars ? "Длина полосы — количество. " : ""}${amt ? `Цвет${bars ? " и толщина" : ""} — сумма: чем темнее, тем больше. Шкала логарифмическая: видна разница и между тысячами, и между миллиардами` : "Цвет — количество: чем темнее, тем больше"}.</span></div></section>`;
   }
 
   // ---------- расписание из календаря Битрикс24 на последний день периода воронок
@@ -5789,7 +5852,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   }
 
   function draftProfiles(positions, groups) {
-    const drafts = Object.entries(positions).filter(([, p]) => p.draft);
+    const drafts = Object.entries(positions).filter(([id,p]) => p.draft && !groups.some(g => g.position===id && g.trial));
     if (!drafts.length) return "";
     return `<section class="panel draft-list"><div class="panel-h"><h2>Черновики KPI</h2>
       <span class="muted small">Без оценки и начислений</span></div>

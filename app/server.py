@@ -1141,7 +1141,7 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/overview":
                     if not is_mgr:
                         return JsonResponse({"error": "Доступно только руководителю"}, 403)
-                    return JsonResponse(app.overview(month))
+                    return JsonResponse(marketing.with_trial_overview(app.con, app.config, app.overview(month)))
                 if path == "/api/funnel":  # воронки сделок и лидов открыты всем, кто вошёл в дашборд
                     kind = q.get("kind") or "deals"
                     if kind == "marketing":
@@ -1150,10 +1150,14 @@ class Handler(BaseHTTPRequestHandler):
                             raise BadRequest("Начало периода позже его конца")
                         managers = [i for i in (q.get("manager") or "").split(",") if i]
                         tag = (q.get("tag") or "").strip()
-                        if any(not re.fullmatch(r"[1-9][0-9]{0,15}",i) for i in managers) or len(tag)>120:
+                        tags = [s for s in tag.split("|") if s]
+                        dep = q.get("department") or None
+                        if (len(managers)>50 or any(not re.fullmatch(r"[1-9][0-9]{0,15}",i) for i in managers)
+                                or len(tags)>50 or any(len(s)>120 for s in tags) or len(dep or "")>150):
                             raise BadRequest("Проверьте фильтр воронки")
                         return JsonResponse(marketing.report(app.con,app.config,people=people,
-                            start=first or "",end=last or "",managers=managers,tag=tag))
+                            start=first or "",end=last or "",managers=managers,tag=tags,
+                            department="" if dep=="_none" else dep))
                     if kind not in FUNNEL_KINDS:
                         raise BadRequest("Неизвестная воронка")
                     date_field = q.get("date_field") or "created"
@@ -1256,6 +1260,8 @@ class Handler(BaseHTTPRequestHandler):
                         trial = marketing.read_trial(app.con,app.config,login,month)
                         if trial:
                             result["marketing_trial"] = trial
+                            result["marketing_scores"] = marketing.indicators(trial)
+                            result["marketing_trend"] = marketing.trend(app.con, app.config, login)
                     return JsonResponse(result)
                 if path == "/api/calls":  # звонки с записью: сотрудник — свои, администратор — любого или по сделке
                     # период «с … по …» (ГГГГ-ММ-ДД, любая граница может быть пустой); all=1 — всё время; без них — месяц

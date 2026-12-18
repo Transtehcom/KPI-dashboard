@@ -101,3 +101,34 @@ class Cache(unittest.TestCase):
         self.assertEqual(groups["groups"]["materials"]["brief"],1)
         self.assertEqual(groups["groups"]["crm"]["late"],1)
         self.assertEqual(groups["groups"]["instructions"]["open"],1)
+
+
+class DisplayTest(unittest.TestCase):
+    def test_trial_ratios_have_no_payout_or_new_grades(self):
+        items=dict(marketing_companies=dict(candidates=51,goal=50),
+                   marketing_investments=dict(candidates=3,goal=10),
+                   marketing_inbound=dict(overdue=[{}],unknown=0,recent=1),
+                   marketing_discipline=dict(ontime=2,due=5))
+        scores=m.indicators({"items":items})
+        self.assertEqual(len(scores),6)
+        self.assertEqual(scores["marketing_companies"],1)
+        self.assertEqual(scores["marketing_investments"],.30)
+        self.assertEqual(scores["marketing_inbound"],0)
+        self.assertAlmostEqual(scores["marketing_discipline"],.4/.95)
+        self.assertIsNone(scores["marketing_crm"])
+        self.assertIsNone(scores["marketing_materials"])
+        items["marketing_discipline"]["due"]=0
+        items["marketing_inbound"]=None
+        self.assertIsNone(m.indicators({"items":items})["marketing_inbound"])
+        self.assertIsNone(m.indicators({"items":items})["marketing_discipline"])
+
+    def test_tag_selection_and_department_are_applied_within_permissions(self):
+        rows=[dict(id=str(n),created="2026-12-03",tags=[tag],owner=str(n),manager="Name "+str(n),
+                   company=None,taken=None,meeting=None,request=None,first=None,no_touch=False,
+                   unknown_touch=False,distributed=None,check=[],deals=[]) for n,tag in [(1,"EPC"),(2,"БПЛА"),(3,"Скрытый")]]
+        cfg={"employees":[{"b24_user_id":n,"department":"ОП" if n==1 else "ОС"} for n in (1,2,3)]}
+        args=dict(permitted={"1","2"},tag=["EPC","БПЛА"])
+        result=m.summarize(rows,cfg,**args)
+        self.assertEqual(result["steps"]["total"],2)
+        self.assertNotIn("Скрытый",str(result))
+        self.assertEqual(m.summarize(rows,cfg,department="ОС",**args)["steps"]["total"],1)

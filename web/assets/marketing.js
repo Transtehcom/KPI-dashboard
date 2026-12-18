@@ -22,7 +22,7 @@ const style = `<style>
 .mk .mk-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
 .mk .mk-tool,.mk .mk-filters,.mk .mk-chips,.mk .mk-pager{display:flex;flex-wrap:wrap;align-items:center;gap:9px}
 .mk .mk-filters{gap:14px;padding:14px 18px;align-items:end}.mk .mk-filters label{display:grid;flex:1 1 152px;min-width:0;gap:5px;font-size:12px;color:var(--fg-2)}
-.mk :is(select,input){width:100%;min-width:0;min-height:36px;border-radius:6px;border:1px solid var(--line-strong);padding:7px 10px;background:var(--surface);font:500 13px var(--body,Montserrat,sans-serif);color:var(--fg)}
+.mk .mk-detail :is(select,input){width:100%;min-width:0;min-height:36px;border-radius:6px;border:1px solid var(--line-strong);padding:7px 10px;background:var(--surface);font:500 13px var(--body,Montserrat,sans-serif);color:var(--fg)}
 .mk .mk-filters .mk-reset{align-self:end}
 .mk :is(.mk-step,.mk-card,.mk-inline,.mk-chip,.mk-manager){appearance:none;text-align:left;cursor:pointer;font:inherit;color:var(--fg);border:1px solid transparent;transition:background .16s,box-shadow .16s,transform .16s}
 .mk :is(.mk-step,.mk-card,.mk-inline,.mk-chip,.mk-manager):is(:hover,:focus-visible,[aria-pressed=true]){box-shadow:0 0 0 2px var(--mk) inset;outline:0}
@@ -59,16 +59,25 @@ const style = `<style>
 @media(min-width:1450px){.mk.mk-trial .mk-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:850px){.mk .mk-grid,.mk .mk-pairs{grid-template-columns:minmax(0,1fr)}.mk .mk-step{gap:8px;grid-template-columns:1fr 50px 66px}.mk .mk-step .mk-track{grid-row:2;grid-column:1/-1}.mk .mk-value{font-size:25px}}
 @media(prefers-reduced-motion:no-preference){.mk .mk-track i{animation:mk-in .52s cubic-bezier(.15,.76,.38,1) both}@keyframes mk-in{from{transform:scaleX(0)}}}
+.mk .mk-deal-stack,.mk .mk-attention{display:grid;min-width:0;gap:14px}
+.mk .mk-summary{margin:0 0 16px}.mk .mk-summary .eyebrow{margin-bottom:8px}
+.mk .fn-row[role=listitem]:focus-visible{outline:2px solid var(--teal);outline-offset:-2px}
+.mk .filters{row-gap:8px}.mk .mk-detail .mk-scroll{max-height:420px}
+@media print{.mk .no-print,.mk .mk-pager,.mk .mk-detail input{display:none!important}.mk .fn2{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>`;
 
-function drill(root,groups){
+function drill(root,groups,filters,scrollTo){
   const block=root.querySelector('.mk-detail');
-  function open(key){
+  function open(key,scroll=true){
     const group=groups[key]; if(!group)return;
     const {title,head,rows}=group;
-    root.querySelectorAll('[data-group]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.group===key)));
+    filters.selected=key;
+    root.querySelectorAll('[data-group]').forEach(x=>{
+      x.setAttribute('aria-pressed',String(x.dataset.group===key));
+      if(x.matches('.fn-row'))x.classList.toggle('sel',x.dataset.group===key);
+    });
     block.innerHTML=`<div class="panel-h"><h2>${esc(title)} · ${rows.length}</h2><input type="search" placeholder="Поиск по списку" aria-label="Поиск по списку"></div>
-      <div class="panel-b"><div class="mk-scroll"></div><div class="mk-pager"></div></div>`;
+      <div class="panel-b">${group.summary||''}<div class="mk-scroll"></div><div class="mk-pager"></div></div>`;
     const input=block.querySelector('input'),table=block.querySelector('.mk-scroll'),pager=block.querySelector('.mk-pager');
     let page=0, size=20;
     function draw(){
@@ -84,12 +93,16 @@ function drill(root,groups){
     input.oninput=()=>{page=0;draw()};
     pager.onclick=e=>{const b=e.target.closest('button[data-page]');if(b&&!b.disabled){page+=Number(b.dataset.page);draw()}};
     draw();
-    block.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+    if(scroll)scrollTo(block);
   }
+  root.addEventListener('keydown',e=>{
+    if((e.key==='Enter'||e.key===' ')&&e.target.matches('.fn-row[data-group]')){e.preventDefault();open(e.target.dataset.group)}
+  });
+  open(groups[filters.selected]?filters.selected:'total',false);
   root.addEventListener('click',e=>{const b=e.target.closest('[data-group]');if(b&&root.contains(b))open(b.dataset.group)});
 }
 
-export function funnel(container,data,filters,change){
+export function funnel(container,data,filters,change,ui){
   const root=document.createElement('div');root.className='mk';container.replaceChildren(root);
   if(!data.available){
     root.innerHTML=style+'<div class="panel panel-b">'+esc(data.message)+'</div>';return;
@@ -129,12 +142,59 @@ export function funnel(container,data,filters,change){
     return `<button type="button" class="mk-card" data-group="${key}"><div><div class="eyebrow">${label}</div>
       <div class="mk-caption">Лидов с тегами · ${fmt(count)} из ${fmt(steps.total)}</div></div><b class="mk-value">${percent(pct)}</b></button>`;
   }
-  function row(key){
-    const value=steps[key],part=steps.total?value/steps.total:0;
-    const sub=['created','won'].includes(key)?'шт.':steps.total?percent(part*100):'—';
-    return `<button class="mk-step" type="button" data-group="${key}"><strong>${title[key]}</strong>
-      <span class="mk-track"><i style="width:${Math.max(0,Math.min(100,part*100))}%"></i></span>
-      <b>${fmt(value)}</b><span>${sub}</span></button>`;
+  const stepsByKind=[['total','taken','meeting','request'],['created','won']];
+  const opts=filters.period||{mode:'all'};
+  const byGroup=k=>k==='total'?rows:k==='created'?rows.filter(r=>r.deals.length):
+    k==='won'?rows.filter(r=>r.deals.some(x=>x.won)):rows.filter(r=>r[k]);
+  function breakdown(list,field) {
+    const entries=new Map();
+    for(const row of list){
+      const name=row[field]||'Без ответственного';
+      entries.set(name,(entries.get(name)||0)+1);
+    }
+    return ui.hbars([...entries].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count),'count',r=>esc(r.name),false);
+  }
+  for(const key of ['total','taken','meeting','request','no_touch','createdLead','wonLead']){
+    const list=byGroup(key==='createdLead'?'created':key==='wonLead'?'won':key);
+    if(list.length)groups[key].summary=`<div class="split mk-summary">
+      <div><div class="eyebrow">По статусам</div>${breakdown(list,'status')}</div>
+      <div><div class="eyebrow">По ответственным</div>${breakdown(list,'manager')}</div></div>`;
+  }
+  function optionsMenu(id,label,opts,chosen=[]){
+    const labels=chosen.map(s=>opts.find(x=>x.id===s)?.name||s);
+    const summary=labels.length>1?'Выбрано · '+labels.length:labels[0]||'Все';
+    return `<div class="msel-wrap"><span>${label}</span>
+    <details class="msel" id="${id}"><summary title="${esc(labels.join(', '))}">${esc(summary)}</summary>
+      <div class="msel-pop">${opts.map(x=>`<label><input type="checkbox" value="${esc(x.id)}" ${chosen.includes(x.id)?'checked':''}>
+      ${esc(x.name)} <span class="muted">(${fmt(x.count)})</span></label>`).join('')}
+      <button type="button" class="linkish" data-clear>Сбросить выбор</button>
+      <button type="button" class="btn" data-apply>Применить</button></div></details></div>`;
+  }
+  const filterBar=`<div class="filters no-print">
+    ${ui.periodHtml(opts,'mkf')}
+    ${optionsMenu('fDirections','Направления',data.filters.tags.map(id=>({id,name:id,count:data.filters.tag_counts?.[id]})),filters.tags)}
+    <label for="mk-dept">Отдел<select id="mk-dept">${option('','Все',filters.department)}
+      ${(data.filters.departments||[]).map(d=>option(d.id||'_none',d.name+' ('+d.count+')',filters.department)).join('')}</select></label>
+    ${optionsMenu('fResp','Ответственные',data.filters.managers,filters.managers)}
+    <nav class="tabs" aria-label="Вид"><a href="#funnel-marketing" data-mk-view="funnel">Воронка</a><a href="#funnel-marketing" data-mk-view="bars">Диаграмма</a></nav>
+    <button class="btn" id="mk-print" type="button">Печать</button><button class="btn" id="mk-reset" type="button">Сбросить</button>
+  </div>`;
+  function paintFunnels(){
+    const bars=filters.view==='bars';
+    root.querySelectorAll('[data-mk-view]').forEach(x=>x.classList.toggle('on',x.dataset.mkView===(bars?'bars':'funnel')));
+    const draw=(keys,kind,name,gen)=>{
+      const total=steps[keys[0]];
+      const sections=keys.map(group=>({group,title:title[group],count:steps[group],
+        note:group==='created'?data.created_leads+' лидов со сделкой':group==='won'?data.won_leads+' лидов с успешной сделкой':'',
+        share_of_total:total?steps[group]/total:null}));
+      return ui.drawFunnel({kind,title:name,gen},{sections,total},bars,keys.indexOf(filters.selected||'total'));
+    };
+    $('#mk-graphs').innerHTML=draw(stepsByKind[0],'leads','Лиды маркетинга','лидов')+
+      '<div class="mk-deal-stack">'+draw(stepsByKind[1],'deals','Сделки','сделок')+
+      '<section class="panel"><div class="panel-h"><h2>Проверка лидов</h2></div><div class="panel-b mk-attention">'+
+      '<button type="button" class="mk-inline" data-group="no_touch"><span>Закрыты без касаний<small>Выигранные и проигранные лиды без попыток связи</small></span><b>'+fmt(data.no_touch)+'</b></button>'+
+      '<button type="button" class="mk-inline" data-group="check"><span>Проверить связь<small>Сделки компании без прямой привязки к успешному лиду</small></span><b>'+fmt(data.unmatched)+'</b></button>'+
+      '</div></section></div>';
   }
   function people(exact){
     const list=exact?data.exact_managers:data.managers;
@@ -147,8 +207,6 @@ export function funnel(container,data,filters,change){
         <b>${duration(m.seconds)}</b><span class="muted small">Лидов с касанием · ${m.count}</span></button>`;
     }).join('');
   }
-  const month=filters.month||'';
-  const months=data.months.map(m=>option(m,new Date(m+'-01T12:00:00').toLocaleDateString('ru-RU',{year:'numeric',month:'long'}),month)).join('');
   const exact=people(true), approx=people(false);
   const timeBlock=`<section class="panel"><div class="panel-h"><h2>Среднее время до первого касания</h2>
       ${chip('assigned','Назначений из истории',data.assignments)}</div>
@@ -158,148 +216,128 @@ export function funnel(container,data,filters,change){
       <p>Переход на стадию может произойти раньше назначения. Эти интервалы не входят в среднее по назначениям.</p>
       ${approx?'<div class="mk-people">'+approx+'</div>':'<p>Нет пар «распределение и касание».</p>'}
       </details></div></section>`;
-  root.innerHTML=style+`<div class="head"><div><div class="eyebrow">Воронки · Маркетинг</div><h1>Воронка маркетинговых лидов</h1>
-    <div class="sub">Автор · ${esc(data.author)} · Только лиды с тегами · Данные на ${date(data.stamp)}</div></div></div>
-    <section class="panel mk-filters">
-      <label>Месяц создания<select id="mk-period">${option('','Весь период',month)}${months}</select></label>
-      <label>С<input id="mk-from" type="date" value="${esc(data.start)}"></label>
-      <label>По<input id="mk-to" type="date" value="${esc(data.end)}"></label>
-      <label>Тег<select id="mk-tag">${option('','Все теги',filters.tag)}${data.filters.tags.map(t=>option(t,t,filters.tag)).join('')}</select></label>
-      <label>Сейчас отвечает<select id="mk-manager">${option('','Все ответственные',filters.manager)}${data.filters.managers.map(m=>option(m.id,m.name,filters.manager)).join('')}</select></label>
-      <button class="btn mk-reset" id="mk-reset" type="button">Сбросить</button>
-    </section>
-    ${!data.selected.length?'<p class="mk-info">За этот период данных нет. Выберите месяц из списка.</p>':''}
+  const $=s=>root.querySelector(s);
+  root.innerHTML=style+`<div class="head"><div><div class="eyebrow">Битрикс24 · CRM · Маркетинг</div><h1>Воронка маркетинговых лидов</h1>
+    <div class="sub">Автор · ${esc(data.author)} · По дате создания лидов с тегами · ${date(data.start)} – ${date(data.end)} · Обновлено ${date(data.stamp)}</div></div>${filterBar}</div>
+    ${!data.selected.length?'<p class="mk-info">За этот период данных нет. Выберите другой период.</p>':''}
     <div class="mk-grid">${conversion('createdLead','Конверсия в созданные сделки',data.created_pct,data.created_leads)}
       ${conversion('wonLead','Конверсия в успешные сделки',data.won_pct,data.won_leads)}</div>
-    <section class="panel"><div class="panel-h"><h2>Этапы воронки</h2><span class="muted small">По дате создания лида · ${date(data.start)} – ${date(data.end)}</span></div>
-    <div class="panel-b">${['total','taken','meeting','request','created','won'].map(row).join('')}
-    <div class="mk-pairs"><button type="button" class="mk-inline" data-group="no_touch"><span>Закрыты без касаний<small>Выигранные и проигранные лиды без попыток связи</small></span><b>${fmt(data.no_touch)}</b></button>
-    <button type="button" class="mk-inline" data-group="check"><span>Проверить связь<small>Сделки по компаниям успешных лидов, без прямой связи</small></span><b>${fmt(data.unmatched)}</b></button></div>
+    <div class="fn-layout"><div id="mk-graphs" class="fn2"></div></div>
     ${data.unknown_touch?'<p class="mk-info">Не удалось проверить касания у закрытых лидов · '+data.unknown_touch+'. В «Без касаний» они не вошли.</p>':''}
-    <details class="mk-method"><summary>Как считаются этапы и конверсия</summary>
-    <p>Отобраны лиды автора с непустыми тегами. «Взяты в работу» означает выход из «Распределённых» на любую другую стадию. Для переговоров и ТКП нужен реальный переход на соответствующий этап. Пропущенные этапы не добавляются. Повторный переход не увеличивает число лидов.</p>
-    <p>В последних двух строках считаются уникальные сделки с прямой связью. В конверсии каждый лид с такой сделкой учитывается один раз. Успешный лид сам по себе сделкой не считается. События прослеживаются до даты обновления.</p></details></div></section>
-    ${timeBlock}<section class="panel mk-detail"></section>`;
-  const $=s=>root.querySelector(s);
-  $('#mk-period').onchange=e=>{
-    const v=e.target.value;
-    if(!v){change({});return;}
-    const [y,m]=v.split('-').map(Number);
-    change({month:v,date_from:v+'-01',date_to:v+'-'+String(new Date(y,m,0).getDate()).padStart(2,'0')});
-  };
-  $('#mk-tag').onchange=e=>change({...filters,tag:e.target.value});
-  $('#mk-manager').onchange=e=>change({...filters,manager:e.target.value});
-  const dates=()=>{
-    const a=$('#mk-from'),b=$('#mk-to');
-    if(a.value&&b.value&&a.value>b.value){b.setCustomValidity('Окончание периода раньше начала');b.reportValidity();return;}
-    b.setCustomValidity('');change({date_from:a.value,date_to:b.value});
-  };
-  $('#mk-from').onchange=dates;$('#mk-to').onchange=dates;
-  $('#mk-reset').onclick=()=>change({});
-  drill(root,groups);
+    <section class="panel mk-detail" id="fStageDetail"></section>
+    ${timeBlock}
+    <details class="panel more"><summary>Как считаются этапы и конверсия</summary><div class="more-b">
+    <p>Учитываются только лиды автора с тегами. «Взяты в работу» означает переход из «Распределённых» на любую другую стадию. Для переговоров и ТКП нужен реальный переход на соответствующий этап. Повторный переход не увеличивает число лидов.</p>
+    <p>В «Сделках» считаются уникальные сделки с прямой связью. В конверсии каждый лид с такой сделкой учитывается один раз. События прослеживаются до даты обновления.</p></div></details>`;
+  paintFunnels();
+  const apply=next=>change({...next,selected:'total'});
+  let period=opts;
+  ui.bindPeriod('mkf',()=>period,p=>{period=p},()=>apply({...filters,period}));
+  $('#mk-dept').onchange=e=>apply({...filters,department:e.target.value,managers:[],tags:[]});
+  $('#mk-reset').onclick=()=>apply({period:{mode:'all'},view:filters.view});
+  $('#mk-print').onclick=()=>window.print();
+  root.querySelectorAll('[data-mk-view]').forEach(el=>el.onclick=e=>{
+    e.preventDefault();filters.view=el.dataset.mkView;paintFunnels();
+  });
+  for (const [id,field] of [['#fDirections','tags'],['#fResp','managers']]){
+    const menu=$(id);
+    const boxes=[...menu.querySelectorAll('input[type=checkbox]')];
+    let dirty=false;
+    const commit=()=>{
+      menu.open=false;
+      if(dirty&&menu.isConnected){
+        dirty=false;apply({...filters,[field]:boxes.filter(b=>b.checked).map(b=>b.value)});
+      }
+    };
+    menu.onchange=()=>{dirty=true};
+    menu.ontoggle=()=>{if(!menu.open)commit()};
+    menu.querySelector('[data-clear]').onclick=()=>{boxes.forEach(b=>b.checked=false);dirty=true;commit()};
+    menu.querySelector('[data-apply]').onclick=commit;
+  }
+  drill(root,groups,filters,ui.showReportSection);
 }
 
-export function trial(container,d,month,back,showFunnel){
-  const root=document.createElement('div');root.className='mk mk-trial';container.replaceChildren(root);
-  const t=d.marketing_trial;
-  const groups=Object.create(null);
+// Read-only view model. Real amounts and the draft status stay unchanged on the server.
+export function trial(d) {
+  const snapshot=d.marketing_trial;
   const fields={name:'наименование',company_type:'тип компании',source:'источник',website:'сайт',contacts:'контакты',industry:'отрасль',region:'регион',inn:'ИНН',format:'формат названия',duplicate:'возможный дубль'};
   const reasons={non_target:'Не целевой',conflict:'Противоречие в связях',no_link:'Нет компании',unavailable:'Компания недоступна',
     unknown_date:'Неизвестна дата компании',after:'Компания создана позже',old:'Компания старше 5 дней',field_issues:'Заполнены не все поля',
-    review:'Формальные условия выполнены',outside:'Комментарий в другом месяце',no_note:'Нет комментария автора',
+    review:'На проверку',outside:'Комментарий в другом месяце',no_note:'Нет комментария автора',
     repeat:'Компания уже учтена',project_repeat:'Возможный повтор проекта'};
-  const stat=(value,caption)=>`<div class="mk-stat"><b class="mk-value">${esc(value)}</b><small>${esc(caption)}</small></div>`;
-  const group=(id,title,head,rows,label=title)=>{
-    groups[id]={title,head,rows};return chip(id,label,rows.length);
-  };
-  const namesOf=values=>values.map(k=>fields[k]||k).join(', ');
-  function leads(key,item){
-    const projects=key==='marketing_investments';
-    const head=['Лид','Дата создания','Этап','Компания','Дата компании','Проверка','Уточнить'];
-    const detail=r=>[link(r.url,'Лид № '+r.id),date(r.created),esc(r.stage),
-      r.company?link(r.company_url,'№ '+r.company):'—',date(r.co_created),esc(reasons[r.strict]||r.strict),
-      esc([namesOf(r.missing),r.own?'Комментарий есть':'',r.company_note?'Есть запись в компании':''].filter(Boolean).join(' · ')||'—')];
-    const chips=[group(key,'Все лиды автора',head,item.rows.map(detail),'Все лиды'),
-      group(key+'-eligible','Без проигрыша «Не целевой»',head,item.rows.filter(r=>r.reason!=='non_target').map(detail),'После отбора')];
-    for(const [code,label] of Object.entries(reasons)){
-      const members=item.rows.filter(r=>r.strict===code);
-      if(members.length)chips.push(group(key+code,label,head,members.map(detail),code==='review'?'На проверку':label));
-    }
-    return stat(item.candidates+' из '+item.goal,percent(item.percent)+' плана по формальным условиям')+
-      '<div class="mk-chips">'+chips.join('')+'</div><p>'+
-      (projects?'Проверить содержание комментария о проекте и повторные объекты одного заказчика.':
-       'Нужно подтвердить потенциальный интерес и проверку рисков в Checko. Наличие комментария не доказывает его содержание.')+'</p>';
-  }
-  function tasks(id,label,v){
-    const states={ok:'В срок',late:'С опозданием',open:'Не закрыта',future:'Срок впереди'};
-    const head=['Задача','Срок','Закрыта','Результат','ТЗ и файлы'];
-    const detail=r=>[link(r.url,'№ '+r.id+' · '+(r.title||'Задача')),date(r.deadline),date(r.delivered),
-      esc(states[r.status]),r.brief_file?'ТЗ в названии файла':r.brief?'Найдено упоминание ТЗ':r.has_files?'Есть файлы, нужна проверка':'ТЗ не подтверждено'];
-    const chips=[group(id,label,head,v.rows.map(detail),label)];
-    for(const [code,name] of Object.entries(states)){
-      const rows=v.rows.filter(r=>r.status===code);
-      if(rows.length)chips.push(group(id+code,label+' · '+name,head,rows.map(detail),name));
-    }
-    return '<div class="mk-chips">'+chips.join('')+'</div>';
-  }
-  function content(i){
-    const v=t.items[i.code];
-    if(!v)return '<p>Нет подтверждённого среза за этот месяц.</p>';
-    switch(i.code){
-      case 'marketing_companies':case 'marketing_investments':return leads(i.code,v);
+  const states={ok:'В срок',late:'С опозданием',open:'Не закрыта',future:'Срок впереди'};
+  const namesOf=values=>(values||[]).map(k=>fields[k]||k).join(', ');
+  const items=d.items.map(item=>{
+    const v=snapshot.items[item.code],score=d.marketing_scores?.[item.code]??null;
+    const components=[],extra=[];
+    let notes=[],details=null;
+    const component=(name,fact,target,unit='',more={})=>components.push({name,source:'Битрикс24',fact,target,unit,pct:score,...more});
+    const group=(label,rows,render)=>extra.push({label,value:rows.length,members:rows.map(render)});
+    const taskEntry=r=>({label:'№ '+r.id+' · '+(r.title||'Задача')+' · '+states[r.status]+' · срок '+date(r.deadline),url:r.url});
+    const taskDetails=rows=>({columns:['Задача','Срок','Закрыта','Результат','ТЗ и файлы'],
+      rows:rows.map(r=>['№ '+r.id+' · '+(r.title||'Задача'),date(r.deadline),date(r.delivered),states[r.status],
+        r.brief_file?'ТЗ в названии файла':r.brief?'Упоминание ТЗ':r.has_files?'Есть файлы':'—']),
+      links:rows.map(r=>[r.url])});
+    if(v)switch(item.code){
+      case 'marketing_companies':case 'marketing_investments':{
+        const projects=item.code==='marketing_investments';
+        component(projects?'Проекты по формальным условиям':'Компании по формальным условиям',v.candidates,v.goal);
+        const info=r=>({label:'Лид № '+r.id+' · '+date(r.created)+' · '+r.stage+' · '+reasons[r.strict]+(r.missing?.length?' · '+namesOf(r.missing):''),url:r.url});
+        group('Все лиды автора',v.rows,info);
+        group('После исключения нецелевых',v.rows.filter(r=>r.reason!=='non_target'),info);
+        for(const [code,label] of Object.entries(reasons)){
+          const members=v.rows.filter(r=>r.strict===code);
+          if(members.length)group(label,members,info);
+        }
+        details={columns:['Лид','Создан','Этап','Компания','Дата компании','Проверка','Уточнить'],
+          rows:v.rows.map(r=>['№ '+r.id,date(r.created),r.stage,r.company?'№ '+r.company:'—',date(r.co_created),reasons[r.strict],
+            [namesOf(r.missing),r.own?'Комментарий есть':'',r.company_note?'Есть запись в компании':''].filter(Boolean).join(' · ')||'—']),
+          links:v.rows.map(r=>[r.url,null,null,r.company_url])};
+        notes=[projects?'Лиды с тегом «Инвестиции». Содержание комментария и повторные проекты требуют проверки.':
+          'Лиды без тега «Инвестиции». Компания создана не более чем за пять суток до лида и учитывается один раз за месяц. Интерес и проверку рисков в Checko подтверждают отдельно.',
+          'Учитываются автор, поля компании и комментарий в месяце создания. Проигрыш «Не целевой» исключён.'];
+        break;
+      }
       case 'marketing_inbound':{
-        const head=['Лид','Создан','Отдел','Рабочих дней'];
-        const issues=v.overdue.map(r=>[link(r.url,'Лид № '+r.id),date(r.created),esc(r.department),fmt(r.days)]);
-        return stat(issues.length,'просрочено вне отдела продаж')+
-          '<div class="mk-chips">'+group('overdue','Не обработаны более двух рабочих дней',head,issues,'Просрочены')+
-          tag('В пределах срока · '+v.recent)+tag('Отдел продаж · '+v.sales)+tag('Нет данных · '+v.unknown)+'</div>'+
-          '<p>Очередь «Не обработан» на '+date(v.asof)+'. Просрочены лиды старше двух рабочих дней. День создания не входит в срок.</p>';
+        component('Просрочено вне отдела продаж',v.overdue.length,0,'',{op:'<='});
+        group('Не обработаны более двух рабочих дней',v.overdue,r=>({label:'Лид № '+r.id+' · '+r.department+' · '+r.days+' раб. дн.',url:r.url}));
+        extra.push({label:'В пределах срока',value:v.recent},{label:'Отдел продаж',value:v.sales},{label:'Отдел не определён',value:v.unknown});
+        details={columns:['Лид','Создан','Отдел','Рабочих дней'],rows:v.overdue.map(r=>['№ '+r.id,date(r.created),r.department,r.days]),links:v.overdue.map(r=>[r.url])};
+        notes=['Очередь «Не обработан» на '+date(v.asof)+'. День создания не входит в срок. Пробная норма выполнена, если есть проверенные лиды вне продаж и нет просроченных.'];
+        break;
       }
       case 'marketing_crm':{
-        const a=v.audit;
-        const head=['Компания','Что проверить'];
-        const entries=rows=>rows.map(r=>[link(r.url,'Компания № '+r.id),esc(namesOf(r.missing))]);
-        return stat((a.total-v.issues.length)+' из '+a.total,'карточек без замечаний по формальным признакам')+
-          '<div class="mk-chips">'+group('issues','Карточки для проверки',head,entries(v.issues),'С замечаниями')+
-          Object.entries(fields).filter(([k])=>['inn','name','region','source','format','company_type','duplicate'].includes(k))
-            .map(([k,name])=>group('co-'+k,'Проверить · '+name,head,entries(v.issues.filter(r=>r.missing.includes(k))),name)).join('')+'</div>'+
-          '<p>Вся база на '+date(v.audit_date)+'. Сайт, телефон и e-mail учитываются при наличии. Актуальность контактов требует проверки.</p>'+
-          tasks('instructions','Инструкции',v.instructions)+tasks('crm','CRM-процессы',v.crm)+
-          '<p>Для общего результата нужны план и приёмка. Проверка карточек не определяет автора ошибок.</p>';
+        const a=v.audit,complete=a.total-v.issues.length;
+        component('Карточки без замечаний',complete,a.total,'',{informative:true,pct:a.total?complete/a.total:null});
+        const info=r=>({label:'Компания № '+r.id+' · '+namesOf(r.missing),url:r.url});
+        group('С замечаниями',v.issues,info);
+        for(const k of ['name','inn','region','company_type','source','format','duplicate']){
+          const label=fields[k][0].toLocaleUpperCase('ru')+fields[k].slice(1);
+          group(label,v.issues.filter(r=>r.missing.includes(k)),info);
+        }
+        group('Инструкции',v.instructions.rows,taskEntry);
+        group('CRM-процессы',v.crm.rows,taskEntry);
+        notes=['Вся база на '+date(v.audit_date)+'. Проверяются заполнение, формат названия и дубли по ИНН и названию. Для общей оценки требуются план и приёмка задач с тегами «Маркетинг: инструкции» и «Маркетинг: CRM-процессы».'];
+        break;
       }
-      case 'marketing_materials':
-        return stat(v.total?percent(v.rate):'—',v.total?'в срок · по задачам со сроком в месяце':'нет задач с тегом «Маркетинговые материалы»')+
-          tasks('materials','Материалы',v)+
-          (v.total?'<p>Задач с упоминанием ТЗ — '+v.brief+' из '+v.total+'. Для проверки плана нужна приёмка.</p>':
-            '<p>Задачи попадут в расчёт после добавления тега. Без плана и приёмки процент не определяется.</p>');
-      case 'marketing_discipline':
-        return stat(percent(v.rate),v.ontime+' из '+v.due+' задач закрыты в срок · цель 95%')+
-          tasks('discipline','Все задачи',v)+
-          '<p>В долю входят только задачи ответственного с наступившим сроком в этом месяце.</p>';
+      case 'marketing_materials':case 'marketing_discipline':{
+        const materials=item.code==='marketing_materials';
+        if(materials)component('Выполнено и принято по плану',null,.90,'%');
+        else component('Задачи, закрытые в срок',v.due?v.ontime/v.due:null,.95,'%');
+        group(materials?'Маркетинговые материалы':'Задачи со сроком в месяце',v.rows,taskEntry);
+        for(const [code,name] of Object.entries(states)){
+          const rows=v.rows.filter(r=>r.status===code);
+          if(rows.length)group(name,rows,taskEntry);
+        }
+        details=taskDetails(v.rows);
+        notes=materials?[v.total?'Упоминание ТЗ найдено в '+v.brief+' из '+v.total+' задач. Для оценки нужны план и приёмка.':
+          'Нет задач с тегом «Маркетинговые материалы». Без плана и приёмки процент не определяется.']:
+          ['В срок закрыто '+v.ontime+' из '+v.due+' задач. Выполнение норматива равно доле закрытых в срок задач, делённой на 95%. Будущие сроки исключены.'];
+      }
     }
-    return '';
-  }
-  function method(i){
-    const note=i.draft_notes||{};
-    const text={
-      marketing_companies:'Лиды автора без тега «Инвестиции», кроме «Не целевой». Компания создана не более чем за пять суток до лида. Проверяются связь, ИНН, регион, отрасль, источник, сайт, контакты и комментарий автора. Одна компания учитывается раз за месяц.',
-      marketing_investments:'Лиды автора с тегом «Инвестиции», кроме «Не целевой». Те же поля компании и комментарий автора о проекте. Срок создания компании не ограничен.',
-      marketing_inbound:'Учитываются только лиды вне отдела продаж на стадии «Не обработан» старше двух рабочих дней. Для закрытого месяца используется последний успешный срез.',
-      marketing_crm:'ИНН, название и его формат, тип, источник, регион. Дубли по ИНН и одинаковому названию. Для задач нужны теги «Маркетинг: инструкции» и «Маркетинг: CRM-процессы».',
-      marketing_materials:'Задачи с тегом «Маркетинговые материалы». Сроки считаются по правилам исполнительской дисциплины. Признак ТЗ проверяется по названиям вложений, истории и результатам задачи.',
-      marketing_discipline:'В числителе закрытые не позже срока. В знаменателе все задачи с наступившим сроком. Будущие и отменённые исключены.'
-    };
-    return `<details class="mk-method"><summary>Условия и вопросы к расчёту</summary><p>${esc(text[i.code])}</p>
-      ${note.manual?'<p>'+esc(note.manual)+'</p>':''}${(note.questions||[]).map(q=>'<p>'+esc(q)+'</p>').join('')}</details>`;
-  }
-  root.innerHTML=style+`<div class="head"><div><div class="eyebrow">${esc(d.department)} · ${esc(d.position_title)}</div><h1>${link(d.url,d.name)}</h1>
-    <div class="sub">${esc(month)} · Данные Битрикс24 на ${date(t.asof)}</div></div>
-    <div class="mk-tool">${showFunnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}
-    ${back?'<a class="btn" href="#team">К команде</a>':'<button class="btn" id="mk-method" type="button">Методика</button>'}</div></div>
-    <div class="mk-info"><strong>Пробный расчёт.</strong> Результаты не влияют на премию, начисления и итоги команды.</div>
-    <div class="mk-grid">${d.items.map(i=>`<article class="panel"><div class="panel-h"><div class="mk-cardhead"><div class="eyebrow">KPI ${i.n} · Вес ${percent(i.weight*100)}</div><h2>${esc(i.title)}</h2></div></div>
-    <div class="panel-b">${content(i)}<p class="muted small">${esc(i.target_text)}</p>${method(i)}</div></article>`).join('')}</div>
-    <section class="panel mk-detail"></section>`;
-  drill(root,groups);
-  return root;
+    const status=score==null?'nodata':score>=1?'met':d.in_progress?'progress_fail':score>=.8?'close':'fail';
+    return {...item,pct:score,components,extra,details,status,
+      description:notes.join(' ')||'Нет подтверждённых данных за этот месяц.', trialNote:notes[0]||''};
+  });
+  return {...d,items,trialMode:true};
 }
