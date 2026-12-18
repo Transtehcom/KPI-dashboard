@@ -1479,7 +1479,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const submit = ev.currentTarget.querySelector("[type=submit]");
       if (submit.disabled) return;
       submit.disabled = true;
-      try { await api("/api/login", { login: lg.value, password: pw.value }); if (!["#sellbird","#personnel"].includes(location.hash)) history.replaceState(null, "", "#home"); start(); }
+      try { await api("/api/login", { login: lg.value, password: pw.value }); if (!["#sellbird","#personnel","#funnel-marketing"].includes(location.hash)) history.replaceState(null, "", "#home"); start(); }
       catch (e) { if (e.message !== "auth") document.getElementById("lerr").textContent = e.message; }
       finally { submit.disabled = false; }
     });
@@ -1505,7 +1505,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const sections = [
       {key:"kpi",href:isMgr ? "#team" : "#kpi",title:isMgr ? "KPI сотрудников" : state.boot?.department_kpi?.length ? "KPI отдела" : "Мой KPI",description:(isMgr || state.boot?.department_kpi?.length) ? "Показатели, планы и премии команды" : "Мои показатели, планы и премия"},
       {key:"funnel",href:"#funnel",title:"Воронки",description:"По дате и фактическим изменениям",
-        pages:PREVIEW ? null : [{title:"По дате",href:"#funnel"},{title:"Факт",href:"#funnel-fact"}]},
+        pages:PREVIEW ? null : [{title:"По дате",href:"#funnel"},{title:"Факт",href:"#funnel-fact"},
+          ...(state.boot?.marketing_funnel ? [{title:"Маркетинг",href:"#funnel-marketing"}] : [])]},
       ...(state.boot?.visible_sections?.includes("mail") && !PREVIEW ? [{key:"mail",href:"#mail",title:"Почта",description:"Переписка, сроки ответов и договорённости"}] : []),
       {key:"calls",href:"#calls",title:"Звонки",description:"Записи, расшифровки и оценки"},
       {key:"gpt",href:"#gpt",title:"ttkGPT",description:"Ассистент по рабочим данным"},
@@ -1783,7 +1784,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const isMgr = b.me.role === "manager";
     const h = (location.hash || "").replace("#", "");
     if (h === "sellbird" && sellbirdButton()) { location.replace("/sellbird/"); return; }
-    if (isFunnelHash(h)) state.fMode = h === "funnel-fact" ? "fact" : "date";
+    if (isFunnelHash(h)) state.fMode = funnelMode(h);
     if (!isMgr) state.login = b.me.login;
     if (!h || h === "home") { state.view = "home"; }
     else if (!isMgr) {
@@ -1909,7 +1910,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${PREVIEW.bootstrap.employees.map((e) => `<option value="${e.login}" ${state.previewRole === e.login ? "selected" : ""}>Сотрудник: ${esc(e.name)}</option>`).join("")}</select></div>` : "";
     root.innerHTML = `${pv}<header class="top">
         <a class="brand brand-home" href="#home" aria-label="На главную"><span class="brand-logo-wrap"><svg class="brand-logo" viewBox="0 0 1306 875" aria-hidden="true"><path fill="#3A4185" d="M1118,464 L1006,623 L1114,776 L1129,794 L1153,818 L1183,840 L1221,858 L1266,870 L1305,874 L1305,690 L1289,688 L1278,683 L1269,676 L1255,660Z M0,0 L1,24 L7,57 L18,90 L33,120 L53,149 L82,179 L99,193 L124,209 L149,221 L178,231 L226,238 L325,240 L707,239 L727,242 L740,250 L756,266 L893,460 L912,436 L1004,304 L1004,301 L909,166 L880,130 L857,108 L835,92 L812,80 L773,65 L727,57 L244,57 L222,53 L206,44 L191,27 L185,13 L184,0Z"/><path fill="#4BBBB8" d="M1304,57 L1285,57 L1256,61 L1232,67 L1210,75 L1189,85 L1166,99 L1142,118 L1126,134 L1109,155 L1008,298 L995,320 L894,461 L847,531 L769,641 L739,678 L731,684 L713,691 L659,692 L639,686 L626,679 L614,667 L605,646 L603,632 L603,240 L420,241 L420,641 L422,666 L429,701 L438,726 L456,760 L483,796 L508,819 L552,848 L577,859 L599,866 L648,873 L726,873 L769,865 L797,855 L816,846 L842,830 L868,809 L892,783 L1255,266 L1267,253 L1278,245 L1291,240 L1304,239Z"/></svg></span><span class="brand-word">транстех<b>ком</b></span><span class="brand-sep"></span><span class="brand-app">Дашборд</span></a>
-        <nav class="tabs" aria-label="Разделы"><a href="#${isMgr ? "team" : "kpi"}" data-tab="kpi" class="${noSide ? "" : "on"}">${isMgr ? "KPI сотрудников" : state.boot?.department_kpi?.length ? "KPI отдела" : "Мой KPI"}</a>${PREVIEW ? `<a href="#funnel" data-tab="funnel" class="${state.view === "funnel" ? "on" : ""}">Воронки</a>` : `<details class="tab-menu${state.view === "funnel" ? " on" : ""}" id="fMenu"><summary>Воронки</summary><div class="tab-menu-pop"><a href="#funnel" data-tab="funnel" data-fmode="date" class="${state.view === "funnel" && state.fMode !== "fact" ? "on" : ""}">По дате</a><a href="#funnel-fact" data-tab="funnel" data-fmode="fact" class="${state.view === "funnel" && state.fMode === "fact" ? "on" : ""}">Факт</a></div></details>`}${PREVIEW ? "" : `<a href="#calls" data-tab="calls" class="${state.view === "calls" ? "on" : ""}">Звонки</a>`}${!PREVIEW && b.visible_sections?.includes("mail") ? `<a href="#mail" data-tab="mail" class="${state.view === "mail" ? "on" : ""}">Почта</a>` : ""}${!PREVIEW ? `<a href="#gpt" data-tab="gpt" class="${state.view === "gpt" ? "on" : ""}">ttkGPT</a>` : ""}${(isMgr || b.visible_sections?.includes("workload")) && !PREVIEW ? `<a href="#workload" data-tab="workload" class="${state.view === "workload" ? "on" : ""}">Загрузка</a>` : ""}${(isMgr || b.visible_sections?.includes("metrics")) && !PREVIEW ? `<details class="tab-menu${METRICS[state.view] ? " on" : ""}" id="mMenu"><summary>Метрики</summary><div class="tab-menu-pop">${metricEntries(isMgr).map(([v, m]) => `<a href="#${m.hash}" data-tab="${v}" class="${state.view === v ? "on" : ""}">${m.title}</a>`).join("")}</div></details>` : ""}${!PREVIEW && b.visible_sections?.includes("personnel") ? `<a href="#personnel" data-tab="personnel" class="${state.view === "personnel" ? "on" : ""}">Персонал <span class="hh-logo" aria-hidden="true">hh</span></a>` : ""}${(isMgr || b.visible_sections?.includes("money")) && !PREVIEW ? `<a href="#money" data-tab="money" class="${state.view === "money" ? "on" : ""}">Деньги</a>` : ""}${(isMgr || b.visible_sections?.includes("suppliers")) && !PREVIEW ? `<details class="tab-menu${state.view === "suppliers" ? " on" : ""}" id="sMenu"><summary>Поставщики</summary><div class="tab-menu-pop"><a href="#suppliers" data-tab="suppliers" data-mode="" class="${state.view === "suppliers" && !["requests", "directory"].includes((state.sup || {}).mode) ? "on" : ""}">Закупки у поставщиков</a><a href="#suppliers?mode=requests" data-tab="suppliers" data-mode="requests" class="${state.view === "suppliers" && (state.sup || {}).mode === "requests" ? "on" : ""}">Заявки поставщикам</a><a href="#suppliers?mode=directory" data-tab="suppliers" data-mode="directory" class="${state.view === "suppliers" && (state.sup || {}).mode === "directory" ? "on" : ""}">База поставщиков</a></div></details>` : ""}${(isMgr || b.visible_sections?.includes("carriers")) && !PREVIEW ? `<a href="#carriers" data-tab="carriers" class="${state.view === "carriers" ? "on" : ""}">Перевозчики</a>` : ""}${!PREVIEW ? `<a href="#staff" data-tab="staff" class="${state.view === "staff" ? "on" : ""}">Сотрудники</a>` : ""}</nav>
+        <nav class="tabs" aria-label="Разделы"><a href="#${isMgr ? "team" : "kpi"}" data-tab="kpi" class="${noSide ? "" : "on"}">${isMgr ? "KPI сотрудников" : state.boot?.department_kpi?.length ? "KPI отдела" : "Мой KPI"}</a>${PREVIEW ? `<a href="#funnel" data-tab="funnel" class="${state.view === "funnel" ? "on" : ""}">Воронки</a>` : `<details class="tab-menu${state.view === "funnel" ? " on" : ""}" id="fMenu"><summary>Воронки</summary><div class="tab-menu-pop"><a href="#funnel" data-tab="funnel" data-fmode="date" class="${state.view === "funnel" && state.fMode === "date" ? "on" : ""}">По дате</a><a href="#funnel-fact" data-tab="funnel" data-fmode="fact" class="${state.view === "funnel" && state.fMode === "fact" ? "on" : ""}">Факт</a>${b.marketing_funnel ? `<a href="#funnel-marketing" data-tab="funnel" data-fmode="marketing" class="${state.view === "funnel" && state.fMode === "marketing" ? "on" : ""}">Маркетинг</a>` : ""}</div></details>`}${PREVIEW ? "" : `<a href="#calls" data-tab="calls" class="${state.view === "calls" ? "on" : ""}">Звонки</a>`}${!PREVIEW && b.visible_sections?.includes("mail") ? `<a href="#mail" data-tab="mail" class="${state.view === "mail" ? "on" : ""}">Почта</a>` : ""}${!PREVIEW ? `<a href="#gpt" data-tab="gpt" class="${state.view === "gpt" ? "on" : ""}">ttkGPT</a>` : ""}${(isMgr || b.visible_sections?.includes("workload")) && !PREVIEW ? `<a href="#workload" data-tab="workload" class="${state.view === "workload" ? "on" : ""}">Загрузка</a>` : ""}${(isMgr || b.visible_sections?.includes("metrics")) && !PREVIEW ? `<details class="tab-menu${METRICS[state.view] ? " on" : ""}" id="mMenu"><summary>Метрики</summary><div class="tab-menu-pop">${metricEntries(isMgr).map(([v, m]) => `<a href="#${m.hash}" data-tab="${v}" class="${state.view === v ? "on" : ""}">${m.title}</a>`).join("")}</div></details>` : ""}${!PREVIEW && b.visible_sections?.includes("personnel") ? `<a href="#personnel" data-tab="personnel" class="${state.view === "personnel" ? "on" : ""}">Персонал <span class="hh-logo" aria-hidden="true">hh</span></a>` : ""}${(isMgr || b.visible_sections?.includes("money")) && !PREVIEW ? `<a href="#money" data-tab="money" class="${state.view === "money" ? "on" : ""}">Деньги</a>` : ""}${(isMgr || b.visible_sections?.includes("suppliers")) && !PREVIEW ? `<details class="tab-menu${state.view === "suppliers" ? " on" : ""}" id="sMenu"><summary>Поставщики</summary><div class="tab-menu-pop"><a href="#suppliers" data-tab="suppliers" data-mode="" class="${state.view === "suppliers" && !["requests", "directory"].includes((state.sup || {}).mode) ? "on" : ""}">Закупки у поставщиков</a><a href="#suppliers?mode=requests" data-tab="suppliers" data-mode="requests" class="${state.view === "suppliers" && (state.sup || {}).mode === "requests" ? "on" : ""}">Заявки поставщикам</a><a href="#suppliers?mode=directory" data-tab="suppliers" data-mode="directory" class="${state.view === "suppliers" && (state.sup || {}).mode === "directory" ? "on" : ""}">База поставщиков</a></div></details>` : ""}${(isMgr || b.visible_sections?.includes("carriers")) && !PREVIEW ? `<a href="#carriers" data-tab="carriers" class="${state.view === "carriers" ? "on" : ""}">Перевозчики</a>` : ""}${!PREVIEW ? `<a href="#staff" data-tab="staff" class="${state.view === "staff" ? "on" : ""}">Сотрудники</a>` : ""}</nav>
         <div class="ctrl">
           ${syncInfo()}
           ${!isMgr && state.view === "emp" && b.department_kpi?.length ? `<label for="deptKpiEmployee">Сотрудник</label>
@@ -1943,7 +1944,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     root.querySelectorAll(".top .tab-menu").forEach(bindTabMenu);
     root.querySelectorAll("[data-tab]").forEach((a) => a.addEventListener("click", (ev) => {
       ev.preventDefault();
-      if (a.dataset.tab === "funnel") { state.view = "funnel"; state.fMode = a.dataset.fmode === "fact" ? "fact" : "date"; location.hash = state.fMode === "fact" ? "funnel-fact" : "funnel"; }
+      if (a.dataset.tab === "funnel") { state.view = "funnel"; state.fMode = a.dataset.fmode || "date"; location.hash = state.fMode === "date" ? "funnel" : "funnel-" + state.fMode; }
       else if (a.dataset.tab === "staff") { state.view = "staff"; location.hash = "staff"; }
       else if (a.dataset.tab === "gpt") { state.view = "gpt"; location.hash = "gpt"; }
       else if (a.dataset.tab === "workload") { state.view = "workload"; location.hash = "workload"; }
@@ -2000,7 +2001,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   }
   function openEmp(login) { const fromFunnel = state.view === "funnel"; state.view = "emp"; state.login = login; location.hash = "emp-" + login; if (fromFunnel) renderShell(); load(); window.scrollTo(0, 0); }
 
-  const isFunnelHash = (h) => h === "funnel" || h === "funnel-fact";
+  const isFunnelHash = (h) => h === "funnel" || h === "funnel-fact" || (h === "funnel-marketing" && state.boot?.marketing_funnel && !PREVIEW);
+  const funnelMode = h => h === "funnel-marketing" ? "marketing" : h === "funnel-fact" ? "fact" : "date";
   let sideCache = {};
   let loadGeneration = 0;
   function viewRequest() {
@@ -2037,6 +2039,16 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     if (METRICS[state.view]) { loadMetrics(); return; }
     if (state.view === "funnel") {
       try {
+        if (state.fMode === "marketing" && !PREVIEW && state.boot?.marketing_funnel) {
+          const filters=state.marketingFilters || {};
+          const query=new URLSearchParams({kind:"marketing"});
+          for(const key of ["date_from","date_to","tag","manager"])if(filters[key])query.set(key,filters[key]);
+          const [module,report]=await Promise.all([import("/assets/marketing.js?v=1"),api("/api/funnel?"+query)]);
+          if(current())await paint(()=>module.funnel(main,report,filters,next=>{
+            if(current()){state.marketingFilters=next;load()}
+          }));
+          return;
+        }
         const [dFrom, dTo] = funnelPeriod();
         const per = dFrom || dTo ? `&date_from=${dFrom}&date_to=${dTo}&date_field=${state.fDateField || "created"}` : "";
         const dep = state.fDep == null ? "" : `&department=${encodeURIComponent(state.fDep || "_none")}`;
@@ -2062,7 +2074,13 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const who = state.boot.employees.find((e) => e.login === login);
       if (view === "team") renderTeam(sideCache[month]);
       else if (who && !who.position) renderNoKpi(who, isMgr);
-      else { const data = await api(`/api/employee?login=${encodeURIComponent(login)}&month=${month}`); if (current()) await paint(() => renderEmp(data)); }
+      else { const data = await api(`/api/employee?login=${encodeURIComponent(login)}&month=${month}`); if (current() && data.marketing_trial) {
+          const module=await import("/assets/marketing.js?v=1");
+          if(current())await paint(()=>{
+            const page=module.trial(main,data,mLabel(data.month),isMgr,state.boot?.marketing_funnel);
+            page.querySelector("#mk-method")?.addEventListener("click",()=>showRules("marketing"));
+          });
+        } else if (current()) await paint(() => renderEmp(data)); }
       if (isMgr && view !== "team" && !sideCache[month] && current()) {
         api("/api/overview?month=" + month).then((overview) => {
           if (!current()) return;
@@ -6119,7 +6137,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     }
     if (state.boot.me.role !== "manager") {
       const view = employeeView(h);
-      const fm = h === "funnel-fact" ? "fact" : "date";
+      const fm = funnelMode(h);
       if (view !== state.view || (view === "funnel" && state.fMode !== fm) || (view === "suppliers" && state.sup?.hq !== h)) {
         state.view = view;
         if (view === "funnel") state.fMode = fm;
@@ -6130,7 +6148,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     }
     if (h.startsWith("emp-") && (state.view !== "emp" || h.slice(4) !== state.login)) { state.view = "emp"; state.login = h.slice(4); renderShell(); load(); }
     else if (h === "team" && state.view !== "team") { state.view = "team"; renderShell(); load(); }
-    else if (isFunnelHash(h) && (state.view !== "funnel" || state.fMode !== (h === "funnel-fact" ? "fact" : "date"))) { state.view = "funnel"; state.fMode = h === "funnel-fact" ? "fact" : "date"; renderShell(); load(); }
+    else if (isFunnelHash(h) && (state.view !== "funnel" || state.fMode !== funnelMode(h))) { state.view = "funnel"; state.fMode = funnelMode(h); renderShell(); load(); }
     else if (h === "staff" && state.view !== "staff") { state.view = "staff"; renderShell(); load(); }
     else if (h === "calls" && !PREVIEW && state.view !== "calls") { state.view = "calls"; renderShell(); load(); }
     else if (h === "gpt" && !PREVIEW && state.view !== "gpt") { state.view = "gpt"; renderShell(); load(); }

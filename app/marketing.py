@@ -1,0 +1,307 @@
+"""Cohorts of tagged leads created by the configured marketing profile."""
+from collections import defaultdict
+import datetime as dt
+import json
+import re
+import threading
+
+from . import common
+from .crm_directions import normalize_tags
+from .crm_links import object_url
+from .marketing_kpi import norm
+
+_refresh_lock = threading.Lock()
+
+
+def author(config):
+    """Use the verified B24 id. Do not silently switch authors on reassignment."""
+    pinned = str(config.get("marketing",{}).get("author_id") or "")
+    people = [x for x in config.get("employees",[]) if x.get("position")=="marketing"
+              and x.get("b24_user_id") and (not pinned or str(x["b24_user_id"])==pinned)]
+    return people[0] if len(people)==1 else None
+
+
+def sort_stage(move):
+    number = str(move.get("id","")).rsplit(":",1)[-1]
+    return move["ts"], (int(number) if number.isdigit() else 0)
+
+
+def enrich(leads, uid, stages, touches, deals, names, stamp, assignments=None):
+    """Calculate each lead once. Meeting and TKP are independent observed milestones."""
+    direct, candidates = defaultdict(dict), defaultdict(dict)
+    for d in deals:
+        if d["created"]>stamp or not d["id"]:
+            continue
+        if d["lead"]:
+            direct[str(d["lead"])][d["id"]] = d
+        elif d["company"]:
+            candidates[str(d["company"])][d["id"]] = d
+    out = {}
+    for lead in leads:
+        lid = str(lead["id"])
+        tags = normalize_tags(lead.get("tags"))
+        if not tags or str(lead.get("author"))!=str(uid) or not lead["created"] or lead["created"]>stamp:
+            continue
+        history = sorted((s for s in stages.get(lid,[]) if s.get("ts") and
+                          lead["created"]<=s["ts"]<=stamp), key=sort_stage)
+        distributed = taken = meeting = request = closed_at = None
+        previous = None
+        closed = lead["semantic"] in ("S","F")
+        for move in history:
+            title, at = norm(move.get("stage")), move["ts"]
+            if title=="распределенные":
+                distributed = distributed or at
+            elif previous=="распределенные" and title:
+                taken = taken or at
+            if title=="переговоры о встрече":
+                meeting = meeting or at
+            if title in ("запросили ткп","запрос ткп"):
+                request = request or at
+            if closed and move.get("semantic")==lead["semantic"]:
+                closed_at=at
+            previous=title
+        if closed and not closed_at:
+            closed_at=lead.get("closed_at")
+        # A stage change is not proof of an assignment. A recorded attempt by a
+        # previous manager still prevents "closed with no contact".
+        recorded = sorted((x for x in (assignments or {}).get(lid, [])
+                           if lead["created"][:16] <= x["at"][:16] <= stamp[:16]),
+                          key=lambda x:x["at"])
+        raw = touches.get(lid)
+        unknown = raw is None or any(e.get("unknown") for e in raw)
+        observed = [a for a in raw or [] if not a.get("unknown") and
+                    a["owner"] != str(uid) and lead["created"]<=a["at"]<=min(stamp,closed_at or stamp)]
+        first = min(observed, key=lambda x:(x["at"], int(x["id"])),default=None)
+        elapsed = exact = None
+        assigned = recorded[0] if recorded else None
+        if first:
+            first = dict(first, name=names.get(first["owner"]) or "Менеджер Б24 №"+first["owner"])
+            if distributed and distributed<=first["at"] and not unknown:
+                elapsed = int((dt.datetime.fromisoformat(first["at"])-dt.datetime.fromisoformat(distributed)).total_seconds())
+            # Use only the most recent explicit hand-over before that manager's first contact.
+            before = [x for x in recorded if x["at"]<=first["at"]]
+            assigned = before[-1] if before else None
+            if assigned and assigned["owner"]==first["owner"] and not unknown:
+                right = dt.datetime.fromisoformat(first["at"])
+                if assigned.get("precision")=="minute":
+                    right = right.replace(second=0)
+                exact = int((right-dt.datetime.fromisoformat(assigned["at"])).total_seconds())
+        owner = str(lead["owner"])
+        account = lead.get("company")
+        linked = [x for x in direct[lid].values() if x["created"]>=lead["created"]]
+        check = [x for x in candidates.get(account,{}).values()
+                 if lead["semantic"]=="S" and x["created"]>=lead["created"]]
+        out[lid] = dict(id=lid, title=lead.get("title") or "Лид №"+lid, tags=tags,
+            created=lead["created"],owner=owner,manager=names.get(owner) or "Сотрудник Б24 №"+owner,
+            company=account, status=lead["status"],semantic=lead["semantic"],closed_at=closed_at,
+            distributed=distributed,taken=taken,meeting=meeting,request=request,
+            assignment=assigned,first=first,seconds=elapsed,exact_seconds=exact,no_touch=bool(closed and not unknown and not first),
+            unknown_touch=bool(closed and unknown and not first), deals=linked, check=check)
+    return list(out.values())
+
+
+def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=""):
+    """Apply the access boundary before totals, filters, conversions or employee details."""
+    rows, times, managers_seen, tags = [], defaultdict(list), {}, set()
+    exact_times = defaultdict(list)
+    for r in raw:
+        if permitted is not None and r["owner"] not in permitted:
+            continue
+        day=r["created"][:10]
+        if (start and day<start) or (end and day>end):
+            continue
+        tags.update(r["tags"])
+        managers_seen[r["owner"]]=r["manager"]
+        if (managers and r["owner"] not in managers) or (tag and tag not in r["tags"]):
+            continue
+        item = dict(r,url=object_url(cfg,"lead",r["id"]),
+                    company_url=object_url(cfg,"company",r["company"]))
+        for key in ("deals","check"):
+            item[key]=[dict(d,url=object_url(cfg,"deal",d["id"])) for d in r[key]
+                       if permitted is None or d["owner"] in permitted]
+        if permitted is not None and r.get("assignment") and r["assignment"]["owner"] not in permitted:
+            item["assignment"]=None
+        first=r["first"]
+        if first:
+            if permitted is not None and first["owner"] not in permitted:
+                item["first"] = dict(name="Другой сотрудник",kind="Касание",at=None)
+                item["seconds"] = item["exact_seconds"] = None
+            else:
+                item["first"]=dict(first,url=object_url(cfg,"activity",first["id"]))
+                if r.get("exact_seconds") is not None:
+                    exact_times[(first["owner"],first["name"])].append(r["exact_seconds"])
+                if r["seconds"] is not None:
+                    times[(first["owner"],first["name"])].append(r["seconds"])
+        rows.append(item)
+    rows.sort(key=lambda r:(r["created"],int(r["id"])),reverse=True)
+    deal_ids = {d["id"] for r in rows for d in r["deals"]}
+    won_ids = {d["id"] for r in rows for d in r["deals"] if d["won"]}
+    pending_ids = {d["id"] for r in rows for d in r["check"]}
+    total=len(rows)
+    created=sum(bool(r["deals"]) for r in rows)
+    won=sum(any(d["won"] for d in r["deals"]) for r in rows)
+    steps=dict(total=total,taken=0,meeting=0,request=0,created=len(deal_ids),won=len(won_ids))
+    for k in ("taken","meeting","request"):
+        steps[k]=sum(bool(r[k]) for r in rows)
+    def pct(n):
+        return round(n*100/total,2) if total else None
+    return dict(steps=steps,created_leads=created,won_leads=won,created_pct=pct(created),won_pct=pct(won),
+                no_touch=sum(r["no_touch"] for r in rows),unknown_touch=sum(r["unknown_touch"] for r in rows),
+                unmatched=len(pending_ids),missing_assignment=sum(not r["distributed"] for r in rows),
+                assignments=sum(bool(r.get("assignment")) for r in rows),
+                exact_managers=[dict(id=k[0],name=k[1],count=len(t),seconds=round(sum(t)/len(t))) for k,t in
+                                sorted(exact_times.items(),key=lambda entry:entry[0][1].casefold())],
+                managers=[dict(id=k[0],name=k[1],count=len(t),seconds=round(sum(t)/len(t))) for k,t in
+                          sorted(times.items(),key=lambda entry:entry[0][1].casefold())],
+                filters=dict(tags=sorted(tags),managers=[dict(id=i,name=n) for i,n in
+                    sorted(managers_seen.items(),key=lambda m:m[1].casefold())]),rows=rows)
+
+
+def save(con, person, months, stamp):
+    """Replace only the selected author's complete monthly snapshots."""
+    payloads=[]
+    for month, (funnel, trial) in months.items():
+        if not re.fullmatch(r"\d{4}-\d{2}",month) or trial["month"] != month or not trial["preliminary"]:
+            raise ValueError("Неверный месяц пробного расчёта")
+        if any(not x["tags"] or x["created"][:7]!=month for x in funnel):
+            raise ValueError("Состав воронки не совпадает с периодом")
+        def encode(data):
+            return json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False)
+        payloads.append((person["login"],str(person["b24_user_id"]),month,stamp,encode(funnel),encode(trial)))
+    with common.db_lock(), con:
+        con.executemany("""INSERT INTO marketing_months(login,author,month,updated,funnel,trial)
+            VALUES(?,?,?,?,?,?) ON CONFLICT(login,author,month) DO UPDATE SET
+            updated=excluded.updated,funnel=excluded.funnel,trial=excluded.trial
+            WHERE excluded.updated>=marketing_months.updated""",payloads)
+
+
+def read_trial(con, config, login, month):
+    who=author(config)
+    if not who or who["login"]!=login:
+        return None
+    item=con.execute("""SELECT trial FROM marketing_months
+                          WHERE login=? AND author=? AND month=?""",
+                     (login,str(who["b24_user_id"]),month)).fetchone()
+    return json.loads(item[0]) if item else None
+
+
+def report(con, config, *, start="", end="", tag="", managers=None, people=None):
+    who=author(config)
+    if not who:
+        return {"available":False,"message":"Не определён автор маркетинговых лидов."}
+    roster=None
+    if people is not None:
+        # Use the same employee / department boundary as the other funnels, including ambiguous IDs.
+        allowed={e["login"] for e in people}
+        other={str(e["b24_user_id"]) for e in config["employees"] if e.get("b24_user_id") and e["login"] not in allowed}
+        roster={str(e["b24_user_id"]) for e in people if e.get("b24_user_id")}-other
+    months=con.execute("""SELECT month,updated,funnel FROM marketing_months
+                          WHERE login=? AND author=? ORDER BY month""",
+                       (who["login"],str(who["b24_user_id"]))).fetchall()
+    if not months:
+        return {"available":False,"message":"Данные воронки ещё не загружены."}
+    available=[r[0] for r in months]
+    if not start and not end:
+        start=available[0]+"-01"
+        end=min(months[-1][1][:10],common.month_bounds(available[-1])[1].isoformat())
+    selected=[r for r in months if (not start or r[0]>=start[:7]) and (not end or r[0]<=end[:7])]
+    rows=[]
+    for row in selected:
+        rows.extend(json.loads(row[2]))
+    result=summarize(rows,config,permitted=roster,managers=managers,tag=tag,start=start,end=end)
+    result.update(available=True,months=available,selected=[x[0] for x in selected],
+                  author=who["name"],stamp=max((r[1] for r in selected),default=months[-1][1]),
+                  start=start,end=end)
+    return result
+
+
+def assemble(con, cfg, person, evidence, deals, touches, people):
+    """Use the locally synced B24 history, including closed leads and repeated entries."""
+    from . import marketing_kpi
+    pack = evidence["leads"]
+    if str(pack["uid"])!=str(person["b24_user_id"]):
+        raise ValueError("Неверный автор")
+    stamp=pack["stamp"][:19]
+    leads=[dict(r) for r in pack["leads"] if r.get("tags") and r["author"]==str(pack["uid"])]
+    ids={r["id"]:r for r in leads}
+    names={str(p.get("b24_user_id")):p["name"] for p in people if p.get("b24_user_id")}
+    stages=defaultdict(list)
+    for item in con.execute("""SELECT id,title,responsible_id,responsible,stage_since,stage_id
+                             FROM fact_records WHERE entity='lead'"""):
+        lead=ids.get(item["id"].removeprefix("lead"))
+        if not lead:
+            continue
+        lead["title"]=item["title"]
+        if item["responsible_id"] and item["responsible"]:
+            names.setdefault(str(item["responsible_id"]),item["responsible"])
+        if item["stage_id"]==lead["stage_id"] and lead["semantic"] in ("S","F"):
+            lead["closed_at"]=item["stage_since"]
+    for row in con.execute("SELECT id,rid,stage,stage_id,semantic,ts FROM stage_moves WHERE entity='lead'"):
+        key=row["rid"].removeprefix("lead")
+        if key in ids:
+            stages[key].append(dict(row))
+    values=enrich(leads,pack["uid"],stages,touches,deals,names,stamp,evidence.get("assignments"))
+    output={}
+    for offset in (-1,0):
+        month=common.month_add(stamp[:7],offset)
+        output[month]=([r for r in values if r["created"][:7]==month],
+            marketing_kpi.build(con,cfg,person,month,evidence,people))
+    return output
+
+
+def refresh(con, cfg):
+    """The scheduled importer calls only explicitly allowlisted reads; HTTP pages use the cache."""
+    from . import marketing_source as source
+    person=author(cfg)
+    if not person:
+        raise ValueError("Нужен один профиль сотрудника с должностью маркетолога")
+    uid=person["b24_user_id"]
+    now=dt.datetime.now(source.LOCAL)
+    first=common.month_add(now.strftime("%Y-%m"),-1)+"-01T00:00:00+05:00"
+    until=now.isoformat(timespec="seconds")
+    people=[dict(r) for r in con.execute("SELECT login,name,department,position,b24_user_id FROM employees")]
+    ids=[r[0] for r in con.execute("""SELECT id FROM task_ledger WHERE uid=?
+        AND (deadline>=? OR closed>=? OR closed IS NULL)""",(uid,first[:10],first[:10]))]
+    parents={str(r[0]) for r in con.execute("SELECT DISTINCT parent FROM task_ledger WHERE parent<>''")}
+    departments={p["b24_user_id"]:p["department"] for p in people if p.get("b24_user_id")}
+    evidence=source.get_evidence(cfg,person,first,until,ids,parents,departments)
+    tagged=[r for r in evidence["leads"]["leads"] if r.get("tags") and r["author"]==str(uid)]
+    reader=source.Reader(cfg["bitrix24"])
+    evidence["assignments"]=source.assignment_file(cfg,tagged)
+    links=source.deal_links(reader,tagged)
+    touches=source.contacts(reader,tagged)
+    if any(v is None for v in touches.values()):
+        raise ValueError("Не все попытки связи загружены")
+    snapshot=assemble(con,cfg,person,evidence,links,touches,people)
+    current=con.execute("SELECT position,b24_user_id FROM employees WHERE login=?", (person["login"],)).fetchone()
+    if not current or current[0]!="marketing" or str(current[1])!=str(uid):
+        raise ValueError("Профиль маркетолога изменился")
+    save(con,person,snapshot,until[:19])
+
+
+def start_refresh(con, config):
+    """Collect after the main hourly transaction without blocking ordinary synchronization."""
+    from pathlib import Path
+    from contextlib import closing
+    import sqlite3
+    if config.get("mode")!="live" or (config.get("marketing") or {}).get("enabled") is not True:
+        return
+    filename=con.execute("PRAGMA database_list").fetchone()[2]
+    if not filename or not author(config) or not _refresh_lock.acquire(blocking=False):
+        return
+    cfg={**config,"employees":[dict(e) for e in config["employees"]]}
+    def run():
+        try:
+            with closing(sqlite3.connect(Path(filename).resolve().as_uri()+"?mode=rw",uri=True,timeout=25)) as data:
+                data.row_factory=sqlite3.Row
+                refresh(data,cfg)
+            print("Маркетинг · предварительные показатели обновлены",flush=True)
+        except Exception as exc:
+            print("Маркетинг · сохранён предыдущий отчёт",type(exc).__name__,flush=True)
+        finally:
+            _refresh_lock.release()
+    try:
+        threading.Thread(target=run,name="marketing-refresh",daemon=True).start()
+    except Exception:
+        _refresh_lock.release()
+        raise

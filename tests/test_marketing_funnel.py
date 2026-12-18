@@ -1,0 +1,112 @@
+"""Synthetic marketing funnel, source and access fixtures."""
+import datetime as dt
+import json
+import unittest
+
+from app import common, marketing as m, marketing_source as src
+
+
+def lead(i, **more):
+    item=dict(id=str(i),author="7",owner="11",tags=["EPC"],status="В работе",semantic="P",
+              created="2026-11-01T10:00:00",company=str(100+i),stage_id="IN_PROCESS")
+    return dict(item,**more)
+
+
+def move(i,code,at,semantic="P"):
+    titles={"D":"Распределённые","N":"Не обработан","TK":"Запросили ТКП",
+            "M":"Переговоры о встрече","S":"Качественный лид","F":"Не целевой"}
+    return dict(id=f"lead1:{i}",stage_id=code,stage=titles[code],semantic=semantic,ts="2026-11-01T"+at)
+
+
+def call(i=1, **more):
+    return dict(dict(ID=str(i),COMPLETED="Y",TYPE_ID="2",DIRECTION="2",
+                     START_TIME="2026-11-01T11:10:00+05:00",END_TIME="2026-11-01T11:10:00+05:00",
+                     RESPONSIBLE_ID="11",PROVIDER_ID="VOXIMPLANT_CALL",SUBJECT="do not retain this"),**more)
+
+
+def deal(i, **more):
+    return dict(dict(id=str(i),lead="1",owner="11",company="101",created="2026-11-12T10:00:00",won=False),**more)
+
+
+class Funnel(unittest.TestCase):
+    def setUp(self):
+        self.events=[move(2,"D","11:00:00"),move(3,"D","11:00:00"),
+                     move(10,"M","11:00:00"),move(12,"S","12:00:00","S")]
+        self.leads=[lead(1,status="Качественный лид",semantic="S"),lead(2,tags=["Инвестиции"]),
+                    lead(3,tags=[]),lead(4,author="8")]
+        self.cfg={"bitrix24":{"webhook":"https://example.test/rest/user/secret-value"}}
+
+    def calculate(self, **kw):
+        params=dict(leads=self.leads,uid="7",stages={"1":self.events,"2":[move(4,"D","10:30:00")]},
+                    touches={"1":[src.attempt(call())],"2":[]},deals=[deal(1),deal(2,won=True)],
+                    names={"11":"Менеджер","12":"Другой"},stamp="2026-12-18T12:10:00")
+        rows=m.enrich(**dict(params,**kw))
+        return m.summarize(rows,self.cfg)
+
+    def test_qualified_cohort_dedup_skips_and_conversions(self):
+        data=self.calculate()
+        self.assertEqual(data["steps"],dict(total=2,taken=1,meeting=1,request=0,created=2,won=1))
+        self.assertEqual((data["created_leads"],data["won_leads"]),(1,1))
+        self.assertEqual(data["created_pct"],50)
+        self.assertEqual(data["won_pct"],50)
+        self.assertEqual(data["no_touch"],0)
+        self.assertEqual(data["managers"][0]["seconds"],600)
+        self.assertEqual(next(r for r in data["rows"] if r["id"]=="1")["first"]["kind"],"Попытка звонка")
+        self.assertNotIn("secret-value",str(data))
+        self.assertNotIn("do not retain",str(data))
+
+    def test_direct_close_counts_as_taken_only_after_distribution(self):
+        d=self.calculate(stages={"1":[move(1,"D","10:30:00"),move(2,"S","12:00:00","S")],
+                                 "2":[move(3,"N","10:40:00"),move(4,"TK","11:50:00")]},
+                         deals=[],touches={"1":[],"2":[]})
+        self.assertEqual(d["steps"]["taken"],1)
+        self.assertEqual(d["steps"]["request"],1)
+        self.assertEqual(d["steps"]["won"],0)
+        self.assertEqual(d["no_touch"],1)
+
+    def test_contacts_before_distribution_after_closure_and_missing_data(self):
+        early=src.attempt(call(START_TIME="2026-11-01T10:15:00+05:00"))
+        late=src.attempt(call(START_TIME="2026-11-01T13:15:00+05:00"))
+        self.assertEqual(self.calculate(touches={"1":[early,late],"2":[]})["no_touch"],0)
+        self.assertEqual(self.calculate(touches={"1":[late],"2":[]})["no_touch"],1)
+        d=self.calculate(touches={"1":None,"2":[]})
+        self.assertEqual(d["no_touch"],0)
+        self.assertEqual(d["unknown_touch"],1)
+        self.assertEqual(d["managers"],[])
+
+    def test_first_attempt_by_previous_owner(self):
+        d=self.calculate(touches={"1":[src.attempt(call()),src.attempt(call(2,
+                 RESPONSIBLE_ID="12", START_TIME="2026-11-01T11:02:00+05:00"))],"2":[]})
+        self.assertEqual(d["managers"][0]["name"],"Другой")
+        self.assertEqual(d["managers"][0]["seconds"],120)
+        self.assertEqual(d["no_touch"],0)
+
+    def test_completed_attempts_only(self):
+        self.assertIsNotNone(src.attempt(call()))
+        self.assertIsNone(src.attempt(call(DIRECTION="1")))
+        self.assertIsNone(src.attempt(call(COMPLETED="N")))
+        self.assertIsNotNone(src.attempt(call(TYPE_ID="4",PROVIDER_ID="CRM_EMAIL")))
+        self.assertIsNone(src.attempt(call(TYPE_ID="4",PROVIDER_ID="CRM_EMAIL",DIRECTION="1")))
+        self.assertIsNone(src.attempt(call(TYPE_ID="6",PROVIDER_ID="CRM_TODO",SUBJECT="Назначить встречу")))
+
+    def test_missing_information_not_fictional_zero(self):
+        d=self.calculate(leads=[])
+        self.assertIsNone(d["won_pct"])
+        self.assertIsNone(d["created_pct"])
+        self.assertEqual(d["managers"],[])
+
+    def test_company_match_not_conversion_or_double_count(self):
+        result=self.calculate(deals=[deal(1,lead=None,won=True),deal(1,lead=None,won=True),
+                                     deal(2,lead=None,company="102"),deal(3,lead="9")])
+        self.assertEqual(result["steps"]["created"],0)
+        self.assertEqual(result["won_pct"],0)
+        self.assertEqual(result["unmatched"],1)
+
+    def test_exact_and_approximate_timers_are_never_combined(self):
+        self.assertEqual(self.calculate()["exact_managers"],[])
+        entries={"1":[dict(owner="11",at="2026-11-01T11:04:00",precision="second")]}
+        d=self.calculate(assignments=entries)
+        self.assertEqual(d["exact_managers"][0]["seconds"],360)
+        self.assertEqual(d["managers"][0]["seconds"],600)
+        entries["1"].append(dict(owner="12",at="2026-11-01T11:05:00"))
+        self.assertEqual(self.calculate(assignments=entries)["exact_managers"],[])

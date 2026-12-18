@@ -23,7 +23,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from .crm_links import employee_url, portal_origin
-from . import call_feedback, call_recheck, operations, operations_views
+from . import call_feedback, call_recheck, operations, operations_views, marketing
 from . import tender_followups, daily_calls
 from . import mail_credentials, workmail
 from . import supplier_directory
@@ -288,6 +288,7 @@ class App:
                                     if department_reports.enabled(me) and "workload" in visible_sections else [],
             "department_kpi": department_kpi,
             "metric_kinds": metric_kinds,
+            "marketing_funnel": "funnel" in visible_sections and marketing.author(self.config) is not None,
             "visible_sections": visible_sections + (["mail"] if own_mail else []),
             "mode": self.config.get("mode", "demo"),
             "payout_mode": self.rules.get("payout", {}).get("mode", "binary"),
@@ -1143,6 +1144,16 @@ class Handler(BaseHTTPRequestHandler):
                     return JsonResponse(app.overview(month))
                 if path == "/api/funnel":  # воронки сделок и лидов открыты всем, кто вошёл в дашборд
                     kind = q.get("kind") or "deals"
+                    if kind == "marketing":
+                        first, last = self.date_param(q.get("date_from")), self.date_param(q.get("date_to"))
+                        if first and last and first>last:
+                            raise BadRequest("Начало периода позже его конца")
+                        managers = [i for i in (q.get("manager") or "").split(",") if i]
+                        tag = (q.get("tag") or "").strip()
+                        if any(not re.fullmatch(r"[1-9][0-9]{0,15}",i) for i in managers) or len(tag)>120:
+                            raise BadRequest("Проверьте фильтр воронки")
+                        return JsonResponse(marketing.report(app.con,app.config,people=people,
+                            start=first or "",end=last or "",managers=managers,tag=tag))
                     if kind not in FUNNEL_KINDS:
                         raise BadRequest("Неизвестная воронка")
                     date_field = q.get("date_field") or "created"
@@ -1239,7 +1250,13 @@ class Handler(BaseHTTPRequestHandler):
                             return JsonResponse({"trend": trend})
                         trend = app.cached_report(("employee-trend", login, month), lambda: app.engine.trend(login, month))
                         return JsonResponse({"trend": trend})
-                    return JsonResponse(app.employee(login, month))
+                    result = app.employee(login, month)
+                    if (result.get("draft") and result["position"]=="marketing" and
+                            (is_mgr or login==me["login"])):
+                        trial = marketing.read_trial(app.con,app.config,login,month)
+                        if trial:
+                            result["marketing_trial"] = trial
+                    return JsonResponse(result)
                 if path == "/api/calls":  # звонки с записью: сотрудник — свои, администратор — любого или по сделке
                     # период «с … по …» (ГГГГ-ММ-ДД, любая граница может быть пустой); all=1 — всё время; без них — месяц
                     date_from, date_to = self.date_param(q.get("date_from")), self.date_param(q.get("date_to"))

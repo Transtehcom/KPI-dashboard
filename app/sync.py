@@ -336,6 +336,9 @@ def run(con, config, force_demo=False):
                         log += [f"{src} → {table}: {len(rows)}" for src, table, rows, _ in writes]
                         if b24 and any(table == "call_records" for _, table, _, _ in writes):
                             call_records.start_background(con, config)  # аудио — в фоне, после синхронизации
+                        if b24 and any(table == "fact_records" for _, table, _, _ in writes):
+                            from . import marketing
+                            marketing.start_refresh(con, config)
     finally:
         finished = dt.datetime.now().isoformat(timespec="seconds")
         with db_lock():
