@@ -2001,9 +2001,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       Object.entries(groups).map(([dep, list]) => `<div class="nav-group"><div class="eyebrow">${esc(dep)}</div>${list.map((e) => {
         const s = byLogin[e.login];
         return `<a href="#emp-${e.login}" class="nav-item ${state.view === "emp" && state.login === e.login ? "active" : ""}" data-login="${e.login}">
-          <span class="nm">${esc(e.name)}</span><span class="pct">${s?.trial_scores ? "пробно" : b.positions[e.position]?.draft ? "черновик" : s ? pct(s.share) : e.position ? "" : "—"}</span>
+          <span class="nm">${esc(e.name)}</span><span class="pct">${s?.trial_scores ? "пробно" : s?.draft || b.positions[e.position]?.draft ? "черновик" : s ? pct(s.share) : e.position ? "" : "—"}</span>
           <span class="role">${esc(e.position_title || "")}${e.position ? "" : `${e.position_title ? " · " : ""}KPI не назначен`}</span>
-          ${b.positions[e.position]?.draft ? "" : `<span class="mini"><i style="width:${s ? Math.min(100, s.share * 100) : 0}%"></i></span>`}</a>`;
+          ${s?.draft || b.positions[e.position]?.draft ? "" : `<span class="mini"><i style="width:${s ? Math.min(100, s.share * 100) : 0}%"></i></span>`}</a>`;
       }).join("")}</div>`).join("");
     side.querySelectorAll("[data-login]").forEach((a) => a.addEventListener("click", (ev) => { ev.preventDefault(); openEmp(a.dataset.login); }));
     side.querySelector("[data-team]").addEventListener("click", (ev) => { ev.preventDefault(); state.view = "team"; location.hash = "team"; load(); });
@@ -2055,7 +2055,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           if(filters.tags?.length)query.set("tag",filters.tags.join("|"));
           if(filters.managers?.length)query.set("manager",filters.managers.join(","));
           if(filters.department)query.set("department",filters.department);
-          const [module,report]=await Promise.all([import("/assets/marketing.js?v=3"),api("/api/funnel?"+query)]);
+          const [module,report]=await Promise.all([import("/assets/marketing.js?v=4"),api("/api/funnel?"+query)]);
           if(current())await paint(()=>module.funnel(main,report,filters,next=>{
             if(current()){state.marketingFilters=next;load()}
           }, {drawFunnel,periodHtml,bindPeriod,hbars,showReportSection}));
@@ -2086,9 +2086,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const who = state.boot.employees.find((e) => e.login === login);
       if (view === "team") renderTeam(sideCache[month]);
       else if (who && !who.position) renderNoKpi(who, isMgr);
-      else { const data = await api(`/api/employee?login=${encodeURIComponent(login)}&month=${month}`); if (current() && data.marketing_trial) {
-          const module=await import("/assets/marketing.js?v=3");
-          if(current())await paint(()=>renderEmp(module.trial(data)));
+      else { const data = await api(`/api/employee?login=${encodeURIComponent(login)}&month=${month}`); if (current() && (data.marketing_trial || data.marketing_evidence)) {
+          const module=await import("/assets/marketing.js?v=4");
+          if(current())await paint(()=>renderEmp(data.marketing_evidence ? module.liveCard(data) : module.trial(data)));
         } else if (current()) await paint(() => renderEmp(data)); }
       if (isMgr && view !== "team" && !sideCache[month] && current()) {
         api("/api/overview?month=" + month).then((overview) => {
@@ -2285,7 +2285,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         <div class="panel-b alerts">${alerts.slice(0, 8).map((a) => `<div class="alert ${a.level}"><span class="ic" aria-hidden="true">${a.level === "info" ? "i" : "!"}</span>
         <div><a href="#emp-${a.login}" data-login="${a.login}">${esc(a.name)}</a> — ${esc(a.text)}</div></div>`).join("")}
         ${alerts.length > 8 ? `<div class="muted small">и ещё ${alerts.length - 8}</div>` : ""}</div></section>` : ""}
-      ${ov.groups.filter(g => !state.boot.positions[g.position].draft || g.trial).map((g) => `<section class="panel">
+      ${ov.groups.filter(g => g.trial || (!state.boot.positions[g.position].draft && !g.employees.every(e => e.draft))).map((g) => `<section class="panel">
         <div class="panel-h"><div><div class="eyebrow">${esc(g.department)}</div><h2>${esc(g.title)}</h2></div>
           <span class="muted small">${g.trial ? "Пробный расчёт · без начислений" : `оклад ${rub(state.boot.positions[g.position].salary)} + KPI ${rub(state.boot.positions[g.position].kpi_bonus)}`}</span></div>
         <div class="scroll"><table class="matrix"><thead><tr><th>Сотрудник</th>
@@ -2365,7 +2365,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   function kpiReviewList(position, item) {
     const reviewedInCriteria = (position === "pm" && item.code === "operational_activity")
       || (position === "tender" && item.code === "base_development");
-    if (reviewedInCriteria || !item.review_rows?.length) return "";
+    if (reviewedInCriteria || (position === "marketing" && item.details?.lead_approval) || !item.review_rows?.length) return "";
     return `<details class="more" data-review-list><summary>Согласование записей · ${nf(item.review_rows.length)}</summary><div class="more-b"><input type="search" placeholder="Найти запись" aria-label="Поиск по записям KPI"><div data-review-page></div></div></details>`;
   }
 
@@ -2594,6 +2594,10 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   }
 
   function renderEmp(d) {
+    const numberOfRecords = n => {
+      const ending = new Intl.PluralRules("ru-RU").select(n);
+      return nf(n) + " " + (ending === "one" ? "запись" : ending === "few" ? "записи" : "записей");
+    };
     const restoreView = globalThis.DashboardUI?.keepView(document.getElementById("main"), "renderEmp") || (() => {});
     const main = document.getElementById("main");
     const save = (path, body) => api(path, body, [path,body.table,body.ref,body.field,body.emp,body.week,body.criterion].join("|"));
@@ -2613,7 +2617,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${draftNotes(i)}
             ${(i.components || []).map((c) => `<p class="small">${esc(c.name)} · <b>${fmtVal(c.fact, c.unit)}</b> · справочно</p>`).join("")}
             ${kpiExtra(i)}
-            ${i.details ? `<details class="more"><summary>Проверка поручений · ${i.details.rows.length} записей</summary><div class="more-b">
+            ${i.details ? `<details class="more"><summary>Проверка поручений · ${numberOfRecords(i.details.rows.length)}</summary><div class="more-b">
               ${i.details.rows.length ? `<div class="dt-wrap"><table class="dt"><thead><tr>${i.details.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>
                 ${i.details.rows.map((row, ri) => `<tr>${row.map((value, ci) => `<td>${detailCell(i.details, ri, ci, value, isMgr)}</td>`).join("")}</tr>`).join("")}
               </tbody></table></div>` : `<div class="muted small">Поручений за период нет в загруженных данных.</div>`}
@@ -2629,6 +2633,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       <div class="head"><div><div class="eyebrow">${esc(d.department)} · ${esc(d.position_title)}</div><h1>${crmLink(d.name, d.url)}</h1>
         <div class="sub">${mLabel(d.month)} · ${inProg ? `идёт ${d.working_days_elapsed}-й рабочий день из ${d.working_days}` : `${d.working_days} рабочих дней`}</div></div>
         ${isMgr ? `<button class="btn" type="button" id="backBtn">← Вся команда</button>` : kpiRulesButton()}</div>
+      ${d.marketing_evidence ? `<div class="trial-banner"><span>Данные Битрикс24 на ${esc(operationsMoment(d.marketing_evidence.asof))}. ${d.items.some(i=>i.status==="awaiting") ? "В сумму входят только оценённые показатели." : ""}</span>${b.marketing_funnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}</div>` : ""}
       ${trial?`<div class="trial-banner"><span><b>Пробный расчёт</b> · Данные Битрикс24 на ${esc(operationsMoment(d.marketing_trial.asof))}. На премию и итоги команды не влияет.</span>${b.marketing_funnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}</div>`:""}
       <section class="panel hero">
         <div><div class="eyebrow">${trial?"Показатели с расчётом":inProg ? "Начислено на сегодня" : "KPI к выплате"}</div>
@@ -2656,6 +2661,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             <div class="card-score"><div class="p">${i.pct == null ? "—" : pct(i.pct)}</div><div class="r">${trial?"норматив":rub(i.payout)}</div></div>
             <h3>${esc(i.title)}</h3><div class="tgt"><span class="chip ${st[1]}">${st[0]}</span> &nbsp;${esc(i.target_text)}</div></div>
           <div class="card-b">${i.components.map((c) => compRow(c, inProg, i.code) + (i.aggregation === "equal_mean" && !c.informative ? `<div class="muted small">Выполнение пункта: ${pct(c.pct == null ? null : Math.min(1, Math.max(0, c.pct)), 2)} · вклад в KPI: ${c.pct == null && !i.pay_known_components ? "—" : nf(Math.min(1, Math.max(0, c.pct ?? 0)) * 100 / criterionCount, 2) + " п. п."} из ${nf(100 / criterionCount, 2)}</div>` : "")).join("")}
+            ${i.marketingNote?`<div class="small muted">${esc(i.marketingNote)}</div>`:""}
             ${trial&&i.trialNote?`<div class="small muted">${esc(i.trialNote)}</div>`:""}
             ${i.followup_summary ? followupSummary(i.followup_summary) : ""}
             ${i.aggregation === "equal_mean" ? `<div class="muted small">Каждый критерий даёт ${nf(100 / criterionCount, 2)}% KPI. Выполнение каждого пункта: факт / норма, максимум 100%. Общий процент — среднее ${criterionCount} критериев, округлённое сначала до десятых, затем до целого (5 вверх). Выплата — от итогового процента.${i.pay_known_components ? " До загрузки данных по критерию его вклад равен 0. Выплата за известную часть начисляется." : ""}</div>` : ""}
@@ -2669,7 +2675,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${kpiExtra(i)}
           </div>
           ${kpiReviewList(d.position, i)}
-          <details class="more"><summary>${hasAudits ? "Общие правила KPI" : `Как считается и из чего${i.details && i.details.rows.length ? ` · ${i.details.rows.length} записей` : ""}`}</summary><div class="more-b">
+          <details class="more"><summary>${hasAudits ? "Общие правила KPI" : `Как считается и из чего${i.details && i.details.rows.length ? ` · ${numberOfRecords(i.details.rows.length)}` : ""}`}</summary><div class="more-b">
             <div class="desc">${esc(i.description)}</div>
             ${i.funnel ? `<div><div class="eyebrow" style="margin-bottom:6px">${esc(i.funnel.title)}</div><div class="funnel">${(() => { const mx = Math.max(1, ...i.funnel.steps.map((s) => s[1])); return i.funnel.steps.map((s) => `<div class="row"><span>${esc(s[0])}</span><div class="fb" style="width:${Math.max(1, (s[1] / mx) * 100)}%"></div><b>${nf(s[1])}</b></div>`).join(""); })()}</div></div>` : ""}
             ${hasAudits ? `<div class="muted small">Нажмите на название звонков, встреч или КП выше: там все загруженные записи, условия и объяснения.</div>` : i.details && i.details.rows.length ? `<div class="dt-wrap"><table class="dt"><thead><tr>${i.details.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>

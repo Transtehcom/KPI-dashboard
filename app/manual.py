@@ -11,7 +11,8 @@ import math
 from .supply_delivery import delivery_groups, delivery_key, delivery_overrides, delivery_deviation
 from .supply_purchases import qualifying_purchase_groups
 
-MONTH_CRITERIA = {"docs": "supply", "cargo_safety": "logistics"}
+MONTH_CRITERIA = {"docs": "supply", "cargo_safety": "logistics",
+                  "marketing_crm": "marketing", "marketing_materials": "marketing"}
 
 
 def set_month_score(con, emp, month, criterion, score, comment, author):
@@ -22,6 +23,8 @@ def set_month_score(con, emp, month, criterion, score, comment, author):
     if score is None:
         con.execute("DELETE FROM monthly_scores WHERE emp=? AND month=? AND criterion=?", (emp,month,criterion))
         return
+    if isinstance(score, bool):
+        raise ValueError("Оценка должна быть числом от 0 до 100")
     value = float(score)
     if not math.isfinite(value) or not 0 <= value <= 100:
         raise ValueError("Оценка должна быть от 0 до 100")

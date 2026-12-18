@@ -1263,13 +1263,23 @@ class Handler(BaseHTTPRequestHandler):
                         trend = app.cached_report(("employee-trend", login, month), lambda: app.engine.trend(login, month))
                         return JsonResponse({"trend": trend})
                     result = app.employee(login, month)
-                    if (result.get("draft") and result["position"]=="marketing" and
-                            (is_mgr or login==me["login"])):
-                        trial = marketing.read_trial(app.con,app.config,login,month)
-                        if trial:
-                            result["marketing_trial"] = trial
-                            result["marketing_scores"] = marketing.indicators(trial)
-                            result["marketing_trend"] = marketing.trend(app.con, app.config, login)
+                    if result.get("position") == "marketing":
+                        if is_mgr or login == me["login"]:
+                            evidence = marketing.read_snapshot(app.con, app.config, login, month)
+                            if evidence and result["draft"]:
+                                result["marketing_trial"] = evidence
+                                result["marketing_scores"] = marketing.indicators(evidence)
+                                result["marketing_trend"] = marketing.trend(
+                                    app.con, app.config, login,
+                                    before=app.rules["positions"]["marketing"].get("active_from"))
+                            elif evidence and not result["absent"]:
+                                result["marketing_evidence"] = {k: v for k, v in evidence.items()
+                                                                if k in ("month", "asof", "cutoff", "items")}
+                        else:
+                            # Department access covers scores. Keep CRM records and comments private.
+                            for item in result["items"]:
+                                item.pop("review_rows", None)
+                                item.pop("manual", None)
                     return JsonResponse(result)
                 if path == "/api/calls":  # звонки с записью: сотрудник — свои, администратор — любого или по сделке
                     # период «с … по …» (ГГГГ-ММ-ДД, любая граница может быть пустой); all=1 — всё время; без них — месяц
@@ -1503,6 +1513,11 @@ class Handler(BaseHTTPRequestHandler):
                     criterion = b.get("criterion")
                     if not isinstance(criterion, str) or manual.MONTH_CRITERIA.get(criterion) != app.engine.employee(emp).get("position"):
                         raise BadRequest("Этот критерий недоступен для должности сотрудника")
+                    if manual.MONTH_CRITERIA[criterion] == "marketing":
+                        card = app.engine.compute(emp, month)
+                        if "score" not in b or not any(criterion in item.get("manual", {}).get("criteria", [])
+                                                       for item in card["items"]):
+                            raise BadRequest("Нет доступной оценки маркетолога за этот месяц")
                     try:
                         with db_lock():
                             manual.set_month_score(app.con,emp,month,b.get("criterion"),b.get("score"),b.get("comment"),me["login"])
@@ -1514,7 +1529,8 @@ class Handler(BaseHTTPRequestHandler):
                     score = b.get("score")
                     if score is not None:
                         score = self.number_param(score, 0, 100)
-                    if b.get("criterion") not in CRITERIA_TITLES:
+                    if (b.get("criterion") not in CRITERIA_TITLES or
+                            manual.MONTH_CRITERIA.get(b.get("criterion")) == "marketing"):
                         raise BadRequest("Неизвестный критерий оценки")
                     self.employee_param(b.get("emp"))
                     self.week_param(b.get("week"))

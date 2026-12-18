@@ -43,5 +43,22 @@ assert.equal(card.items[0].components[0].fact,25);
 assert.equal(card.items[0].components[0].target,50);
 assert.equal(src.items[0].pct,null);
 assert.equal(src.items[0].payout,0);
-assert.ok(html.includes("renderEmp(module.trial(data))"));
+assert.ok(html.includes("module.liveCard(data) : module.trial(data)"));
+const review={kind:"leads",ref:"35",value:0,auto:true,counted:false};
+const paidCard=ctx.liveCard({draft:false,payout:0,marketing_evidence:{items:{
+  marketing_companies:{candidates:1,goal:50,rows:[{id:"35",strict:"review",reason:"review",stage:"Новый"}]},
+  marketing_materials:{rows:[],due:0,ontime:0}
+}},items:[
+  {code:"marketing_companies",pct:0,status:"progress_fail",payout:0,review_rows:[review],components:[{fact:0}]},
+  {code:"marketing_materials",pct:null,status:"awaiting",payout:0,manual:{period:"month"},components:[]}
+]});
+assert.equal(paidCard.trialMode,undefined);
+assert.equal(paidCard.items[0].pct,0);
+assert.equal(paidCard.items[0].status,"progress_fail");
+assert.equal(paidCard.items[0].components[0].fact,0);
+assert.equal(paidCard.items[0].details.lead_approval.rows[0],review);
+assert.equal(paidCard.items[0].details.rows[0].at(-2),"Нет");
+assert.equal(paidCard.items[1].status,"awaiting");
+assert.equal(paidCard.items[1].manual.period,"month");
+assert.doesNotMatch(JSON.stringify(paidCard),/Пробн|Черновик|Начисление отключено/);
 console.log("Shared charts, funnel views, trial card projection, missing data and escaping: OK");

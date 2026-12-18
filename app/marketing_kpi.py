@@ -1,4 +1,4 @@
-"""Preliminary evidence only. No assignment of KPI scores, penalties or payouts."""
+"""Monthly Bitrix24 evidence. The KPI engine applies the payout rules and manager decisions."""
 from collections import defaultdict
 import datetime as dt
 import json
@@ -184,7 +184,7 @@ def _tasks(v, uid, month, end, cfg):
 
 
 def build(con, cfg, person, month, evidence, people):
-    """Report facts for a draft card. This module never writes into the KPI engine."""
+    """Build the marketing facts for one month without persisting an award or a decision."""
     from .marketing_source import individual
     uid=person["b24_user_id"]
     v=evidence
@@ -192,7 +192,7 @@ def build(con, cfg, person, month, evidence, people):
         raise ValueError("Автор не совпадает с профилем маркетолога")
     asof=v["leads"]["stamp"][:19]
     end=min(asof,common.month_bounds(month)[1].isoformat()+"T23:59:59")
-    data=dict(month=month,asof=asof,cutoff=end,preliminary=True,items={})
+    data=dict(month=month,asof=asof,cutoff=end,items={})
     companies=v["companies"]["rows"]
     for key,investment,goal in (("marketing_companies",False,50),("marketing_investments",True,10)):
         leads=v["leads"]["leads"]

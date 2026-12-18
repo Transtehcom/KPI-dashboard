@@ -5,7 +5,7 @@ const html = fs.readFileSync('web/index.html', 'utf8');
 const source = html.slice(html.indexOf('  function renderEmp(d) {'), html.indexOf('    const zeroed = d.zero_all.length')) + '}';
 const main = {innerHTML:'',querySelectorAll:()=>[]};
 const context = {state:{boot:{me:{role:'employee'}}}, document:{getElementById:id=>id==='main'?main:null},
-  esc:value=>String(value??'').replaceAll('<','&lt;'), mLabel:value=>value,
+  esc:value=>String(value??'').replaceAll('<','&lt;'), mLabel:value=>value,nf:String,
   crmLink:label=>label, fmtVal:value=>value==null?'—':value*100+'%'};
 vm.createContext(context);
 vm.runInContext(html.slice(html.indexOf('  function kpiRulesButton('), html.indexOf('  function showRules(')), context);
@@ -17,7 +17,7 @@ context.renderEmp({draft:true, department:'Логистика',position_title:'�
     components:[{name:'Поручения со статусом и четырьмя датами',fact:.5,unit:'%'}],
     extra:[{label:'Полностью заполнены',value:'1 из 2'}],
     details:{columns:['Поручение','Не заполнено'],rows:[['ЦБ-00000176','ДОП, ДПП, ДОФ, ДФП']]}}]});
-for (const text of ['50%','справочно','1 из 2','Проверка поручений · 1 записей','ЦБ-00000176','ДОП, ДПП, ДОФ, ДФП']) {
+for (const text of ['50%','справочно','1 из 2','Проверка поручений · 1 запись','ЦБ-00000176','ДОП, ДПП, ДОФ, ДФП']) {
   assert.ok(main.innerHTML.includes(text), text);
 }
 assert.ok(main.innerHTML.includes('начисление премии отключено'));
@@ -27,7 +27,8 @@ console.log('Logistics draft shows the source criterion and missing fields in re
 
 // The same draft view must work before and after the administrator assigns the role.
 const rules = JSON.parse(fs.readFileSync("kpi_rules.json", "utf8"));
-for (const role of ["hr", "marketing"]) {
+assert.ok(!context.draftProfiles(rules.positions, []).includes('data-kpi-draft="marketing"'));
+for (const role of ["hr"]) {
   const pos = rules.positions[role];
   assert.ok(context.draftProfiles(rules.positions, []).includes('data-kpi-draft="' + role + '"'));
   context.renderEmp({ ...pos, name:"Профиль", position_title:pos.title, month:"2026-12" });
@@ -35,7 +36,7 @@ for (const role of ["hr", "marketing"]) {
   assert.equal((main.innerHTML.match(/class="draft-questions"/g) || []).length, 6);
   assert.equal((main.innerHTML.match(/class="draft-sources"/g) || []).length, 6);
   assert.ok(!/₽|<input|Проверка поручений/.test(main.innerHTML));
-  if (role === "hr") assert.ok(!/ЗУП|1С/.test(main.innerHTML));
+  assert.ok(!/ЗУП|1С/.test(main.innerHTML));
 }
 assert.ok(!context.draftProfiles({ pm:rules.positions.pm }, []));
 assert.match(context.draftNotes({draft_notes:{gap:"<test>",source:"",manual:"",questions:[]}}), /&lt;test>/);

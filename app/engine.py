@@ -22,7 +22,9 @@ SRC_INPUT = "1С + ввод руководителя"  # данные из 1С, 
 SRC_HAND = "Ввод руководителя"  # записи, которые руководитель вносит в дашборде (штрафы)
 REJECTED = "Отклонён"  # статус тендера 1С для KPI «Операционная дисциплина и качество подачи»
 CRITERIA_TITLES = {"docs": "Документооборот", "tasks": "Задачи в Битрикс24", "quality": "Качество документации",
-                   "cargo_safety": "Сохранность груза и рекламации"}
+                   "cargo_safety": "Сохранность груза и рекламации",
+                   "marketing_crm": "Контроль CRM и выполнение плана",
+                   "marketing_materials": "Доля принятого плана"}
 EPS = 1e-9
 
 
@@ -402,6 +404,84 @@ class Engine:
     # ------------------------------------------------------------------ calculators
     def _record_review(self, e, ctx, code, kind):
         return RecordReview(self.con, e["login"], ctx["first"].strftime("%Y-%m"), code, kind)
+
+    def _marketing_facts(self, employee, ctx, code):
+        # One consistent snapshot per calculation. Never look up other authors by name.
+        if "marketing" not in ctx:
+            from .marketing import read_snapshot
+            ctx["marketing"] = read_snapshot(self.con, self.config, employee["login"], ctx["month"])
+        snapshot = ctx["marketing"]
+        return snapshot["items"].get(code) if snapshot else None
+
+    def _marketing_leads(self, employee, ctx, params, code, label):
+        evidence = self._marketing_facts(employee, ctx, code)
+        goal = params["target"]
+        count, reviews = None, []
+        if evidence is not None and isinstance(evidence.get("rows"), list):
+            review = self._record_review(employee, ctx, code, "leads")
+            count = 0
+            seen = set()
+            for row in evidence["rows"]:
+                lead, company = str(row["id"]), str(row.get("company") or "")
+                chosen = review.apply(lead, "№ " + lead + " · " + str(row.get("stage") or ""),
+                                      row["strict"] == "review")
+                # A manager can validate a second project, but not count one company twice.
+                identity = company if code == "marketing_companies" and company else "lead:" + lead
+                duplicate = bool(chosen and identity in seen)
+                counted = bool(chosen and not duplicate)
+                if counted:
+                    seen.add(identity)
+                    count += 1
+                review.rows[-1].update(counted=counted, duplicate=duplicate)
+            reviews = review.rows
+        return {"components": [comp(label, count, goal, source=SRC_B24, pace=self._pace(ctx, goal))],
+                "review_rows": reviews}
+
+    def calc_marketing_companies(self, employee, ctx, params):
+        return self._marketing_leads(employee, ctx, params, "marketing_companies", "Зачтено компаний")
+
+    def calc_marketing_investments(self, employee, ctx, params):
+        return self._marketing_leads(employee, ctx, params, "marketing_investments", "Зачтено инвестпроектов")
+
+    def calc_marketing_inbound(self, employee, ctx, params):
+        queue = self._marketing_facts(employee, ctx, "marketing_inbound")
+        overdue = None
+        if queue and (queue["overdue"] or (queue["recent"] and not queue["unknown"])):
+            overdue = len(queue["overdue"])
+        return {"components": [comp("Просрочено вне отдела продаж", overdue, params["target"],
+                                    op="<=", source=SRC_B24)]}
+
+    def _marketing_review(self, employee, ctx, params, code):
+        from .marketing import author
+        owner = author(self.config)
+        can_score = bool(owner and owner["login"] == employee["login"] and not ctx["future"])
+        rows = self.q("SELECT score,comment FROM monthly_scores WHERE emp=? AND month=? AND criterion=?",
+                      employee["login"], ctx["month"], code) if can_score else []
+        score = rows[0] if rows else {"score": None, "comment": ""}
+        value = score["score"] / 100 if score["score"] is not None else None
+        result = {"components": [comp(CRITERIA_TITLES[code], value, params["target"], "%",
+                                       source=SRC_MAN if can_score else SRC_B24)]}
+        if can_score:
+            result["manual"] = {"period": "month", "month": ctx["month"], "criteria": [code],
+                                "scores": {code: score}}
+        return result
+
+    def calc_marketing_crm(self, employee, ctx, params):
+        result = self._marketing_review(employee, ctx, params, "marketing_crm")
+        info = self._marketing_facts(employee, ctx, "marketing_crm")
+        if info and info["audit"].get("total"):
+            total = info["audit"]["total"]
+            result["components"].append(comp("Карточки без замечаний", total-len(info["issues"]), total,
+                                             source=SRC_B24, informative=True))
+        return result
+
+    def calc_marketing_materials(self, employee, ctx, params):
+        return self._marketing_review(employee, ctx, params, "marketing_materials")
+
+    def calc_marketing_discipline(self, employee, ctx, params):
+        tasks = self._marketing_facts(employee, ctx, "marketing_discipline")
+        rate = tasks["ontime"] / tasks["due"] if tasks and tasks["due"] else None
+        return {"components": [comp("Задачи, закрытые в срок", rate, params["target"], "%", source=SRC_B24)]}
 
     def calc_logistics_delivery(self, e, ctx, p):
         from .supply_delivery import delivery_deviation
@@ -1713,9 +1793,12 @@ class Engine:
         pos = self.rules["positions"][e["position"]]
         ctx = self._ctx(month)
         payout_cfg = self.rules.get("payout", {})
-        draft = bool(pos.get("draft"))
-        bonus = pos["kpi_bonus"] or 0
+        before_launch = month < (pos.get("active_from") or "")
+        draft = before_launch or bool(pos.get("draft"))
+        bonus = 0 if before_launch else (pos["kpi_bonus"] or 0)
         issues = list(pos.get("setup_issues") or [])
+        if before_launch:
+            issues = [f"Начисления действуют с {pos['active_from']}. За этот период премия не начисляется."]
         items, zero_all, warnings = [], [], [] if draft else issues[:1]
         absence = self._absence(e, ctx)
         absent = ctx["wd"] > 0 and absence["days"] >= ctx["wd"]  # весь месяц не работал: KPI не считается
@@ -1786,7 +1869,7 @@ class Engine:
             total = 0
         return {
             "login": login, "name": e["name"], "url": employee_url(self.config,login), "position": e["position"], "position_title": pos["title"],
-            "department": pos["department"], "salary": pos["salary"] or 0, "kpi_bonus": bonus, "month": month,
+            "department": pos["department"], "salary": 0 if before_launch else (pos["salary"] or 0), "kpi_bonus": bonus, "month": month,
             "draft": draft, "setup_issues": issues,
             "working_days": ctx["wd"], "working_days_elapsed": ctx["wd_elapsed"], "in_progress": ctx["in_progress"],
             "payout_mode": payout_cfg.get("mode", "binary"),

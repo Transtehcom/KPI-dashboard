@@ -1,4 +1,4 @@
-"""Read-only HR and marketing regulations with no impact on the existing KPI results."""
+"""HR remains a draft. Marketing has a separate source and an effective month."""
 import unittest
 from app import employees
 from app.common import connect, db_lock, load_rules
@@ -18,7 +18,7 @@ class DraftProfileTest(unittest.TestCase):
         app.engine = Engine(app.con, app.rules, app.config)
 
     def test_six_unscored_items_with_sources_gaps_and_questions(self):
-        for role, weights in (("hr", [20, 20, 20, 20, 10, 10]), ("marketing", [25, 20, 15, 15, 15, 10])):
+        for role, weights in (("hr", [20, 20, 20, 20, 10, 10]),):
             with self.subTest(role=role):
                 profile = self.app.rules["positions"][role]
                 self.assertTrue(profile["draft"])
@@ -47,17 +47,20 @@ class DraftProfileTest(unittest.TestCase):
         app = self.app
         before = app.engine.overview("2026-12")
         options = {p["key"] for p in employees.listing(app.con, app.rules)["positions"] if p['draft']}
-        self.assertTrue({"hr","marketing"} <= options)
+        self.assertIn("hr", options)
+        self.assertNotIn("marketing", options)
         self.assertTrue(options <= set(app.bootstrap(app.user("boss"))["positions"]))
         self.assertFalse(options & set(app.bootstrap(app.user("seller"))["positions"]))
-        for role in ("hr","marketing"):
-            app.config["employees"].append(dict(login=role,name=role,role="employee",position=role,visible=True))
+        app.config["employees"].append(dict(login="hr", name="HR", role="employee", position="hr", visible=True))
         after = app.engine.overview("2026-12")
         self.assertEqual(before["totals"], after["totals"])
         self.assertEqual(before["alerts"], after["alerts"])
-        self.assertEqual({g["position"] for g in after["groups"]}, {"pm","hr","marketing"})
+        self.assertEqual({g["position"] for g in after["groups"]}, {"pm","hr"})
+        app.config["employees"].append(dict(login="mk", name="Marketing", role="employee", position="marketing", visible=True))
+        self.assertEqual(app.engine.overview("2026-11")["totals"]["fund"], before["totals"]["fund"])
+        self.assertEqual(app.engine.overview("2026-12")["totals"]["fund"], before["totals"]["fund"] + 10000)
 
-    def test_assignment_does_not_enrol_drafts_in_live_kpi_import(self):
+    def test_hr_and_marketing_are_not_enrolled_in_sales_import(self):
         from unittest.mock import patch
         from app import sync
 

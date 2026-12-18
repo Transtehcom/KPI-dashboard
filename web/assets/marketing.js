@@ -257,18 +257,22 @@ export function funnel(container,data,filters,change,ui){
   drill(root,groups,filters,ui.showReportSection);
 }
 
-// Read-only view model. Real amounts and the draft status stay unchanged on the server.
-export function trial(d) {
-  const snapshot=d.marketing_trial;
+// Only historical trial cards need client-side indicators. Live scores always come from Engine.
+export function trial(d) { return marketingCard(d, false); }
+export function liveCard(d) { return marketingCard(d, true); }
+
+function marketingCard(d, live) {
+  const snapshot = live ? d.marketing_evidence : d.marketing_trial;
   const fields={name:'наименование',company_type:'тип компании',source:'источник',website:'сайт',contacts:'контакты',industry:'отрасль',region:'регион',inn:'ИНН',format:'формат названия',duplicate:'возможный дубль'};
   const reasons={non_target:'Не целевой',conflict:'Противоречие в связях',no_link:'Нет компании',unavailable:'Компания недоступна',
     unknown_date:'Неизвестна дата компании',after:'Компания создана позже',old:'Компания старше 5 дней',field_issues:'Заполнены не все поля',
-    review:'На проверку',outside:'Комментарий в другом месяце',no_note:'Нет комментария автора',
+    review:live?'Прошли автоматическую проверку':'На проверку',outside:'Комментарий в другом месяце',no_note:'Нет комментария автора',
     repeat:'Компания уже учтена',project_repeat:'Возможный повтор проекта'};
   const states={ok:'В срок',late:'С опозданием',open:'Не закрыта',future:'Срок впереди'};
   const namesOf=values=>(values||[]).map(k=>fields[k]||k).join(', ');
   const items=d.items.map(item=>{
     const v=snapshot.items[item.code],score=d.marketing_scores?.[item.code]??null;
+    if (live && !v) return item;
     const components=[],extra=[];
     let notes=[],details=null;
     const component=(name,fact,target,unit='',more={})=>components.push({name,source:'Битрикс24',fact,target,unit,pct:score,...more});
@@ -283,16 +287,34 @@ export function trial(d) {
         const projects=item.code==='marketing_investments';
         component(projects?'Проекты по формальным условиям':'Компании по формальным условиям',v.candidates,v.goal);
         const info=r=>({label:'Лид № '+r.id+' · '+date(r.created)+' · '+r.stage+' · '+reasons[r.strict]+(r.missing?.length?' · '+namesOf(r.missing):''),url:r.url});
+        const signals=r=>[r.own?'Комментарий есть':'',
+          r.signal?(projects?'Упомянут проект':'Указан возможный интерес'):'',
+          r.risk_note?'Упомянута проверка рисков':'', r.company_note?'Есть запись в компании':''];
         group('Все лиды автора',v.rows,info);
         group('После исключения нецелевых',v.rows.filter(r=>r.reason!=='non_target'),info);
+        const decisions = new Map((item.review_rows || []).map(r => [String(r.ref), r]));
+        const decision = row => decisions.get(String(row.id));
+        if (live) {
+          group('Засчитано в KPI', v.rows.filter(r => decision(r)?.counted), info);
+          group('Не засчитано в KPI', v.rows.filter(r => !decision(r)?.counted), info);
+        }
         for(const [code,label] of Object.entries(reasons)){
           const members=v.rows.filter(r=>r.strict===code);
           if(members.length)group(label,members,info);
         }
         details={columns:['Лид','Создан','Этап','Компания','Дата компании','Проверка','Уточнить'],
           rows:v.rows.map(r=>['№ '+r.id,date(r.created),r.stage,r.company?'№ '+r.company:'—',date(r.co_created),reasons[r.strict],
-            [namesOf(r.missing),r.own?'Комментарий есть':'',r.company_note?'Есть запись в компании':''].filter(Boolean).join(' · ')||'—']),
+            [namesOf(r.missing),...signals(r)].filter(Boolean).join(' · ')||'—']),
           links:v.rows.map(r=>[r.url,null,null,r.company_url])};
+        if (live && v.rows.length && v.rows.every(r => decision(r))) {
+          details.columns.push('В расчёте', 'Решение');
+          details.lead_approval = {column:details.columns.length - 1, rows:v.rows.map(decision)};
+          details.rows.forEach((row,index) => {
+            const entry = decision(v.rows[index]);
+            const status = entry.excluded ? 'Исключён' : entry.duplicate ? 'Уже учтено' : entry.counted ? 'Да' : 'Нет';
+            row.push(status, '');
+          });
+        }
         notes=[projects?'Лиды с тегом «Инвестиции». Содержание комментария и повторные проекты требуют проверки.':
           'Лиды без тега «Инвестиции». Компания создана не более чем за пять суток до лида и учитывается один раз за месяц. Интерес и проверку рисков в Checko подтверждают отдельно.',
           'Учитываются автор, поля компании и комментарий в месяце создания. Проигрыш «Не целевой» исключён.'];
@@ -335,9 +357,19 @@ export function trial(d) {
           ['В срок закрыто '+v.ontime+' из '+v.due+' задач. Выполнение норматива равно доле закрытых в срок задач, делённой на 95%. Будущие сроки исключены.'];
       }
     }
+    if (live) {
+      let marketingNote;
+      if (item.code==='marketing_companies') marketingNote='Автоматически проверены поля и наличие комментария. Интерес и риски в Checko требуют проверки.';
+      if (item.code==='marketing_investments') marketingNote='Для повторного проекта по одной компании требуется решение руководителя.';
+      if (item.code==='marketing_inbound') marketingNote='Очередь на '+date(v.asof)+'. День создания в срок не входит.';
+      if (item.code==='marketing_crm') marketingNote='Проверка всей базы на '+date(v.audit_date)+'. Статистика карточек показана справочно.';
+      if (item.code==='marketing_materials') marketingNote='При приёмке 90% плана и выше начисляется вся сумма за этот KPI.';
+      if (item.code==='marketing_discipline') marketingNote='В срок закрыто '+v.ontime+' из '+v.due+' задач. Будущие сроки исключены.';
+      return {...item, extra, details, marketingNote};
+    }
     const status=score==null?'nodata':score>=1?'met':d.in_progress?'progress_fail':score>=.8?'close':'fail';
     return {...item,pct:score,components,extra,details,status,
       description:notes.join(' ')||'Нет подтверждённых данных за этот месяц.', trialNote:notes[0]||''};
   });
-  return {...d,items,trialMode:true};
+  return live ? {...d, items} : {...d,items,trialMode:true};
 }

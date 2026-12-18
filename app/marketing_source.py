@@ -1,4 +1,4 @@
-"""Read-only Bitrix24 source for the isolated marketing trial, with no raw contact text in reports."""
+"""Read-only Bitrix24 source for marketing. Reports do not store raw contact text."""
 import collections
 import datetime as dt
 import html

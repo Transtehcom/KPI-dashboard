@@ -58,9 +58,10 @@ def run(con, config, force_demo=False):
             counts = demo.generate(con, config)
             log.append("Демо-данные: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
         else:
-            # Черновики видны в карточках, но не расширяют список сотрудников для выгрузок KPI.
+            # Marketing uses its own B24 reader. Do not enrol it in the sales/1C imports.
             emps = [e for e in config["employees"] if e.get("position")
-                    and not rules["positions"].get(e["position"], {}).get("draft")]
+                    and not rules["positions"].get(e["position"], {}).get("draft")
+                    and not rules["positions"].get(e["position"], {}).get("separate_import")]
             logins = [e["login"] for e in emps]
             months = config.get("sync", {}).get("months_back", 6)
             date_from = month_bounds(month_add(current_month(), -months))[0]

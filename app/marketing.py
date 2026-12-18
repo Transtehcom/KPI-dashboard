@@ -174,14 +174,16 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
 def save(con, person, months, stamp):
     """Replace only the selected author's complete monthly snapshots."""
     payloads=[]
-    for month, (funnel, trial) in months.items():
-        if not re.fullmatch(r"\d{4}-\d{2}",month) or trial["month"] != month or not trial["preliminary"]:
-            raise ValueError("Неверный месяц пробного расчёта")
+    for month, (funnel, evidence) in months.items():
+        if (not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month) or evidence.get("month") != month
+                or not isinstance(evidence.get("items"), dict)):
+            raise ValueError("Некорректный отчёт маркетолога за месяц")
         if any(not x["tags"] or x["created"][:7]!=month for x in funnel):
             raise ValueError("Состав воронки не совпадает с периодом")
         def encode(data):
             return json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False)
-        payloads.append((person["login"],str(person["b24_user_id"]),month,stamp,encode(funnel),encode(trial)))
+        # Keep the existing SQLite column for backwards-compatible reads and rollback.
+        payloads.append((person["login"],str(person["b24_user_id"]),month,stamp,encode(funnel),encode(evidence)))
     with common.db_lock(), con:
         con.executemany("""INSERT INTO marketing_months(login,author,month,updated,funnel,trial)
             VALUES(?,?,?,?,?,?) ON CONFLICT(login,author,month) DO UPDATE SET
@@ -189,14 +191,24 @@ def save(con, person, months, stamp):
             WHERE excluded.updated>=marketing_months.updated""",payloads)
 
 
-def read_trial(con, config, login, month):
+def read_snapshot(con, config, login, month):
+    """Read the author's evidence for exactly one month, including pre-launch snapshots."""
     who=author(config)
     if not who or who["login"]!=login:
         return None
     item=con.execute("""SELECT trial FROM marketing_months
                           WHERE login=? AND author=? AND month=?""",
                      (login,str(who["b24_user_id"]),month)).fetchone()
-    return json.loads(item[0]) if item else None
+    if not item:
+        return None
+    data = json.loads(item[0])
+    if data.get("month") != month or not isinstance(data.get("items"), dict):
+        return None
+    return data
+
+
+# The original pre-launch cards and the live calculation use the same local evidence.
+read_trial = read_snapshot
 
 
 def report(con, config, *, start="", end="", tag="", managers=None, people=None, department=None):
@@ -310,7 +322,7 @@ def start_refresh(con, config):
             with closing(sqlite3.connect(Path(filename).resolve().as_uri()+"?mode=rw",uri=True,timeout=25)) as data:
                 data.row_factory=sqlite3.Row
                 refresh(data,cfg)
-            print("Маркетинг · предварительные показатели обновлены",flush=True)
+            print("Маркетинг · показатели обновлены",flush=True)
         except Exception as exc:
             print("Маркетинг · сохранён предыдущий отчёт",type(exc).__name__,flush=True)
         finally:
@@ -323,7 +335,7 @@ def start_refresh(con, config):
 
 
 def indicators(trial):
-    """Ratios for the read-only marketing display. Never used by the payroll engine."""
+    """Ratios for pre-launch months only. Live results come from the standard engine."""
     items=trial.get("items") or {}
     scores={}
     for code in ("marketing_companies", "marketing_investments"):
@@ -344,14 +356,15 @@ def indicators(trial):
     return scores
 
 
-def trend(con, config, login):
-    """Only summary values leave this endpoint. Source lists stay on the selected month."""
+def trend(con, config, login, *, before=None):
+    """Keep live months (including manual corrections) out of historical trial charts."""
     who=author(config)
     if not who or who["login"]!=login:
         return []
     rows=con.execute("""SELECT month, trial FROM marketing_months
                        WHERE login=? AND author=? ORDER BY month""",(login,str(who["b24_user_id"])))
-    return [{"month":r[0],"scores":indicators(json.loads(r[1]))} for r in rows]
+    return [{"month":r[0],"scores":indicators(json.loads(r[1]))}
+            for r in rows if not before or r[0] < before]
 
 
 def with_trial_overview(con, config, result):
