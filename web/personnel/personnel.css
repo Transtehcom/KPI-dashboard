@@ -120,3 +120,13 @@
 .personnel [data-hh="forget"]{color:var(--fg-2);margin-inline-start:auto}
 .personnel [data-hh="forget"]:hover{color:#bc3445}
 @media print{.personnel .hh-keys,.personnel .hh-remember{display:none!important}}
+
+.personnel .hh-auto-badge{display:inline-flex;align-items:center;gap:7px;letter-spacing:0;font:600 12px var(--body,Montserrat,sans-serif);color:var(--fg-2)}
+.personnel .hh-auto-badge::before{content:'';width:8px;height:8px;border-radius:50%;background:currentColor}
+.personnel .hh-auto-badge.on{color:#168663}
+.personnel .hh-auto-badge.warn{color:#a9600e}
+:root[data-theme="dark"] .personnel .hh-auto-badge.on{color:#56d8ba}
+:root[data-theme="dark"] .personnel .hh-auto-badge.warn{color:#ffc270}
+.personnel .hh-auto-times{display:flex;align-items:baseline;gap:8px 26px;flex-wrap:wrap;border-block:1px solid var(--line);padding-block:12px}
+.personnel .hh-auto-times b{white-space:nowrap;font-variant-numeric:tabular-nums;margin-left:6px}
+.personnel [data-hh="hourly-now"]:disabled{opacity:.55}

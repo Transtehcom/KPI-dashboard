@@ -1,4 +1,4 @@
-"""Windows protection for application settings. No user passwords or OAuth grants."""
+"""Per-user Windows protection. Application settings and optional hourly grant are separate."""
 import ctypes
 from ctypes import wintypes
 import json
@@ -44,17 +44,30 @@ def _dpapi(payload, *, decrypt=False):
             release(out.data)
 
 
-def _save(values):
-    protected = _dpapi(json.dumps(values).encode("utf-8"))
-    target = path()
+def hourly_path():
+    return path().with_name("statistics-hourly-v1.dpapi")
+
+
+def write_protected(target, values):
+    protected = _dpapi(json.dumps(values, allow_nan=False).encode("utf-8"))
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
-        pending = Path(tmp.name)
+    pending = None
     try:
-        pending.write_bytes(protected)
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+            pending = Path(tmp.name)
+            tmp.write(protected)
+            tmp.flush()
+            os.fsync(tmp.fileno())
         os.replace(pending, target)
     finally:
-        pending.unlink(missing_ok=True)
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
+def read_protected(target):
+    if target.stat().st_size > 32768:
+        raise ValueError("Invalid encrypted settings size")
+    return json.loads(_dpapi(target.read_bytes(), decrypt=True))
 
 
 def forget():
@@ -73,13 +86,11 @@ def connect(values, *, remember=False):
             raise hh.HhError(f"Проверьте поле {name}. Вставьте одно значение без пробелов.")
     link = hh.HhSession(client, secret, hh.Transport(contact))
     if remember:
-        _save((contact, client, secret))
+        write_protected(path(), (contact, client, secret))
     return link
 
 
 def load():
     if not path().is_file():
         return None
-    if path().stat().st_size > 32768:
-        raise ValueError
-    return connect(json.loads(_dpapi(path().read_bytes(), decrypt=True)))
+    return connect(read_protected(path()))

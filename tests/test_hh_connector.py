@@ -270,3 +270,70 @@ class NativeCallback(unittest.TestCase):
         saved=self.call("save",{"key":approved["key"]})
         self.assertIsNone(saved["previous"])
         self.assertEqual(len(saved["reports"]),2)
+
+    def prepare_hourly(self):
+        from app.hh_sync import Hourly
+        self.call("configure",dict(self.form,remember=True))
+        self.app.hh.hourly=Hourly(self.app,self.app.hh.template)
+
+    @unittest.skipUnless(os.name=="nt","DPAPI")
+    def test_hourly_consent_is_scoped_and_survives_logout(self):
+        self.prepare_hourly()
+        other=self.app.new_session("hr_test")
+        status=self.call("status")
+        self.assertFalse(status["hourly"]["enabled"])
+        for action in ("hourly-enable","hourly-disable","hourly-now"):
+            self.call(action,{},session=other,status=403)
+            self.call(action,{},session="",status=401)
+            self.call(action,{},origin="https://invalid.invalid",status=403)
+        target=self.call("hourly-enable",{})["url"]
+        values=parse_qs(urlsplit(target).query)
+        self.assertFalse(self.call("status")["hourly"]["enabled"])
+        route="/api/hh/callback?" + urlencode({"code":"demo","state":values["state"][0]})
+        self.call(route,session=other,status=403)
+        self.call(route,status=303)
+        self.assertFalse(self.call("status")["connected"])
+        self.assertTrue(self.call("status")["hourly"]["enabled"])
+        self.call("/api/logout",{})
+        self.assertTrue(self.app.hh.hourly.run_due())
+        self.owner=self.app.new_session("boss")
+        status=self.call("status")
+        self.assertEqual(status["hourly"]["state"],"updated")
+        self.assertNotIn("private-",json.dumps(status))
+        self.assertNotIn("hourly",self.call("/api/personnel",session=other))
+        self.assertEqual(self.call("/api/personnel",session=other)["current"]["source"],"hh")
+        self.call("hourly-now",{})
+        self.assertTrue(self.app.hh.hourly.run_due())
+        self.assertEqual(self.call("status")["hourly"]["state"],"unchanged")
+        self.call("hourly-disable",{})
+        self.assertFalse(self.call("status")["hourly"]["enabled"])
+        self.assertFalse(self.app.hh.hourly.run_due())
+        self.assertEqual(self.call("/api/personnel")["current"]["source"],"hh")
+
+    @unittest.skipUnless(os.name=="nt","DPAPI")
+    def test_manual_does_not_opt_in_and_forget_stops_hourly(self):
+        self.prepare_hourly()
+        target=self.call("begin",{})["url"]
+        state=parse_qs(urlsplit(target).query)["state"][0]
+        self.call("/api/hh/callback?"+urlencode({"state":state,"code":"demo"}),status=303)
+        self.assertFalse(self.call("status")["hourly"]["enabled"])
+        self.assertTrue(self.call("hourly-enable",{})["hourly"]["enabled"])
+        self.assertFalse(self.call("status")["connected"])
+        self.call("forget",{})
+        self.assertFalse(self.app.hh.hourly.run_due())
+        self.assertFalse(self.call("status")["configured"])
+
+    @unittest.skipUnless(os.name=="nt","DPAPI")
+    def test_late_pending_authorization_cannot_reenable_after_disable(self):
+        self.prepare_hourly()
+        other=self.app.new_session("boss")
+        def begin(session):
+            target=self.call("hourly-enable",{},session=session)["url"]
+            state=parse_qs(urlsplit(target).query)["state"][0]
+            return "/api/hh/callback?"+urlencode({"state":state,"code":"demo"})
+        first=begin(self.owner)
+        second=begin(other)
+        self.call(first,status=303)
+        self.call("hourly-disable",{})
+        self.call(second,session=other,status=403)
+        self.assertFalse(self.call("status")["hourly"]["enabled"])

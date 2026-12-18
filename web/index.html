@@ -1479,7 +1479,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const submit = ev.currentTarget.querySelector("[type=submit]");
       if (submit.disabled) return;
       submit.disabled = true;
-      try { await api("/api/login", { login: lg.value, password: pw.value }); if (location.hash !== "#sellbird") history.replaceState(null, "", "#home"); start(); }
+      try { await api("/api/login", { login: lg.value, password: pw.value }); if (!["#sellbird","#personnel"].includes(location.hash)) history.replaceState(null, "", "#home"); start(); }
       catch (e) { if (e.message !== "auth") document.getElementById("lerr").textContent = e.message; }
       finally { submit.disabled = false; }
     });

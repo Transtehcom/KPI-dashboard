@@ -52,7 +52,8 @@ LOGIN_MAX_FAILS = 10
 LOGIN_WINDOW = 15 * 60
 BODY_LIMITS = {
     **{hh_dashboard.PREFIX + k: (8192, "Слишком длинный запрос hh.ru.")
-       for k in ("configure", "begin", "disconnect", "preview", "save", "forget")},
+       for k in ("configure", "begin", "disconnect", "preview", "save", "forget",
+                 "hourly-enable", "hourly-disable", "hourly-now")},
     "/api/personnel": (personnel.MAX_BODY, "Размер набора статистики превышает 8 МБ."),
     "/api/staff/workmail": (4096, "Неверный размер запроса подключения почты."),
     "/api/help": (14_000_000, "Общий размер скриншотов — до 10 МБ."),
@@ -1779,6 +1780,8 @@ def serve():
     threading.Thread(target=bot.telegram.run, daemon=True, name="telegram-ttkgpt").start()
     bot.start()
     sync.start_scheduler(app.con, cfg)  # только процесс, успешно занявший порт, запускает автообновления
+    if app.hh:
+        app.hh.start_hourly(app)
     mail_stop = workmail.start(cfg, app.con)
     url = f"http://localhost:{port}"
     print(f"Дашборд KPI работает: {url}  (Ctrl+C или закрытие окна — остановить)")
@@ -1789,6 +1792,8 @@ def serve():
         httpd.serve_forever()
     finally:
         bot.telegram.stop.set()
+        if app.hh:
+            app.hh.stop_hourly()
         mail_stop.set()
         bot.stop()
         httpd.server_close()

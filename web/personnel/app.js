@@ -316,6 +316,41 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     }
   }
 
+  function hhHourly() {
+    const auto=hhInfo.hourly;
+    if(!auto)return '';
+    const busy=auto.running||auto.state==='pending';
+    const when=value=>value?new Date(value*1000).toLocaleString('ru-RU',{
+      timeZone:'Asia/Yekaterinburg',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'
+    }):'—';
+    const messages={
+      updated:'Сохранён новый отчёт. Предыдущие доступны в «Подборе».',
+      unchanged:'Проверка завершена. Показатели не изменились.',
+      empty:'Нет активных вакансий. Предыдущий отчёт сохранён.',
+      partial:'Часть данных недоступна. Повторим запрос автоматически.',
+      denied:'Проверьте права менеджера в hh.ru. Последний отчёт доступен.',
+      retry:'Не удалось получить полный отчёт. Повторим запрос автоматически.',
+      storage:'Не удалось сохранить состояние. Обратитесь к администратору сервера.',
+      reauth:'Подтвердите доступ работодателя заново, чтобы возобновить загрузку.'
+    };
+    const warn=['retry','partial','denied','storage','reauth','empty'].includes(auto.state);
+    const label=busy?'Проверяем данные…':warn?'Требует внимания':auto.enabled?'Включена':'Выключена';
+    const hint=!auto.available?'Сначала сохраните настройки приложения в профиле сервера.':
+      busy?'Обновляем статистику вакансий. Можно закрыть эту страницу.':
+      messages[auto.state]||'Подтвердите доступ один раз. Сервер сохранит разрешение и каждый час будет проверять вакансии, даже если вы закроете браузер.';
+    const tag='<span class="hh-auto-badge '+(busy?'hh-reading':warn?'warn':auto.enabled?'on':'')+'" role="status">'+label+'</span>';
+    return panel('Автозагрузка каждый час',tag,
+      '<div class="hh-sync-state"><b class="hh-sync-logo" aria-hidden="true">hh</b><div><h3>Статистика вакансий</h3>'+
+      '<p>'+hint+'</p></div></div>'+
+      (auto.enabled||auto.last_success?'<div class="hh-auto-times"><span>Успешная проверка <b>'+when(auto.last_success)+'</b></span>'+
+        '<span>Следующая проверка <b>'+(busy?'после загрузки':when(auto.next))+'</b></span><span class="muted small">Екатеринбург</span></div>':'')+
+      '<div class="hh-tools">'+(auto.enabled?
+        button('data-hh="hourly-now"'+(busy?' disabled':''),'Обновить сейчас',true)+
+        button('data-hh="hourly-disable"','Отключить автозагрузку'):
+        auto.available?button('data-hh="hourly-enable"',auto.state==='reauth'?'Возобновить автозагрузку':'Включить автозагрузку',true):'')+
+      (auto.enabled?button('data-section="cards"','К отчёту'):'')+'</div>');
+  }
+
   function hhPanel() {
     if(hhInfo.configured===false)return hhSettings();
     const prompt=hhInfo.demo?'Проверить на примере':'Войти как работодатель';
@@ -323,14 +358,17 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       'Здесь можно проверить загрузку на учебных данных. Для подключения работодателя администратор запускает Start-HH-Firefox.cmd на офисном ПК.':
       hhInfo.connected?'Загрузите показатели и проверьте их перед сохранением. Подключение действует до конца сеанса.':
       'Подтвердите доступ к статистике в кабинете работодателя «Транстехком» на hh.ru.';
-    const info=panel('Подключение к hh.ru',hhInfo.demo?'Учебные данные':hhInfo.trial?'Тестовая копия':'Только статистика',
+    const automatic=hhInfo.hourly?.enabled;
+    const info=hhHourly()+panel(hhInfo.hourly?(automatic?'Настройки приложения':'Разовая загрузка'):'Подключение к hh.ru',hhInfo.demo?'Учебные данные':hhInfo.trial?'Тестовая копия':'Только статистика',
+      (automatic?'<p>Расписание действует для всей компании. Выход из дашборда его не остановит.</p>':
       '<div class="hh-sync-state"><b class="hh-sync-logo" aria-hidden="true">hh</b><div><h3>'+
       (hhInfo.connected?(hhInfo.demo?'Учебный источник готов':'Работодатель подтверждён'):'Статистика вакансий')+
       '</h3><p>'+intro+'</p></div></div>'+
       '<div class="hh-tools">'+(hhInfo.connected?
         button('data-hh="preview"',hhPreview?'Обновить показатели':'Загрузить показатели',true)+
         button('data-hh="disconnect"','Отключить сеанс'):button('data-hh="begin"',prompt,true))+
-      (hhInfo.configured?button('data-hh="forget"','Удалить настройки'):'')+'</div>'+
+      '</div>')+
+      (hhInfo.configured?'<div class="hh-tools">'+button('data-hh="forget"','Удалить настройки')+'</div>':'')+
       '<div id="hh-api-note" class="hh-tip" role="status">'+esc(hhMessage||hhInfo.notice||'')+'</div>');
     if(!hhPreview)return info+panel('Что попадёт в отчёт','Только чтение',
       '<p>Название, город, ID вакансии и доступные счётчики просмотров, откликов, приглашений и звонков. Отдельно показывается статистика работодателя за 30 дней.</p>'+
@@ -353,8 +391,9 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
   async function handleHH(action) {
     if(!hhInfo||offline||saving)return;
     if(action==='cancel') {hhPreview=null;hhMessage='Предпросмотр закрыт.';show();return;}
-    if(!['configure','forget','begin','preview','save','disconnect'].includes(action))return;
-    if(action==='forget'&&!confirm('Удалить настройки приложения hh.ru и завершить подключения всех администраторов? Сохранённые отчёты останутся.'))return;
+    if(!['configure','forget','begin','preview','save','disconnect','hourly-enable','hourly-disable','hourly-now'].includes(action))return;
+    if(action==='hourly-disable'&&!confirm('Отключить ежечасную загрузку для всей компании? Уже сохранённые отчёты останутся.'))return;
+    if(action==='forget'&&!confirm('Удалить настройки приложения hh.ru, отключить автозагрузку и завершить подключения всех администраторов? Сохранённые отчёты останутся.'))return;
     const data=action==='save'?{key:hhPreview?.key}:{};
     if(action==='configure'){
       if(!window.isSecureContext){$('#hh-api-note').textContent='Откройте дашборд по защищённому адресу.';return;}
@@ -373,12 +412,16 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     try {
       const result=await api('/api/personnel/hh/'+action,data);
       if(!current())return;
-      if(action==='begin'){
+      if(action==='begin'||(action==='hourly-enable'&&result.url)){
         const target=new URL(result.url,location.origin);
         if(hhInfo.demo?target.origin!==location.origin||target.pathname!=='/api/hh/callback':
            target.origin!=='https://hh.ru'||target.pathname!=='/oauth/authorize')throw Error('Неверный адрес входа.');
         location.assign(target.href);
         return;
+      }
+      if(action.startsWith('hourly-')){
+        hhInfo=result;hhPreview=null;
+        hhMessage=action==='hourly-disable'?'Автозагрузка отключена. Сохранённые отчёты остались в истории.':'';
       }
       if(action==='configure'||action==='forget'){
         hhInfo=result;hhPreview=null;
@@ -461,7 +504,10 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       (prev?button('id="swap" title="Поменять периоды местами" aria-label="Поменять периоды местами"','⇄'):'')+
       (tab==='hr'?'':'<label>Вакансия<select id="vac"><option value="-1">Все вакансии</option><option value="-2" '+(pick===-2?'selected':'')+'>Сводка компании</option>'+
       cur.rows.map((r,i)=>'<option value="'+i+'" '+(pick===i?'selected':'')+'>'+esc(label(r))+'</option>').join('')+'</select></label>')+'</div>':'';
-    const tools= tab==='connection'?'':(tab!=='load'&&(cur||!reportTab)?button('id="print"','Печать / PDF'):'')+
+    const schedule=hhInfo?.hourly;
+    const tools= tab==='connection'?'':(schedule?.available&&reportTab&&!sample?
+      button('data-section="connection"',schedule.enabled?'hh · Каждый час':schedule.state==='reauth'?'hh · Возобновить загрузку':'hh · Настроить автозагрузку'):'')+
+      (tab!=='load'&&(cur||!reportTab)?button('id="print"','Печать / PDF'):'')+
       (!offline&&reportTab&&cur&&!sample?button('id="save"','Сохранить копию'):'')+
       (!offline&&cur?button('id="sample"',sample?'К общим отчётам':'Пример'):'')+
       (!offline&&tab!=='load'&&(cur||!reportTab)?button('data-open="cur"','Загрузить отчёт',true):'');
@@ -672,6 +718,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     const check=async()=>{
       if(!root.isConnected||!current()) {
         clearInterval(timer);
+        clearInterval(fast);
         window.removeEventListener('focus',check);
         window.removeEventListener('beforeprint',before);
         window.removeEventListener('afterprint',after);
@@ -681,11 +728,27 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       probing=true;
       try{
         const {revision}=await api('/api/personnel/version');
-        if(current()&&revision!==snapshot.revision&&!changed){changed=true;newer();}
+        if(!current()||saving)return;
+        if(tab==='connection'&&hhInfo?.hourly&&hhInfo.configured&&!hhPreview){
+          const status=await api('/api/personnel/hh/status');
+          if(!current()||saving||tab!=='connection'||hhPreview)return;
+          if(revision!==snapshot.revision && !sample){
+            const latest=await api('/api/personnel');
+            if(!current()||saving||tab!=='connection'||hhPreview)return;
+            switchData(latest);hhMessage='';show();return;
+          }
+          if(JSON.stringify(hhInfo.hourly)!==JSON.stringify(status.hourly)||hhInfo.configured!==status.configured){
+            hhInfo=status;hhMessage='';show();
+          }
+        }
+        if(revision!==snapshot.revision&&!changed){changed=true;newer();}
       }catch(e){if(current()&&e.message.includes('Нет доступа'))loseAccess();}
       finally{probing=false;}
     };
     const timer=setInterval(check,30000);
+    const fast=setInterval(()=>{
+      if(tab==='connection'&&(hhInfo?.hourly?.running||hhInfo?.hourly?.state==='pending'))check();
+    },3000);
     window.addEventListener('focus',check);
   }
   show();

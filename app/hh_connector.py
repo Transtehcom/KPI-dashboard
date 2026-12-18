@@ -1,9 +1,10 @@
 """Read-only employer metrics. No negotiation or resume endpoints.
 
-Only the OAuth token exchange uses POST. All account secrets and authorization
-attempts are scoped to this process and are never part of a personnel snapshot.
+Only the OAuth token exchange uses POST. Manual logins are process-local.
+A separate opt-in hourly grant is protected by Windows, never stored in a report.
 """
 import base64
+from dataclasses import dataclass
 import datetime as dt
 import hashlib
 import json
@@ -26,9 +27,29 @@ LOCAL = dt.timezone(dt.timedelta(hours=5))
 
 
 class HhError(Exception):
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, *, expired=False):
         super().__init__(message)
         self.status = status
+        self.expired = expired
+
+
+def _auth_error(response):
+    """Recognize documented error identifiers, never expose an HTTP body."""
+    try:
+        data = json.loads(response.read(16384))
+        if not isinstance(data, dict):
+            return ""
+        codes = [data.get("error"), data.get("description"), data.get("error_description")]
+        if isinstance(data.get("errors"), list):
+            codes.extend(i.get("value") for i in data["errors"] if isinstance(i, dict))
+        labels = {s.replace("-", "_") for s in codes if isinstance(s, str)}
+        if labels & {"token_revoked", "bad_authorization", "invalid_grant"}:
+            return "revoked"
+        if "token_expired" in labels:
+            return "expired"
+    except (OSError, ValueError, UnicodeError):
+        pass
+    return ""
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -68,9 +89,17 @@ class Transport:
                 result = json.loads(raw.decode("utf-8"))
         except error.HTTPError as ex:
             code = ex.code
-            ex.close()
+            try:
+                reason = _auth_error(ex) if code in (400, 401, 403) else ""
+            finally:
+                ex.close()
             if code == 429:
                 raise HhError("Превышен лимит hh.ru. Попробуйте позже.", 429) from None
+            if code >= 500 or code == 408:
+                raise HhError("Сервис hh.ru временно недоступен.", 502) from None
+            if reason:
+                raise HhError("Разрешение hh.ru требует обновления.", 401,
+                              expired=reason=="expired") from None
             if path == "/token":
                 raise HhError("Не удалось получить доступ. Проверьте настройки приложения и войдите повторно.", 403) from None
             if code in (401, 403):
@@ -170,6 +199,35 @@ def statistics(get):
     return {"rows":rows,"summary":summary,"quality":quality,"notices":notices}
 
 
+@dataclass(frozen=True, repr=False)
+class Grant:
+    access: str
+    refresh: str
+    expires: float
+
+    def __post_init__(self):
+        if not all(isinstance(s, str) and re.fullmatch(r"[!-~]{1,4096}", s)
+                   for s in (self.access, self.refresh)):
+            raise HhError("Требуется вход пользователя с ролью работодателя.", 403)
+        if type(self.expires) not in (int,float) or not math.isfinite(self.expires):
+            raise HhError("Некорректный срок авторизации.", 403)
+
+
+def issue(transport, data, clock):
+    raw = transport.request("POST", "/token", data)
+    seconds = numeric(raw.get("expires_in"))
+    if seconds <= 0:
+        raise HhError("Срок действия авторизации истёк.", 403)
+    return Grant(raw.get("access_token"), raw.get("refresh_token"), clock()+seconds)
+
+
+def require_employer(me):
+    company = me.get("employer")
+    if (me.get("auth_type")!="employer" or me.get("is_employer") is not True
+            or not isinstance(company,dict) or str(company.get("id"))!=EMPLOYER):
+        raise HhError("Выберите профиль менеджера работодателя «Транстехком».", 403)
+
+
 class HhSession:
     """One employer login, bound to the exact KPI session. No background requests."""
     def __init__(self,client_id,client_secret,transport,clock=time.monotonic):
@@ -220,20 +278,26 @@ class HhSession:
                 redirect_uri=CALLBACK,state=state,code_challenge=challenge.decode("ascii"),code_challenge_method="S256"))
 
     def _receive(self,data):
-        r=self._http.request("POST","/token",data)
-        access=r.get('access_token')
-        refresh=r.get('refresh_token')
-        if not all(isinstance(k,str) and re.fullmatch(r'[!-~]{1,4096}',k) for k in (access,refresh)):
-            raise HhError("Требуется вход пользователя с ролью работодателя.",403)
-        expires=numeric(r.get("expires_in"))
-        if expires<=0:
-            raise HhError("Срок действия авторизации истёк.",403)
-        me=self._http.request("GET","/me",{},access)
-        firm=me.get('employer') or {}
-        if (me.get('auth_type')!="employer" or me.get("is_employer") is not True
-                or not isinstance(firm,dict) or str(firm.get('id'))!=EMPLOYER):
-            raise HhError("Выберите профиль менеджера работодателя «Транстехком».",403)
-        self._grant=(access,refresh,self._clock()+expires)
+        pair=issue(self._http, data, self._clock)
+        require_employer(self._http.request("GET","/me",{},pair.access))
+        self._grant=pair
+
+    @property
+    def app_tag(self):
+        return hashlib.sha256((EMPLOYER + ":" + self._client).encode()).hexdigest()
+
+    @property
+    def transport(self):
+        return self._http
+
+    def transfer(self, owner, accept, clock):
+        """Move this login to one durable consumer, only after secure storage succeeds."""
+        with self._lock:
+            if not self.status(owner)["connected"]:
+                raise HhError("Подтвердите доступ работодателя на hh.ru.",403)
+            pair = self._grant
+            accept(Grant(pair.access,pair.refresh,clock()+(pair.expires-self._clock())))
+            self.clear(owner)
 
     def stage_return(self, state, code):
         """Keep the one-time authorization response server-side for up to 90 seconds."""
@@ -273,11 +337,9 @@ class HhSession:
                               client_secret=self._secret,redirect_uri=CALLBACK,code=code,code_verifier=pending[1]))
 
     def _get(self,path,params):
-        access,refresh,expires=self._grant
-        if self._clock()>=expires:
-            self._grant=None
-            self._receive({"grant_type":"refresh_token","refresh_token":refresh})
-            access=self._grant[0]
+        if self._clock()>=self._grant.expires:
+            self._receive({"grant_type":"refresh_token","refresh_token":self._grant.refresh})
+        access=self._grant.access
         try:
             return self._http.request("GET",path,params,access)
         except HhError as exc:

@@ -6,7 +6,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from . import hh_connector as hh, hh_settings, personnel
+from . import hh_connector as hh, hh_settings, hh_sync, personnel
 
 PREFIX = "/api/personnel/hh/"
 CALLBACK = urlsplit(hh.CALLBACK)
@@ -31,6 +31,7 @@ class Login:
     used: float
     notice: str = ""
     state: str = ""
+    hourly: bool = False
 
 
 class PersonnelHH:
@@ -40,12 +41,26 @@ class PersonnelHH:
         self.clock = clock
         self.lock = threading.RLock()
         self.users = {}
+        self.hourly = None
         self.warning = ""
         try:
             self.template = hh_settings.load()
         except (OSError, ValueError, hh.HhError):
             self.template = None
             self.warning = "Не удалось открыть сохранённые настройки. Введите их заново."
+
+    def start_hourly(self, app):
+        # Called only by the live web server after it owns the listener.
+        if self.local or app.config.get("mode") != "live":
+            return
+        with self.lock:
+            if self.hourly is None:
+                self.hourly = hh_sync.Hourly(app, self.template)
+                self.hourly.start()
+
+    def stop_hourly(self):
+        if self.hourly:
+            self.hourly.stop()
 
     def _expire(self):
         stale = [k for k, user in self.users.items() if user.used + 7200 <= self.clock()]
@@ -65,12 +80,15 @@ class PersonnelHH:
                 u.notice = ""
             configured = self.template is not None
         return dict(configured=configured, demo=False, trial=bool(self.local),
+                    hourly=self.hourly.status() if self.hourly else None,
                     connected=bool(u and u.client.status(owner)["connected"]),
                     notice=notice or self.warning)
 
     def settings(self, owner, data):
         with self.lock:
             if data is None:
+                if self.hourly:
+                    self.hourly.configure(None)
                 hh_settings.forget()
                 self.template = None
             else:
@@ -80,18 +98,39 @@ class PersonnelHH:
                     raise hh.HhError("Приложение уже настроено. Обновите страницу.", 409)
                 self.template = hh_settings.connect([data[k] for k in ("contact","client","secret")],
                                                     remember=data["remember"])
+                if self.hourly:
+                    self.hourly.configure(self.template if data["remember"] else None)
             self.users.clear()
             self.warning = ""
             return self.status(owner)
 
-    def begin(self, owner):
+    def _enroll(self, owner, user):
+        with self.lock:
+            if not self.hourly or self.users.get(owner) is not user:
+                raise hh.HhError("Подключение было отменено.",409)
+            self.hourly.enable(user.client, owner)
+            user.hourly = False
+            user.notice = "Разрешение hh.ru сохранено. Повторный вход для каждой проверки не нужен."
+            # A second pending authorization must not replace this grant later.
+            self.users = {k:v for k,v in self.users.items() if not v.hourly}
+
+    def begin(self, owner, *, hourly=False):
         with self.lock:
             self._expire()
+            if hourly:
+                if not self.hourly or not self.hourly.status()["available"]:
+                    raise hh.HhError("Сохраните настройки приложения в профиле сервера.",409)
+                if self.hourly.status()["enabled"]:
+                    raise hh.HhError("Автозагрузка уже включена.",409)
+                existing = self.users.get(owner)
+                if existing and existing.client.status(owner)["connected"]:
+                    self._enroll(owner, existing)
+                    return self.status(owner, take_notice=True)
             if not self.template:
                 raise hh.HhError("Сначала укажите данные приложения hh.ru.", 409)
             if owner not in self.users and len(self.users) >= 64:
                 raise hh.HhError("Слишком много одновременных подключений.", 429)
-            user = Login(self.template.new_login(), self.clock())
+            user = Login(self.template.new_login(), self.clock(), hourly=hourly)
             url = user.client.begin(owner)
             user.state = parse_qs(urlsplit(url).query)["state"][0]
             self.users[owner] = user
@@ -139,7 +178,10 @@ class PersonnelHH:
                 user.client.finish(owner, args.get("state",[""])[0], args.get("code",[""])[0])
             manager(handler)
             user.state = ""
-            user.notice = "Работодатель подтверждён. Загрузите показатели для проверки."
+            if user.hourly:
+                self._enroll(owner, user)
+            else:
+                user.notice = "Работодатель подтверждён. Загрузите показатели для проверки."
         except (ValueError, hh.HhError) as err:
             user.notice = str(err) if isinstance(err,hh.HhError) else "Проверьте адрес возврата."
         handler.send_response(303)
@@ -164,7 +206,8 @@ class PersonnelHH:
         app = handler.app
         manager(handler)
         owner = identity(handler)
-        if query or action not in ("status","configure","forget","begin","disconnect","preview","save"):
+        if query or action not in ("status","configure","forget","begin","disconnect","preview","save",
+                                   "hourly-enable","hourly-disable","hourly-now"):
             raise hh.HhError("Неизвестный запрос.",404)
         if action == "status" and method == "GET":
             return self.status(owner)
@@ -183,6 +226,18 @@ class PersonnelHH:
             raise hh.HhError("Лишние данные в запросе.")
         if action == "forget":
             return self.settings(owner, None)
+        if action.startswith("hourly-"):
+            if not self.hourly:
+                raise hh.HhError("Автозагрузка недоступна на этом сервере.",404)
+            if action == "hourly-enable":
+                return self.begin(owner, hourly=True)
+            with self.lock:
+                if action == "hourly-disable":
+                    self.hourly.disable()
+                    self.users = {k:v for k,v in self.users.items() if not v.hourly}
+                else:
+                    self.hourly.request_now()
+                return self.status(owner)
         if action == "begin":
             return self.begin(owner)
         if action == "disconnect":
