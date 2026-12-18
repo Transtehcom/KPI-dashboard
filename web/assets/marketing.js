@@ -16,6 +16,8 @@ const style = `<style>
 .mk{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;--mk:var(--teal,#31b8b2);--mk-soft:color-mix(in srgb,var(--mk) 8%,var(--surface));--mk-stroke:color-mix(in srgb,var(--mk) 34%,var(--line))}
 .mk :is(h1,h2,h3,p){margin:0}.mk :is(.panel,.panel-b,.panel-h){min-width:0}.mk .panel-b{line-height:1.55}.mk .panel-h{gap:10px;flex-wrap:wrap}
 .mk .head{margin:0;gap:14px;align-items:center;flex-wrap:wrap}
+.mk .head .btn{text-decoration:none;color:var(--fg)}.mk .head h1 a{color:inherit;text-decoration:none}.mk .head h1 a:hover{text-decoration:underline;text-underline-offset:4px}
+@media(min-width:851px){.mk.mk-trial article>.panel-h{min-height:96px;align-items:flex-start}}
 .mk .sub{overflow-wrap:anywhere}.mk p{font-size:13px;color:var(--fg-2)}
 .mk .mk-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
 .mk .mk-tool,.mk .mk-filters,.mk .mk-chips,.mk .mk-pager{display:flex;flex-wrap:wrap;align-items:center;gap:9px}
@@ -100,7 +102,8 @@ export function funnel(container,data,filters,change){
   const record=r=>link(r.url,'№ '+r.id)+'<br>'+esc(r.title)+'<br>'+r.tags.map(tag).join('');
   const first=r=>r.first?link(r.first.url,r.first.kind)+'<br>'+esc(r.first.name)+'<br>'+date(r.first.at):
     (r.unknown_touch?'Данные неполные':'Нет касания');
-  const assigned=r=>r.assignment?date(r.assignment.at)+'<br><span class="muted small">История Б24</span>':'—';
+  const assigned=r=>r.assignment?date(r.assignment.at)+'<br><span class="muted small">'+
+    esc(r.assignment.owner===r.owner?r.manager:r.assignment.owner===r.first?.owner?r.first.name:'Б24 № '+r.assignment.owner)+' · История Б24</span>':'—';
   const base=(name,items,event)=>({title:name,
     head:['Лид','Ответственный','Статус','Создание',event?title[event]:'Распределение','Назначение','Первое касание'],
     rows:items.map(r=>[record(r),esc(r.manager),esc(r.status),date(r.created),date(event?r[event]:r.distributed),assigned(r),first(r)])});
@@ -124,11 +127,11 @@ export function funnel(container,data,filters,change){
   }
   function conversion(key,label,pct,count){
     return `<button type="button" class="mk-card" data-group="${key}"><div><div class="eyebrow">${label}</div>
-      <div class="mk-caption">${fmt(count)} из ${fmt(steps.total)} лидов с тегами</div></div><b class="mk-value">${percent(pct)}</b></button>`;
+      <div class="mk-caption">Лидов с тегами · ${fmt(count)} из ${fmt(steps.total)}</div></div><b class="mk-value">${percent(pct)}</b></button>`;
   }
   function row(key){
     const value=steps[key],part=steps.total?value/steps.total:0;
-    const sub=['created','won'].includes(key)?'сделок':steps.total?percent(part*100):'—';
+    const sub=['created','won'].includes(key)?'шт.':steps.total?percent(part*100):'—';
     return `<button class="mk-step" type="button" data-group="${key}"><strong>${title[key]}</strong>
       <span class="mk-track"><i style="width:${Math.max(0,Math.min(100,part*100))}%"></i></span>
       <b>${fmt(value)}</b><span>${sub}</span></button>`;
@@ -247,10 +250,10 @@ export function trial(container,d,month,back,showFunnel){
       case 'marketing_inbound':{
         const head=['Лид','Создан','Отдел','Рабочих дней'];
         const issues=v.overdue.map(r=>[link(r.url,'Лид № '+r.id),date(r.created),esc(r.department),fmt(r.days)]);
-        return stat(issues.length,'лидов вне продаж старше двух рабочих дней')+
+        return stat(issues.length,'просрочено вне отдела продаж')+
           '<div class="mk-chips">'+group('overdue','Не обработаны более двух рабочих дней',head,issues,'Просрочены')+
           tag('В пределах срока · '+v.recent)+tag('Отдел продаж · '+v.sales)+tag('Нет данных · '+v.unknown)+'</div>'+
-          '<p>Стадия «Не обработан» на '+date(v.asof)+'. День создания не входит в срок. Это состояние очереди, а не процент за весь месяц.</p>';
+          '<p>Очередь «Не обработан» на '+date(v.asof)+'. Просрочены лиды старше двух рабочих дней. День создания не входит в срок.</p>';
       }
       case 'marketing_crm':{
         const a=v.audit;
@@ -267,11 +270,12 @@ export function trial(container,d,month,back,showFunnel){
       case 'marketing_materials':
         return stat(v.total?percent(v.rate):'—',v.total?'в срок · по задачам со сроком в месяце':'нет задач с тегом «Маркетинговые материалы»')+
           tasks('materials','Материалы',v)+
-          '<p>Упоминание ТЗ найдено в '+v.brief+' из '+v.total+' задач. Вложение само по себе не подтверждает наличие ТЗ. Выполнение плана требует приёмки.</p>';
+          (v.total?'<p>Задач с упоминанием ТЗ — '+v.brief+' из '+v.total+'. Для проверки плана нужна приёмка.</p>':
+            '<p>Задачи попадут в расчёт после добавления тега. Без плана и приёмки процент не определяется.</p>');
       case 'marketing_discipline':
         return stat(percent(v.rate),v.ontime+' из '+v.due+' задач закрыты в срок · цель 95%')+
           tasks('discipline','Все задачи',v)+
-          '<p>Учитываются задачи ответственного со сроком в этом месяце. Срок ещё не наступил у '+v.future+' задач. Они не входят в долю.</p>';
+          '<p>В долю входят только задачи ответственного с наступившим сроком в этом месяце.</p>';
     }
     return '';
   }
