@@ -113,6 +113,13 @@
     "topics": []
   },
 
+  "zup": {
+    "_comment": "Отдельное подключение к 1С ЗУП. Укажите адрес базы или OData, логин и пароль от ЗУП. Проверка — python manage.py check-zup.",
+    "base_url": "https://onec.example.local/ZUP/",
+    "user": "",
+    "password": ""
+  },
+
   "onec": {
     "_comment": "Подключение к 1С. Для каждого набора данных source = http (HTTP-сервис 1С, рекомендуется), odata (стандартный OData-интерфейс) или csv (файл выгрузки). Формат полей — в README, раздел «Данные из 1С».",
     "base_url": "http://СЕРВЕР-1С/БАЗА/",

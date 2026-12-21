@@ -4,6 +4,7 @@
   python manage.py sync                — выгрузить данные из Битрикс24 и 1С (или пересоздать демо-данные)
   python manage.py daily-calls --wait   — обновить и разобрать звонки за сегодня по UTC+5
   python manage.py password ЛОГИН      — задать пароль пользователю
+  python manage.py check-zup           — проверить только подключение к ЗУП без загрузки сотрудников
   python manage.py check               — проверить подключение к Битрикс24 и 1С
   python manage.py stages              — показать стадии сделок и статусы лидов Б24 (для настройки deal_funnel и lead_funnel)
   python manage.py preview            — собрать автономную HTML-страницу с текущими данными (web/preview.html)
@@ -38,6 +39,9 @@ def main():
             sys.exit("Пароль должен быть не короче 6 символов")
         set_password(connect(), login, pwd)
         print("Пароль сохранён")
+    elif cmd == "check-zup":
+        from app.zup import main as check_zup
+        sys.exit(check_zup())
     elif cmd == "check":
         from app.bitrix24 import Bitrix24
         from app.common import load_config
