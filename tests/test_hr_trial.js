@@ -60,8 +60,8 @@ console.log("Live HR salary, six weights, input access, methods, summary and rou
 
 ctx.dLabel=day=>day;
 ctx.crmLink=title=>ctx.esc(title);
-const hrLinks = {hr_controls:{hiring:{matched:0,pending:1,total:1,rows:[{
-  date:"2026-12-01",position:"<test-position>",status:"review",choice:"auto",auto:null,suggested:["7:2026-11-17"]}],
+const hrLinks = {hr_controls:{hiring:{matched:0,pending:1,total:1,approved:1,missing_approvals:0,rows:[{
+  date:"2026-12-01",approved_on:"2026-11-29",position:"<test-position>",status:"review",choice:"auto",auto:null,suggested:["7:2026-11-17"]}],
   offers:[{key:"7:2026-11-17",title:"<test-title>",vacancy:"7",published:"2026-11-17",closed:null},
           {key:"8:2026-12-03",title:"future",vacancy:"8",published:"2026-12-03"}]},
   automation:{project:"7",title:"Тест",since:"2026-11",plan:1,done:1,
@@ -70,7 +70,14 @@ state.boot.me.role="manager";
 const hiring=ctx.hrSourceControls(hrLinks,{code:"hr_vacancy_time"});
 assert.match(hiring,/Найм без hh.ru/);
 assert.match(hiring,/14 дн./);
-assert.match(hiring,/Сохранить привязки/);
+assert.match(hiring,/Дата утверждения/);
+assert.match(hiring,/type="date"/);
+assert.match(hiring,/max="2026-12-01"/);
+assert.match(hiring,/value="2026-11-29"/);
+assert.match(hiring,/2 дн\./);
+assert.match(hiring,/справочно/iu);
+assert.match(hiring,/Сохранить/);
+assert.doesNotMatch(ctx.hrSelectionText({},'external',new Map()),/не входит в среднее/);
 assert.doesNotMatch(hiring,/<test-title>|<test-position>|future/);
 assert.match(hiring,/&lt;test-title>/);
 const project=ctx.hrSourceControls(hrLinks,{code:"hr_automation"});
@@ -79,7 +86,7 @@ assert.match(project,/Сохранить проект/);
 assert.doesNotMatch(project,/<script>|<title>/);
 state.boot.me.role="employee";
 assert.equal(ctx.hrSourceControls(hrLinks,{code:"hr_automation"}),"");
-assert.match(ctx.hrSourceControls(hrLinks,{code:"hr_vacancy_time"}),/Сохранить привязки/);
+assert.match(ctx.hrSourceControls(hrLinks,{code:"hr_vacancy_time"}),/Дата утверждения/);
 ctx.PREVIEW={};
 assert.equal(ctx.hrSourceControls(hrLinks,{code:"hr_vacancy_time"}),"");
 console.log("Vacancy dates and projects are rendered in HR cards with restricted changes");
@@ -88,4 +95,4 @@ ctx.PREVIEW=null;
 const checkEarlier=ctx.hrSourceControls({hr_controls:{hiring:{rows:[]},pending_months:[{month:"2026-11",count:4}]}},
   {code:"hr_vacancy_time"});
 assert.match(checkEarlier,/data-hr-month="2026-11"/);
-assert.match(checkEarlier,/Проверить привязки/);
+assert.match(checkEarlier,/даты утверждения/iu);

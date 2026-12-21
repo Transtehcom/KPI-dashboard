@@ -148,8 +148,8 @@ def calculate(engine, employee, ctx, code, params):
         result["hr_state"] = "nodata"
     if code == "hr_vacancy_time":
         stats = hr_hiring.report(engine.con,employee,ctx["month"],row.get("hired")) if snap["editable"] else None
-        components.append(comp("От публикации вакансии до приёма", stats["mean"] if stats else None,
-                               target, "дн", op="<=", source="hh.ru + 1С ЗУП"))
+        components.append(comp("От утверждения кандидатуры до приёма", stats["approval_mean"] if stats else None,
+                               target, "дн", op="<=", source="Дата от HR + 1С ЗУП"))
         if stats:
             extra.append(_extra("Принято по ЗУП", stats["total"]))
             if not stats["complete"]:
@@ -158,19 +158,14 @@ def calculate(engine, employee, ctx, code, params):
                 result.update(hr_state="hr_empty",hr_note="В этом месяце нет приёмов.")
             else:
                 extra.extend(_extra(label,stats[key]) for key,label in (
-                    ("matched","В расчёте"), ("automatic","Подобрано автоматически"),
-                    ("manual","Выбрано HR"), ("pending","Требуют проверки"),
-                    ("external","Без hh.ru")))
-                extra.append(_extra("Сумма календарных дней",stats["days"] if stats["matched"] else None))
-                if stats["pending"]:
-                    preliminary = ("Предварительный срок рассчитан только по связанным приёмам."
-                                   if stats["matched"] else "Выберите вакансии для расчёта срока.")
-                    if params.get("hold_unresolved", True) or not stats["matched"]:
-                        result["hr_state"] = "awaiting"
-                        preliminary += " До проверки всех приёмов премия за этот пункт не начисляется."
-                    result["hr_note"] = preliminary
-                elif not stats["matched"]:
-                    result.update(hr_state="nodata",hr_note="Все приёмы отмечены как найм без hh.ru.")
+                    ("approved","Указана дата утверждения"), ("missing_approvals","Без даты утверждения"),
+                    ("matched","Связано с hh.ru"), ("external","Найм без hh.ru")))
+                if stats["mean"] is not None:
+                    extra.append(_extra("Справочно · от публикации до приёма, дн.",round(stats["mean"],2)))
+                if stats["missing_approvals"]:
+                    result["hr_state"] = "awaiting"
+                    result["hr_note"] = ("Показан предварительный срок по заполненным датам. " if stats["approved"] else "") + (
+                        "Для начисления укажите даты утверждения всех принятых за месяц сотрудников.")
     elif code == "hr_productivity":
         components.append(comp("До выхода на норму", fact, target, "дн", op="<=", source=SRC_MAN))
         if snap["editable"]:
@@ -290,8 +285,8 @@ def controls(engine, employee, month, *, manager):
             WHERE substr(hired_on,1,7)<>? AND substr(hired_on,1,7)>=?
             GROUP BY 1 ORDER BY 1 DESC LIMIT 12""",(month,first_month)):
         stats = hr_hiring.report(engine.con,employee,period,count)
-        if stats["pending"]:
-            pending.append({"month":period,"count":stats["pending"]})
+        if stats["missing_approvals"]:
+            pending.append({"month":period,"count":stats["missing_approvals"]})
     result["pending_months"] = pending
     if manager:
         result["automation"] = hr_automation.report(engine.con,engine.config,employee,month,details=True)

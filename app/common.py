@@ -350,7 +350,7 @@ CREATE TABLE IF NOT EXISTS hr_publications (
   seen_on TEXT NOT NULL, PRIMARY KEY(vacancy,published));
 CREATE TABLE IF NOT EXISTS hr_hire_links (
   emp TEXT NOT NULL, uid INTEGER NOT NULL, event TEXT NOT NULL, choice TEXT NOT NULL,
-  author TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(emp,uid,event));
+  author TEXT NOT NULL, updated TEXT NOT NULL, approved_on TEXT, PRIMARY KEY(emp,uid,event));
 CREATE TABLE IF NOT EXISTS hr_project_choice (
   emp TEXT NOT NULL, uid INTEGER NOT NULL, since TEXT NOT NULL, project TEXT NOT NULL, title TEXT NOT NULL,
   author TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(emp,uid,since));
@@ -512,6 +512,7 @@ for _funnel_table in ("crm_deals", "fact_records"):
 ADDED_COLUMNS["workload_onec_documents"] = [("status", "TEXT"), ("payment_pct", "REAL"),
                                            ("receipt_pct", "REAL"), ("closed_at_source", "TEXT")]
 ADDED_COLUMNS["task_ledger"] = [("project_id", "TEXT")]
+ADDED_COLUMNS["hr_hire_links"] = [("approved_on", "TEXT")]
 ADDED_COLUMNS["clients"] = [("strategy_count", "INTEGER"), ("strategy_date_count", "INTEGER")]
 ADDED_COLUMNS["employees"].extend([("sellbird_workspace", "TEXT"), ("sellbird_mail_revision", "TEXT")])
 ADDED_COLUMNS["activities"].append(("crm_activity_id", "TEXT"))
