@@ -26,11 +26,35 @@ def tags(value):
     return None
 
 
+def excluded_owners(cfg):
+    return {str(uid) for uid in cfg.get("marketing",{}).get("inbound_excluded_ids",[])
+            if str(uid).isdigit() and int(uid)>0}
+
+
+def processed_leads(records,uid,month,cfg):
+    """Informational only. The bonus still uses the overdue queue at the cutoff."""
+    if records is None:
+        return None
+    skip_ids=excluded_owners(cfg)
+    result=dict(total=0,converted=[],rejected=[],unknown=0)
+    for r in sorted(records,key=lambda item:item["at"],reverse=True):
+        if (str(r["actor"])!=str(uid) or r["at"][:7]!=month or r["result"] not in ("S","F")
+                or str(r["owner_id"]) in skip_ids or norm(r["department"]) in SALES):
+            continue
+        if not norm(r["department"]) or not r["owner_id"]:
+            result["unknown"]+=1
+            continue
+        bucket="converted" if r["result"]=="S" else "rejected"
+        result[bucket].append(dict(id=r["id"],at=r["at"],department=r["department"],
+                                   url=object_url(cfg,"lead",r["id"])))
+        result["total"]+=1
+    return result
+
+
 def backlog(pending, day, cfg):
     """Snapshot count, not the share of correctly handled leads received during the month."""
     asof = dt.date.fromisoformat(day[:10])
-    skip_ids = {str(uid) for uid in cfg.get("marketing",{}).get("inbound_excluded_ids",[])
-                if str(uid).isdigit() and int(uid)>0}
+    skip_ids = excluded_owners(cfg)
     result = dict(asof=day, total=0, sales=0, excluded=0, unknown=0, recent=0, overdue=[])
     for record in pending:
         if norm(record.get("stage")) != "не обработан":
@@ -215,6 +239,8 @@ def build(con, cfg, person, month, evidence, people):
     queue=(backlog(v["current"]["pending"],v["current"]["stamp"],cfg) if asof[:7]==month
            else historical_backlog(con,month,people,cfg,end))
     if queue is not None:
+        if cfg.get("marketing",{}).get("processed_leads") is True:
+            queue["processed"]=processed_leads(v.get("processed"),uid,month,cfg)
         for record in queue["overdue"]:
             record["url"]=object_url(cfg,"lead",record["id"])
     data["items"]["marketing_inbound"]=queue

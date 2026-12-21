@@ -101,3 +101,25 @@ const crmCard=ctx.liveCard({items:[{code:'marketing_crm'}],marketing_evidence:{i
 assert.match(crmCard.marketingNote,/клиент/iu);
 assert.match(crmCard.marketingNote,/филиал/iu);
 assert.doesNotMatch(crmCard.marketingNote,/всей базы/iu);
+
+const activity={total:3,converted:[{id:'14',at:'2026-12-01T10:10:00',department:'ОС',url:'/lead/14'}],
+  rejected:[{id:'18',at:'2026-12-01T10:11:00',department:'ОС',url:'/lead/18'},
+            {id:'20',at:'2026-12-01T10:12:00',department:'Маркетинг',url:'/lead/20'}],unknown:1};
+const renderQueue=processed=>ctx.liveCard({items:[{code:'marketing_inbound',status:'met',pct:1,payout:1500}],
+  marketing_evidence:{items:{marketing_inbound:{processed,overdue:[],sales:8,recent:2,unknown:0,asof:'2026-12-19'}}}
+}).items[0];
+const queueItem=renderQueue(activity);
+assert.equal(queueItem.payout,1500);
+assert.equal(queueItem.extra.find(r=>r.label.includes('Обработано')).value,3);
+assert.equal(queueItem.extra.find(r=>r.label.includes('Сконвертировано')).members[0].url,'/lead/14');
+assert.equal(queueItem.extra.find(r=>r.label.includes('Забраковано')).members.length,2);
+assert.match(queueItem.marketingNote,/преми/iu);
+assert.match(renderQueue(null).marketingNote,/недоступн|нет данных/iu);
+assert.doesNotMatch(JSON.stringify(renderQueue(undefined)),/Обработано за месяц/);
+const funnelUI={drawFunnel:ctx.drawFunnel,periodHtml:()=>"",bindPeriod(){},hbars(){return ""}};
+ctx.funnel(box,{...data,history_complete:false,start:"2026-11-01",end:"2026-12-21"},{period:{mode:"all"}},()=>{},funnelUI);
+assert.match(box.element.innerHTML,/История.*загружена не полностью/iu);
+ctx.funnel(box,{...data,history_complete:true,start:"2023-02-01",end:"2026-12-21"},{period:{mode:"all"}},()=>{},funnelUI);
+assert.doesNotMatch(box.element.innerHTML,/загружена не полностью/iu);
+assert.match(box.element.innerHTML,/01\.02\.2023/);
+assert.match(box.element.innerHTML,/попытк[ауи] связи/iu);

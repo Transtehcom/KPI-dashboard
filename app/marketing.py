@@ -94,7 +94,7 @@ def enrich(leads, uid, stages, touches, deals, names, stamp, assignments=None):
         out[lid] = dict(id=lid, title=lead.get("title") or "Лид №"+lid, tags=tags,
             created=lead["created"],owner=owner,manager=names.get(owner) or "Сотрудник Б24 №"+owner,
             company=account, status=lead["status"],semantic=lead["semantic"],closed_at=closed_at,
-            distributed=distributed,taken=taken,meeting=meeting,request=request,
+            distributed=distributed,taken=taken if first else None,meeting=meeting,request=request,
             assignment=assigned,first=first,seconds=elapsed,exact_seconds=exact,no_touch=bool(closed and not unknown and not first),
             unknown_touch=bool(closed and unknown and not first), deals=linked, check=check)
     return list(out.values())
@@ -109,7 +109,10 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
                    for e in cfg.get("employees",[]) if e.get("b24_user_id")}
     by_department, manager_counts, tag_counts = defaultdict(int), defaultdict(int), defaultdict(int)
     chosen_tags = set(tag) if isinstance(tag,(list,tuple)) else ({tag} if tag else set())
+    creator=str(cfg.get("marketing",{}).get("author_id") or (author(cfg) or {}).get("b24_user_id") or "")
     for r in raw:
+        if creator and str(r["owner"])==creator:
+            continue
         if permitted is not None and r["owner"] not in permitted:
             continue
         day=r["created"][:10]
@@ -134,6 +137,9 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
         if permitted is not None and r.get("assignment") and r["assignment"]["owner"] not in permitted:
             item["assignment"]=None
         first=r["first"]
+        # Historical rows saved under the former stage-only rule can have a transition without an attempt.
+        if not first or r["no_touch"]:
+            item["taken"]=None
         if first:
             if permitted is not None and first["owner"] not in permitted:
                 item["first"] = dict(name="Другой сотрудник",kind="Касание",at=None)
@@ -171,8 +177,11 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
                     sorted(managers_seen.items(),key=lambda m:m[1].casefold())]),rows=rows)
 
 
-def save(con, person, months, stamp):
-    """Replace only the selected author's complete monthly snapshots."""
+def save(con, person, months, stamp, *, archive=None):
+    """Only monthly evidence can affect payroll. The older funnel has a separate cache."""
+    def encode(data):
+        return json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False)
+    identity=(person["login"],str(person["b24_user_id"]))
     payloads=[]
     for month, (funnel, evidence) in months.items():
         if (not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month) or evidence.get("month") != month
@@ -180,15 +189,24 @@ def save(con, person, months, stamp):
             raise ValueError("Некорректный отчёт маркетолога за месяц")
         if any(not x["tags"] or x["created"][:7]!=month for x in funnel):
             raise ValueError("Состав воронки не совпадает с периодом")
-        def encode(data):
-            return json.dumps(data,ensure_ascii=False,separators=(",",":"),allow_nan=False)
-        # Keep the existing SQLite column for backwards-compatible reads and rollback.
-        payloads.append((person["login"],str(person["b24_user_id"]),month,stamp,encode(funnel),encode(evidence)))
+        payloads.append((*identity,month,stamp,encode(funnel),encode(evidence)))
+    if archive is not None:
+        before,older=archive["before"],archive["rows"]
+        if (not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])",before) or not months or before>min(months)
+                or any(not r["tags"] or not r["created"] or r["created"][:7]>=before for r in older)
+                or len({r["id"] for r in older})!=len(older)):
+            raise ValueError("Некорректная история маркетинговых лидов")
+        history=(*identity,before,stamp,encode(older))
     with common.db_lock(), con:
         con.executemany("""INSERT INTO marketing_months(login,author,month,updated,funnel,trial)
             VALUES(?,?,?,?,?,?) ON CONFLICT(login,author,month) DO UPDATE SET
             updated=excluded.updated,funnel=excluded.funnel,trial=excluded.trial
             WHERE excluded.updated>=marketing_months.updated""",payloads)
+        if archive is not None:
+            con.execute("""INSERT INTO marketing_funnel_history(login,author,before_month,updated,funnel)
+                VALUES(?,?,?,?,?) ON CONFLICT(login,author) DO UPDATE SET
+                before_month=excluded.before_month,updated=excluded.updated,funnel=excluded.funnel
+                WHERE excluded.updated>=marketing_funnel_history.updated""",history)
 
 
 def read_snapshot(con, config, login, month):
@@ -221,24 +239,39 @@ def report(con, config, *, start="", end="", tag="", managers=None, people=None,
         allowed={e["login"] for e in people}
         other={str(e["b24_user_id"]) for e in config["employees"] if e.get("b24_user_id") and e["login"] not in allowed}
         roster={str(e["b24_user_id"]) for e in people if e.get("b24_user_id")}-other
+    identity=(who["login"],str(who["b24_user_id"]))
     months=con.execute("""SELECT month,updated,funnel FROM marketing_months
-                          WHERE login=? AND author=? ORDER BY month""",
-                       (who["login"],str(who["b24_user_id"]))).fetchall()
+                          WHERE login=? AND author=? ORDER BY month""",identity).fetchall()
     if not months:
         return {"available":False,"message":"Данные воронки ещё не загружены."}
-    available=[r[0] for r in months]
+    archive=con.execute("""SELECT before_month,updated,funnel FROM marketing_funnel_history
+                           WHERE login=? AND author=?""",identity).fetchone()
+    stamp=max(r[1] for r in months)
+    history_updated=archive[1] if archive else None
+    timeline={}
+    if archive:
+        for item in json.loads(archive[2]):
+            if roster is None or item["owner"] in roster:
+                timeline[item["id"]]=item
+    for month, _, packed in months:
+        if archive and month<archive[0]:
+            continue
+        for item in json.loads(packed):
+            timeline[item["id"]]=item
+    rows=[r for r in timeline.values() if str(r["owner"])!=identity[1]
+          and (roster is None or r["owner"] in roster)]
+    periods={r["created"][:7] for r in rows}
+    periods.update(r[0] for r in months if not archive or r[0]>=archive[0])
+    available=sorted(periods)
     if not start and not end:
-        start=available[0]+"-01"
-        end=min(months[-1][1][:10],common.month_bounds(available[-1])[1].isoformat())
-    selected=[r for r in months if (not start or r[0]>=start[:7]) and (not end or r[0]<=end[:7])]
-    rows=[]
-    for row in selected:
-        rows.extend(json.loads(row[2]))
+        start=min((r["created"][:10] for r in rows),default=available[0]+"-01")
+        end=stamp[:10]
+    selected=[month for month in available if (not start or month>=start[:7]) and (not end or month<=end[:7])]
     result=summarize(rows,config,permitted=roster,managers=managers,tag=tag,start=start,end=end,
                      department=department)
-    result.update(available=True,months=available,selected=[x[0] for x in selected],
-                  author=who["name"],stamp=max((r[1] for r in selected),default=months[-1][1]),
-                  start=start,end=end)
+    result.update(available=True,months=available,selected=selected,
+                  author=who["name"],stamp=stamp,history_complete=history_updated==stamp,
+                  history_updated=history_updated,start=start,end=end)
     return result
 
 
@@ -276,6 +309,32 @@ def assemble(con, cfg, person, evidence, deals, touches, people):
     return output
 
 
+def collect_archive(con, cfg, person, people, reader, first, stamp):
+    """Previous cohorts for the funnel only, without retrieving older KPI comments or task data."""
+    from . import marketing_source as source
+    uid=person["b24_user_id"]
+    leads=source.lead_rows(reader,uid,None,first)
+    if not leads:
+        return {"before":first[:7],"rows":[]}
+    names={str(p["b24_user_id"]):p["name"] for p in people if p.get("b24_user_id")}
+    ids={r["id"] for r in leads}
+    for ref,owner,name in con.execute("SELECT id,responsible_id,responsible FROM fact_records WHERE entity='lead'"):
+        if ref.removeprefix('lead') in ids and owner and name:
+            names.setdefault(str(owner),name)
+    # The common fact import does not cover the beginning of every lead's journey.
+    # Never infer a stage from a current status, a company or a contact.
+    stages=source.lead_movements(reader,leads)
+    attempts=source.contacts(reader,leads)
+    if any(attempts.get(key) is None for key in ids):
+        raise ValueError("Не все попытки связи по архивным лидам загружены")
+    deals=source.deal_links(reader,leads)
+    assignments=source.assignment_file(cfg,leads)
+    rows=enrich(leads,uid,stages,attempts,deals,names,stamp,assignments)
+    if len(rows)!=len(leads):
+        raise ValueError("Неполная история маркетинговых лидов")
+    return {"before":first[:7],"rows":rows}
+
+
 def refresh(con, cfg):
     """The scheduled importer calls only explicitly allowlisted reads; HTTP pages use the cache."""
     from . import marketing_source as source
@@ -300,10 +359,17 @@ def refresh(con, cfg):
     if any(v is None for v in touches.values()):
         raise ValueError("Не все попытки связи загружены")
     snapshot=assemble(con,cfg,person,evidence,links,touches,people)
+    archive=None
+    if cfg.get("marketing",{}).get("full_history") is True:
+        try:
+            archive=collect_archive(con,cfg,person,people,reader,first,until[:19])
+        except Exception as exc:
+            # Never replace older cohorts with zeroes or lose a valid monthly KPI update.
+            print("Маркетинг · сохранена предыдущая история воронки",type(exc).__name__,flush=True)
     current=con.execute("SELECT position,b24_user_id FROM employees WHERE login=?", (person["login"],)).fetchone()
     if not current or current[0]!="marketing" or str(current[1])!=str(uid):
         raise ValueError("Профиль маркетолога изменился")
-    save(con,person,snapshot,until[:19])
+    save(con,person,snapshot,until[:19],archive=archive)
 
 
 def start_refresh(con, config):

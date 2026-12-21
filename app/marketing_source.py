@@ -22,7 +22,7 @@ class Reader(Bitrix24):
         "tasks.task.result.list","crm.stagehistory.list","crm.deal.list","crm.activity.list",
         "disk.attachedObject.get","disk.file.get"
     })
-    BATCH = frozenset({"crm.timeline.comment.list","tasks.task.history.list","tasks.task.result.list",
+    BATCH = frozenset({"crm.timeline.comment.list","tasks.task.history.list","tasks.task.result.list","crm.stagehistory.list",
                        "crm.activity.list","crm.company.contact.items.get"})
 
     def __init__(self,cfg):
@@ -62,6 +62,8 @@ class Reader(Bitrix24):
                 rows=result[q]
                 if method=="tasks.task.history.list":
                     rows=rows.get('list') if isinstance(rows,dict) else None
+                if method=='crm.stagehistory.list':
+                    rows=rows.get("items") if isinstance(rows,dict) else None
                 if isinstance(rows,dict):
                     rows=list(rows.values())
                 if (q in pages and pages[q] is not None) or (isinstance(rows,list) and len(rows)>=50):
@@ -74,6 +76,9 @@ class Reader(Bitrix24):
                                                        "COMPLETED":"Y"},
                                              "select":[v for field,v in other.items() if field.startswith("select[")],
                                              "order":{"ID":"ASC"}})
+                    elif method=='crm.stagehistory.list':
+                        rows=self.list_all(method,{"entityTypeId":1,"filter":{"OWNER_ID":k},
+                                                   "order":{"ID":"ASC"}},key="items")
                     elif method=='tasks.task.history.list':
                         rows=self.list_all(method,params[k],key="list")
                     elif method!='crm.company.contact.items.get':
@@ -231,9 +236,18 @@ def lead_rows(reader,uid,first,until):
     new={k for k,v in status.items() if norm(v['name'])=='не обработан'}
     if not excluded or not new:
         raise ValueError('Не найдены стадии для проверки лидов')
-    fields=['ID','STATUS_ID','DATE_CREATE','DATE_MODIFY','COMPANY_ID','CREATED_BY_ID','ASSIGNED_BY_ID','COMMENTS',tag]
-    fields.extend(x for x in [extra,comment] if x)
-    selection={'>=DATE_CREATE':first,'<DATE_CREATE':until,'=CREATED_BY_ID':uid}
+    archive=first is None
+    fields=['ID','STATUS_ID','DATE_CREATE','DATE_MODIFY','COMPANY_ID','CREATED_BY_ID','ASSIGNED_BY_ID',tag]
+    if extra:
+        fields.append(extra)
+    selection={'<DATE_CREATE':until,'=CREATED_BY_ID':uid}
+    if archive:
+        fields.extend(['TITLE','MOVED_TIME','STATUS_SEMANTIC_ID'])
+    else:
+        selection['>=DATE_CREATE']=first
+        fields.append('COMMENTS')
+        if comment:
+            fields.append(comment)
     rows=reader.listing('crm.lead.list',{'filter':selection,'select':fields})
     if any(str(r['CREATED_BY_ID'])!=str(uid) or tag not in r for r in rows):
         raise ValueError('Не подтверждено авторство или отсутствуют теги')
@@ -257,11 +271,23 @@ def lead_rows(reader,uid,first,until):
                      status=status[sid]['name'],new=sid in new,excluded=sid in excluded,company=company,
                      conflict=bool(std and alt and std!=alt),
                      investment='Инвестиции' in tags)
-        if not current['created'] or not (Bitrix24.ekb(first)<=current['created']<Bitrix24.ekb(until)):
+        if (not _valid_time(r['DATE_CREATE']) or current['created']>=Bitrix24.ekb(until)
+                or (not archive and current['created']<Bitrix24.ekb(first))):
             raise ValueError('Лид за пределами периода')
+        if archive:
+            if tags:
+                current["title"]=str(r.get('TITLE') or "")[:350]
+                current["modified"]=_valid_time(r.get("DATE_MODIFY"))
+                current["semantic"]=r.get("STATUS_SEMANTIC_ID") or current["semantic"]
+                if current["semantic"] in ("S","F"):
+                    current["closed_at"]=_valid_time(r.get("MOVED_TIME"))
+                result.append(current)
+            continue
         result.append(current)
         if not current['excluded']:
             direct[key]=[r.get('COMMENTS') or '',(r.get(comment) or '') if comment else '']
+    if archive:
+        return result
     params={k:{'filter[ENTITY_ID]':k,'filter[ENTITY_TYPE]':'lead',
             **{'select['+str(i)+']':field for i,field in enumerate(
                 ['ID','ENTITY_ID','ENTITY_TYPE','CREATED','AUTHOR_ID','COMMENT'])}} for k in direct}
@@ -397,6 +423,50 @@ def task_rows(reader,uid,first,until,previous_ids=()):
     return out
 
 
+def owner_departments(reader, users, local_depts):
+    departments={str(k):v for k,v in local_depts.items() if k}
+    users=sorted({int(x) for x in users if positive_id(x)})
+    if not users:
+        return departments
+    from .marketing_kpi import SALES
+    try:
+        labels={str(d['ID']):d['NAME'] for d in reader.list_all('department.get',{})}
+        for n in range(0,len(users),50):
+            for p in reader.list_all('user.get',{'FILTER':{'ID':users[n:n+50]}}):
+                names=[labels.get(str(g)) for g in p.get('UF_DEPARTMENT') or [] if labels.get(str(g))]
+                if names:
+                    departments[str(p['ID'])]=next((g for g in names if norm(g) in SALES),names[0])
+    except RuntimeError:
+        pass
+    return departments
+
+
+def processed_rows(reader,uid,first,until,local_depts):
+    """The mover of the current final stage, never the editor, creator or assignee."""
+    stages=reader.lead_statuses()
+    fields=['ID','STATUS_ID','STATUS_SEMANTIC_ID','ASSIGNED_BY_ID','MOVED_BY_ID','MOVED_TIME']
+    records=reader.listing('crm.lead.list',{'filter':{'=MOVED_BY_ID':uid,'>=MOVED_TIME':first,
+                                                     '<MOVED_TIME':until},'select':fields})
+    rows=[]
+    for r in records:
+        status=stages.get(str(r['STATUS_ID'])) or {}
+        result=r.get("STATUS_SEMANTIC_ID") or status.get("semantics")
+        if result not in ("S","F"):
+            continue
+        actor=positive_id(r.get("MOVED_BY_ID"))
+        at=_valid_time(r.get("MOVED_TIME"))
+        if not actor or not at:
+            raise ValueError("Нет подтверждения автора или времени смены стадии.")
+        if actor!=str(uid) or not Bitrix24.ekb(first)<=at<Bitrix24.ekb(until):
+            continue
+        rows.append(dict(id=str(r['ID']),owner_id=positive_id(r.get("ASSIGNED_BY_ID")),
+                         actor=actor,at=at,result=result))
+    departments=owner_departments(reader,[r["owner_id"] for r in rows],local_depts)
+    for r in rows:
+        r["department"]=departments.get(r["owner_id"])
+    return rows
+
+
 def current_queue(reader,uid,local_depts):
     stages=reader.lead_statuses()
     statuses=[k for k,v in stages.items() if norm(v['name'])=='не обработан']
@@ -406,17 +476,7 @@ def current_queue(reader,uid,local_depts):
             'select':['ID','STATUS_ID','ASSIGNED_BY_ID','DATE_CREATE']})
     if any(str(x.get('STATUS_ID')) not in statuses for x in pending):
         raise ValueError("Не удалось проверить фильтр стадии")
-    users=sorted({int(x['ASSIGNED_BY_ID']) for x in pending if positive_id(x.get('ASSIGNED_BY_ID'))})
-    departments={str(k):v for k,v in local_depts.items() if k}
-    try:
-        labels={str(d['ID']):d['NAME'] for d in reader.list_all('department.get',{})}
-        for n in range(0,len(users),50):
-            for p in reader.list_all('user.get',{'FILTER':{'ID':users[n:n+50]}}):
-                names=[labels.get(str(g)) for g in p.get('UF_DEPARTMENT') or [] if labels.get(str(g))]
-                if names:
-                    departments[str(p['ID'])]=next((g for g in names if norm(g) in ('оп','отдел продаж','отдел продаж (оп)')),names[0])
-    except RuntimeError:
-        pass
+    departments=owner_departments(reader,[x["ASSIGNED_BY_ID"] for x in pending],local_depts)
     return [dict(id=str(x['ID']),stage='Не обработан',created=Bitrix24.ekb(x["DATE_CREATE"]),
             owner_id=positive_id(x['ASSIGNED_BY_ID']),department=departments.get(str(x['ASSIGNED_BY_ID'])),
             personal=str(x['ASSIGNED_BY_ID'])==str(uid)) for x in pending]
@@ -534,7 +594,13 @@ def get_evidence(cfg,person,first,until,task_ids,parents,departments):
     extra=additional_checks(reader,leads,companies,uid)
     pending=current_queue(reader,uid,departments)
     jobs=task_rows(reader,uid,first,until,task_ids)
-    return dict(companies=dict(rows=companies,summary=summary,groups=groups),
+    processed=None
+    if cfg.get("marketing",{}).get("processed_leads") is True:
+        try:
+            processed=processed_rows(reader,uid,first,until,departments)
+        except (RuntimeError, ValueError, B24Error, KeyError, TypeError) as exc:
+            print("Маркетинг · нет сведений об обработанных лидах",type(exc).__name__,flush=True)
+    return dict(processed=processed,companies=dict(rows=companies,summary=summary,groups=groups),
                 leads=dict(leads=leads,stamp=until,uid=uid),added=extra,
                 current=dict(pending=pending,stamp=dt.datetime.now(LOCAL).isoformat(timespec='seconds')),
                 tasks=dict(rows=jobs,parents=list(parents.intersection({o['id'] for o in jobs}))))
@@ -597,6 +663,33 @@ def contacts(reader, leads):
         events=[value for a in batch if (value:=attempt(a))]
         results[key]=events
     return results
+
+
+def lead_movements(reader, leads):
+    """Read one lead per batch entry, including journeys older than the common CRM import."""
+    if not leads:
+        return {}
+    labels=reader.lead_statuses()
+    queries={row["id"]:{"entityTypeId":1, "filter[OWNER_ID]":row["id"], "order[ID]":"ASC"} for row in leads}
+    replies=reader.grouped("crm.stagehistory.list",queries)
+    result={}
+    for key in queries:
+        batch=replies.get(key)
+        if batch is None:
+            raise ValueError("Не получена история стадий лида.")
+        rows=[]
+        for entry in batch:
+            if str(entry.get("OWNER_ID"))!=key:
+                raise ValueError("Неверная связь стадии и лида.")
+            code=str(entry.get("STATUS_ID") or entry.get("STAGE_ID") or "")
+            stamp=_valid_time(entry.get("CREATED_TIME"))
+            if not code or not stamp or not positive_id(entry.get("ID")):
+                raise ValueError("В истории лида не определена стадия или дата перехода.")
+            label=labels.get(code) or {}
+            rows.append(dict(id=f"lead{key}:{entry['ID']}",ts=stamp,stage_id=code,stage=label.get('name') or code,
+                             semantic=entry.get("STATUS_SEMANTIC_ID") or entry.get("STAGE_SEMANTIC_ID") or label.get("semantics")))
+        result[key]=rows
+    return result
 
 
 def deal_links(reader, leads):
