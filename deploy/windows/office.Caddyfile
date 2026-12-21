@@ -12,8 +12,17 @@
 	encode gzip
 }
 
+(santa_app) {
+	@santa_app path /santa /santa/*
+	reverse_proxy @santa_app 127.0.0.1:8797 {
+		header_up -Cookie
+		header_down -Set-Cookie
+	}
+}
+
 https://kpi.transtehcom.ru:8443 {
 	import office_https
+	import santa_app
 	reverse_proxy 127.0.0.1:8081
 }
 
@@ -31,6 +40,7 @@ https://360.transtehcom.ru:8443 {
 
 https://kpi.transtehcom.ru:443 {
 	import office_lan_https
+	import santa_app
 	reverse_proxy 127.0.0.1:8081
 }
 
