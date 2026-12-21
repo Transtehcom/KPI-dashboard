@@ -1720,7 +1720,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         const draft = state.boot.positions?.[person.position]?.draft;
         const target = section((draft ? "Черновик KPI · " : "Начислено по KPI · ") + esc(mLabel(month)));
         if (!person.position) target.textContent = "KPI не назначен";
-        else if (draft) target.textContent = "Показатели на согласовании. Расчёт отключён.";
+        else if (draft && person.position === "hr" && manager && state.boot.hr_trial && !PREVIEW) {
+          target.innerHTML = '<a class="hr-trial-open btn" href="#hr-trial">Пробный расчёт HR →</a><p>Без начислений</p>';
+        } else if (draft) target.textContent = "Показатели на согласовании. Расчёт отключён.";
         else api(`/api/employee-trend?login=${encodeURIComponent(person.login)}&month=${month}`).then(({trend}) => {
           if (!target.isConnected) return;
           const rows = trend.filter(r => r.month <= month).slice(-6);
@@ -2616,14 +2618,17 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const chartTrend = chartYear === d.month.slice(0, 4) ? d.trend : rememberedYear.trend;
     const trial=!!d.trialMode;
     if (d.draft && !trial) {
+      const hrTrial = d.position === "hr" && isMgr && b.hr_trial && !PREVIEW;
       main.innerHTML = `<div class="head"><div><div class="eyebrow">${esc(d.department)} · ${esc(d.position_title)}</div><h1>${crmLink(d.name, d.url)}</h1>
         <div class="sub">${mLabel(d.month)} · Черновик KPI</div></div>${isMgr ? `<button class="btn" id="backBtn">К команде</button>` : kpiRulesButton()}</div>
         <section class="panel"><div class="panel-h"><h2>Черновик · начисление премии отключено</h2></div><div class="panel-b">
-          <p>Правила сохранены из регламента. До уточнения настроек показатели не оцениваются и не входят в итоги команды.</p>
-          <ul>${d.setup_issues.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div></section>
+          ${hrTrial ? `<p>Кадровые события из ЗУП и поручения руководителей из Б24 доступны в пробном отчёте. Они не влияют на премию.</p>
+            <a href="#hr-trial" class="btn hr-trial-open">Пробный расчёт HR →</a>` :
+            `<p>Правила сохранены из регламента. До уточнения настроек показатели не оцениваются и не входят в итоги команды.</p>
+            <ul>${d.setup_issues.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>`}</div></section>
         <section class="cards">${d.items.map((i) => `<article class="panel"><div class="panel-h"><div><div class="eyebrow">KPI ${i.n} · ${Math.round(i.weight * 100)}% · Черновик</div><h2>${esc(i.title)}</h2></div></div>
           <div class="panel-b"><div class="muted small">${esc(i.period)} · ${esc(i.target_text)}</div><p>${esc(i.description)}</p>
-            ${draftNotes(i)}
+            ${draftNotes(i, hrTrial)}
             ${(i.components || []).map((c) => `<p class="small">${esc(c.name)} · <b>${fmtVal(c.fact, c.unit)}</b> · справочно</p>`).join("")}
             ${kpiExtra(i)}
             ${i.details ? `<details class="more"><summary>Проверка поручений · ${numberOfRecords(i.details.rows.length)}</summary><div class="more-b">
@@ -5852,9 +5857,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   function kpiRulesButton() {
     return '<button class="btn" type="button" data-kpi-rules>Методика</button>';
   }
-  function draftNotes(item) {
+  function draftNotes(item, hrTrial = false) {
     const n = item.draft_notes;
     if (!n) return "";
+    if (hrTrial) return `<div class="draft-notes"><div class="draft-sources">
+      <b>Что проверяет руководитель</b><p>${esc(n.manual)}</p></div></div>`;
     return `<div class="draft-notes">
       <div class="draft-gap"><b>Что мешает расчёту</b><p>${esc(n.gap)}</p></div>
       <div class="draft-questions"><b>Вопросы для согласования</b>
@@ -5891,11 +5898,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       <div class="head"><div><div class="eyebrow">Методика</div><h1>${draftOnly ? "Черновик KPI" : "Правила расчёта KPI"}</h1></div><button class="btn" type="button" data-close>Закрыть</button></div>
       ${draftOnly ? "" : `<p class="desc" style="margin:0">Для пункта с несколькими нормативами обычно берём наименьший процент выполнения. Если в карточке KPI указаны равные доли критериев, берём среднее. В этом случае каждый критерий учитываем в пределах от 0 до 100%.
       ${b.payout_mode === "binary" ? "Пункт оплачивается полностью при выполнении 100% норматива." : "Выплата = стоимость пункта × целый процент выполнения из карточки / 100, максимум 100% стоимости. Нижнего порога нет: 29% от 2 000 ₽ = 580 ₽; 114% = 2 000 ₽. Обнуления за штрафы и ожидание обязательных данных сохраняются."}</p>`}
-      ${own.map((k) => { const p = b.positions[k]; return `<section style="display:flex;flex-direction:column;gap:10px"><div><div class="eyebrow">${esc(p.department)} · ${esc(p.doc || "")}</div><h2>${esc(p.title)}</h2>
-        <div class="small muted">${p.draft ? "Черновик · показатели не оцениваются и не входят в итоги команды" : `Оклад ${rub(p.salary)} + KPI ${rub(p.kpi_bonus)}`}</div></div>
-        ${p.draft ? `<div class="panel panel-b"><ul>${p.setup_issues.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
+      ${own.map((k) => { const p = b.positions[k]; const hrTrial = k === "hr" && b.hr_trial && b.me.role === "manager" && !PREVIEW; return `<section style="display:flex;flex-direction:column;gap:10px"><div><div class="eyebrow">${esc(p.department)} · ${esc(p.doc || "")}</div><h2>${esc(p.title)}</h2>
+        <div class="small muted">${hrTrial ? "Пробный расчёт · без начислений" : p.draft ? "Черновик · показатели не оцениваются и не входят в итоги команды" : `Оклад ${rub(p.salary)} + KPI ${rub(p.kpi_bonus)}`}</div></div>
+        ${hrTrial ? '<a class="hr-trial-open btn" data-close href="#hr-trial">Пробный расчёт HR →</a>' : p.draft ? `<div class="panel panel-b"><ul>${p.setup_issues.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
         ${p.items.map((i) => `<div class="rule"><div class="w">${Math.round(i.weight * 100)}%</div><div><h3>KPI ${i.n}. ${esc(i.title)}</h3>
-          <div class="small muted">${esc(i.period)} · ${esc(i.target_text)} · ${p.draft ? "Не рассчитывается" : `${nf(p.kpi_bonus * i.weight)} ₽`}</div><p>${esc(i.description)}</p>${draftNotes(i)}</div></div>`).join("")}</section>`; }).join("")}
+          <div class="small muted">${esc(i.period)} · ${esc(i.target_text)} · ${hrTrial ? "Без начислений" : p.draft ? "Не рассчитывается" : `${nf(p.kpi_bonus * i.weight)} ₽`}</div><p>${esc(i.description)}</p>${draftNotes(i, hrTrial)}</div></div>`).join("")}</section>`; }).join("")}
     </div>`;
     document.body.appendChild(dr);
     const close = () => dr.remove();

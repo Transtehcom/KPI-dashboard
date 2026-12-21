@@ -40,3 +40,24 @@ assert.doesNotMatch(nav.draftProfiles({hr:profile},[],false),/href="#hr-trial"/)
 assert.ok(app.includes('api("/api/hr-trial")'));
 assert.ok(app.includes('view === "hr-trial" && isMgr && state.boot.hr_trial && !PREVIEW'));
 console.log("HR trial comparison, empty states, access and non-persistent calculation passed");
+
+const section = {lastElementChild:{}};
+const panel = {querySelector:id=>id==="select"?null:{append(){},children:[section]}};
+const boot = {me:{login:"hr",role:"manager"}, employees:[{login:"hr",name:"Тест",position:"hr"}],
+  positions:{hr:profile}, current_month:"2026-12", hr_trial:true};
+const drawer = {addEventListener(){}, querySelector(){return {focus(){}}}};
+const context = vm.createContext({state:{boot}, PREVIEW:null, esc:String, mLabel:String,
+  document:{createElement:tag=>tag==="section"?section:drawer,body:{appendChild(){}}}});
+vm.runInContext(app.slice(app.indexOf("  function bindHomeStats("),app.indexOf("  function renderHome()")),context);
+vm.runInContext(app.slice(app.indexOf("  function kpiRulesButton("),app.indexOf("  function renderNoKpi(")),context);
+context.bindHomeStats(panel,[{key:"kpi"}]);
+assert.match(section.lastElementChild.innerHTML,/href="#hr-trial"/);
+context.showRules("hr");
+assert.match(drawer.innerHTML,/href="#hr-trial"/);
+assert.doesNotMatch(drawer.innerHTML,/Не рассчитывается|Что мешает расчёту/);
+section.lastElementChild={};
+boot.me.role="employee";
+context.bindHomeStats(panel,[{key:"kpi"}]);
+assert.equal(section.lastElementChild.innerHTML,undefined);
+assert.match(section.lastElementChild.textContent,/на согласовании/);
+console.log("HR trial is linked from the assigned profile and methodology only for admins");

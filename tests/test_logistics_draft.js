@@ -38,6 +38,21 @@ for (const role of ["hr"]) {
   assert.ok(!/₽|<input|Проверка поручений/.test(main.innerHTML));
   assert.ok(!/ЗУП|1С/.test(main.innerHTML));
 }
+context.state.boot.me.role = "manager";
+context.state.boot.hr_trial = true;
+context.PREVIEW = null;
+const hrProfile = {...rules.positions.hr,position:"hr",position_title:"HR",name:"Тест",month:"2026-12"};
+context.renderEmp(hrProfile);
+assert.match(main.innerHTML, /href="#hr-trial"/);
+assert.doesNotMatch(main.innerHTML,/Что мешает расчёту|показатели не оцениваются|₽/);
+context.PREVIEW = {};
+context.renderEmp(hrProfile);
+assert.doesNotMatch(main.innerHTML,/href="#hr-trial"/);
+context.PREVIEW = null;
+context.state.boot.me.role = "employee";
+context.renderEmp(hrProfile);
+assert.doesNotMatch(main.innerHTML,/href="#hr-trial"/);
+context.state.boot.hr_trial = false;
 assert.ok(!context.draftProfiles({ pm:rules.positions.pm }, []));
 assert.match(context.draftNotes({draft_notes:{gap:"<test>",source:"",manual:"",questions:[]}}), /&lt;test>/);
 
