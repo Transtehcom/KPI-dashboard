@@ -171,7 +171,7 @@ export function funnel(container,data,filters,change,ui){
       <button type="button" class="btn" data-apply>Применить</button></div></details></div>`;
   }
   const filterBar=`<div class="filters no-print">
-    ${ui.periodHtml(opts,'mkf')}
+    ${ui.periodHtml(opts,'mkf',true,data.history_complete===false?'Загруженный период':'Всё время')}
     ${optionsMenu('fDirections','Направления',data.filters.tags.map(id=>({id,name:id,count:data.filters.tag_counts?.[id]})),filters.tags)}
     <label for="mk-dept">Отдел<select id="mk-dept">${option('','Все',filters.department)}
       ${(data.filters.departments||[]).map(d=>option(d.id||'_none',d.name+' ('+d.count+')',filters.department)).join('')}</select></label>
@@ -218,7 +218,9 @@ export function funnel(container,data,filters,change,ui){
       </details></div></section>`;
   const $=s=>root.querySelector(s);
   root.innerHTML=style+`<div class="head"><div><div class="eyebrow">Битрикс24 · CRM · Маркетинг</div><h1>Воронка маркетинговых лидов</h1>
-    <div class="sub">Автор · ${esc(data.author)} · По дате создания лидов с тегами · ${date(data.start)} – ${date(data.end)} · Обновлено ${date(data.stamp)}</div></div>${filterBar}</div>
+    <div class="sub">По дате создания лидов с тегами · ${date(data.start)} – ${date(data.end)} · Обновлено ${date(data.stamp)}</div></div>${filterBar}</div>
+    ${data.history_complete===false ? '<p class="mk-info">История загружена не полностью. '+
+      (data.history_updated?'Ранние лиды показаны по состоянию на '+date(data.history_updated)+'.':'Показаны только доступные месяцы.')+'</p>' : ''}
     ${!data.selected.length?'<p class="mk-info">За этот период данных нет. Выберите другой период.</p>':''}
     <div class="mk-grid">${conversion('createdLead','Конверсия в созданные сделки',data.created_pct,data.created_leads)}
       ${conversion('wonLead','Конверсия в успешные сделки',data.won_pct,data.won_leads)}</div>
@@ -227,7 +229,7 @@ export function funnel(container,data,filters,change,ui){
     <section class="panel mk-detail" id="fStageDetail"></section>
     ${timeBlock}
     <details class="panel more"><summary>Как считаются этапы и конверсия</summary><div class="more-b">
-    <p>Учитываются только лиды автора с тегами. «Взяты в работу» означает переход из «Распределённых» на любую другую стадию. Для переговоров и ТКП нужен реальный переход на соответствующий этап. Повторный переход не увеличивает число лидов.</p>
+    <p>Учитываем лиды с тегами, которые создал маркетолог. Лиды, где он остаётся ответственным, в воронку не входят. Для привязки достаточно компании. В «Взяты в работу» входят лиды, которые вышли из «Распределённых» и по которым была хотя бы одна попытка связи, включая недозвон. Для переговоров и ТКП нужен реальный переход на соответствующий этап. Повторный переход не увеличивает число лидов.</p>
     <p>В «Сделках» считаются уникальные сделки с прямой связью. В конверсии каждый лид с такой сделкой учитывается один раз. События прослеживаются до даты обновления.</p></div></details>`;
   paintFunnels();
   const apply=next=>change({...next,selected:'total'});
@@ -315,7 +317,7 @@ function marketingCard(d, live) {
           const rejected=v.rows.filter(r => !decision(r)?.counted);
           group('Не засчитано в KPI', rejected, info);
           marketingNote=rejected.length ? 'Нажмите «Не засчитано в KPI», чтобы увидеть причины по каждому лиду.'
-            : 'Сайт компании указывать необязательно.';
+            : 'Для привязки достаточно компании. Контакт и сайт необязательны.';
         }
         for(const [code,label] of Object.entries(reasons)){
           if(live && code==='review')continue;
@@ -337,7 +339,7 @@ function marketingCard(d, live) {
         }
         notes=[projects?'Лиды с тегом «Инвестиции». Содержание комментария и повторные проекты требуют проверки.':
           'Лиды с тегами, кроме «Инвестиций». Компания создана не более чем за пять суток до лида и учитывается один раз за месяц. Интерес и проверку рисков в Checko подтверждают отдельно.',
-          'Сайт указывать необязательно. Нужен комментарий автора в месяце создания лида. Проигрыш «Не целевой» исключён.'];
+          'Для привязки достаточно компании. Контакт и сайт необязательны. Нужен комментарий автора в месяце создания лида. Проигрыш «Не целевой» исключён.'];
         break;
       }
       case 'marketing_inbound':{
@@ -345,6 +347,14 @@ function marketingCard(d, live) {
         group('Не обработаны более двух рабочих дней',v.overdue,r=>({label:'Лид № '+r.id+' · '+r.department+' · '+r.days+' раб. дн.',url:r.url}));
         extra.push({label:'В пределах срока',value:v.recent},{label:'Отдел продаж',value:v.sales},{label:'Отдел не определён',value:v.unknown});
         if(v.excluded)extra.push({label:'Исключено по ответственному',value:v.excluded});
+        if(v.processed){
+          const p=v.processed;
+          const show=r=>({label:'Лид № '+r.id+' · '+date(r.at)+' · '+r.department,url:r.url});
+          group('Обработано за месяц вне ОП',[...p.converted,...p.rejected].sort((a,b)=>b.at.localeCompare(a.at)),show);
+          group('Сконвертировано',p.converted,show);
+          group('Забраковано',p.rejected,show);
+          if(p.unknown)extra.push({label:'Вне подсчёта · отдел неизвестен',value:p.unknown});
+        }
         details={columns:['Лид','Создан','Отдел','Рабочих дней'],rows:v.overdue.map(r=>['№ '+r.id,date(r.created),r.department,r.days]),links:v.overdue.map(r=>[r.url])};
         notes=['Очередь «Не обработан» на '+date(v.asof)+'. День создания не входит в срок. Пробная норма выполнена, если есть проверенные лиды вне продаж и нет просроченных.'];
         break;
@@ -383,7 +393,11 @@ function marketingCard(d, live) {
       }
     }
     if (live) {
-      if (item.code==='marketing_inbound') marketingNote='Очередь на '+date(v.asof)+'. День создания в срок не входит.';
+      if (item.code==='marketing_inbound') {
+        marketingNote='Очередь на '+date(v.asof)+'. День создания в срок не входит.';
+        if(v.processed)marketingNote+=' Обработанные лиды считаются по последнему переводу в конечную стадию самим маркетологом. На премию этот счётчик не влияет.';
+        if(v.processed===null)marketingNote+=' Данные об авторе перехода на конечную стадию недоступны.';
+      }
       if (item.code==='marketing_crm') marketingNote=crmNote(v);
       if (item.code==='marketing_materials') marketingNote='При приёмке 90% плана и выше начисляется вся сумма за этот KPI.';
       if (item.code==='marketing_discipline') marketingNote='В срок закрыто '+v.ontime+' из '+v.due+' задач. Будущие сроки исключены.';

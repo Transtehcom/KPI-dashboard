@@ -115,6 +115,25 @@ class LiveMarketingTest(unittest.TestCase):
         self.decide("9999",0,status=400)
         self.assertEqual(self.request()["payout"],2870)
 
+    def test_processed_counters_are_clickable_but_have_no_effect_on_payroll(self):
+        goals=[tuple(r.get(k) for k in ("payout","status","pct")) for r in self.request()["items"]]
+        jobs=self.items["marketing_inbound"]
+        jobs["processed"]=dict(total=2,unknown=0,converted=[dict(id="91")],rejected=[dict(id="92")])
+        self.update()
+        for role in ("boss","test"):
+            results=self.request(role)
+            self.assertEqual(goals,[(r["payout"],r["status"],r["pct"]) for r in results["items"]])
+            shown=results["marketing_evidence"]["items"]["marketing_inbound"]["processed"]
+            self.assertEqual((shown["total"],shown["converted"][0]["id"],shown["rejected"][0]["id"]),(2,"91","92"))
+        jobs.update(overdue=[],recent=1)
+        self.update()
+        self.assertEqual(self.request()["items"][2]["payout"],1500)
+        jobs["processed"]=None
+        self.update()
+        self.assertEqual(self.request()["items"][2]["payout"],1500)
+        self.app.user("other").update(department=self.author["department"],view_dept_kpi=True)
+        self.assertNotIn("marketing_evidence",self.request("other"))
+
     def test_each_record_decision_has_its_own_scope(self):
         self.decide("1",0)
         self.assertEqual(self.request()["payout"],2820)

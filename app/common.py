@@ -135,6 +135,9 @@ CREATE TABLE IF NOT EXISTS hr_trial_report (
 CREATE TABLE IF NOT EXISTS marketing_months (
  login TEXT NOT NULL, author TEXT NOT NULL, month TEXT NOT NULL, updated TEXT NOT NULL,
  funnel TEXT NOT NULL, trial TEXT NOT NULL, PRIMARY KEY(login,author,month));
+CREATE TABLE IF NOT EXISTS marketing_funnel_history (
+ login TEXT NOT NULL, author TEXT NOT NULL, before_month TEXT NOT NULL, updated TEXT NOT NULL,
+ funnel TEXT NOT NULL, PRIMARY KEY(login,author));
 -- «Воронки → Факт»: переходы лидов и сделок по стадиям (crm.stagehistory.list) и карточки этих записей, в том числе закрытых
 CREATE TABLE IF NOT EXISTS stage_moves (
   id TEXT PRIMARY KEY, entity TEXT, rid TEXT, category_id TEXT, category TEXT, stage_id TEXT, stage TEXT, stage_sort INTEGER,

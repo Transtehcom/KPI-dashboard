@@ -55,11 +55,36 @@ class Funnel(unittest.TestCase):
         self.assertNotIn("secret-value",str(data))
         self.assertNotIn("do not retain",str(data))
 
-    def test_direct_close_counts_as_taken_only_after_distribution(self):
+    def test_a_real_attempt_and_departure_from_distribution_are_both_required(self):
+        leads=[lead(1),lead(2),lead(3),lead(4,author="7",owner="7"),lead(5,semantic="F")]
+        transitions=[move(2,"D","11:00:00"),move(3,"M","11:30:00")]
+        events={str(i):transitions for i in [1,2,4,5]}
+        missed=src.attempt(call())
+        author_call=src.attempt(call(RESPONSIBLE_ID="7"))
+        rows=m.enrich(leads,7,events,{"1":[missed],"2":[author_call],"3":[missed],"4":[missed],"5":[]},
+                      [],{"7":"Автор","11":"Менеджер"},"2026-12-18T12:10:00")
+        data=m.summarize(rows,{"marketing":{"author_id":7}})
+        self.assertEqual((data["steps"]["total"],data["steps"]["taken"]),(4,1))
+        self.assertEqual([x["id"] for x in data["rows"] if x["taken"]],["1"])
+        self.assertEqual(data["no_touch"],1)
+        self.assertNotIn("7",[r["id"] for r in data["filters"]["managers"]])
+        self.assertTrue(all(not r['taken'] or (r['first'] and not r['no_touch']) for r in data["rows"]))
+        self.assertEqual(m.summarize(rows,{"marketing":{"author_id":7}},managers=["7"])["steps"]["total"],0)
+
+    def test_cached_no_contact_is_not_counted_even_before_next_refresh(self):
+        rows=self.calculate(touches={"1":[],"2":[]})["rows"]
+        closed=next(r for r in rows if r["id"]=="1")
+        closed["taken"]="2026-11-01T11:00:00"
+        data=m.summarize(rows,self.cfg)
+        self.assertEqual(data["steps"]["taken"],0)
+        self.assertFalse(any(r["taken"] for r in data["rows"]))
+        self.assertTrue(closed["taken"])
+
+    def test_direct_close_without_an_attempt_is_not_taken(self):
         d=self.calculate(stages={"1":[move(1,"D","10:30:00"),move(2,"S","12:00:00","S")],
                                  "2":[move(3,"N","10:40:00"),move(4,"TK","11:50:00")]},
                          deals=[],touches={"1":[],"2":[]})
-        self.assertEqual(d["steps"]["taken"],1)
+        self.assertEqual(d["steps"]["taken"],0)
         self.assertEqual(d["steps"]["request"],1)
         self.assertEqual(d["steps"]["won"],0)
         self.assertEqual(d["no_touch"],1)

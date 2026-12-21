@@ -12,7 +12,7 @@ class ReadOnlyTrial(unittest.TestCase):
         self.api=Reader({'webhook':'https://example.test/no-secret'})
         self.co=dict(created='2026-11-02T09:00:00',inn=True,region=True,industry=True,
                      name=True,website=True,source=True,phone=True,email=False,duplicate=False)
-        self.extra={'connected':{},'linkdata':{}}
+        self.extra={'linkdata':{}}
         self.lead=dict(id='11',created='2026-11-07T09:00:00',company='7',excluded=False,conflict=False,
                        tags=['БПЛА'],investment=False,notes={'in_month':{'nonempty':True},'own':{'nonempty':True}},
                        status='Недозвон',reassigned=True)
@@ -47,10 +47,11 @@ class ReadOnlyTrial(unittest.TestCase):
             lead=dict(self.lead,notes={'in_month':{'nonempty':False},'own':{'nonempty':yes},'any':True})
             self.assertEqual(classify(lead,self.co,self.extra)['reason'],want)
 
-    def test_contact_and_optional_website(self):
-        co=dict(self.co,website=False,phone=False)
-        self.assertEqual(classify(self.lead,co,self.extra)['missing'],['contacts'])
-        self.extra['connected']['7']=True
+    def test_company_is_enough_without_contact_phone_email_or_website(self):
+        co=dict(self.co,website=False,phone=False,email=False)
+        for investment in (False,True):
+            self.assertEqual(classify(dict(self.lead,investment=investment),co,{})['missing'],[])
+            self.assertEqual(classify(dict(self.lead,investment=investment,company=None),None,{})['reason'],'no_link')
         obj=individual([self.lead],'2026-11',False,{'7':co},self.extra,{})[0]
         self.assertEqual((obj['strict'],obj['missing']),('review',[]))
         co['region']=False
@@ -71,7 +72,7 @@ class ReadOnlyTrial(unittest.TestCase):
         by_id,s,duplicates=company_audit(cos,req,'reg','source',client_types={'CUSTOMER'})
         self.assertEqual(duplicates,[('1','2')])
         self.assertEqual(s['missing']['inn'],1)
-        self.assertFalse(by_id['1']['phone'])
+        self.assertNotIn('phone',by_id['1'])
         self.assertNotIn('1234567890',repr(s))
         self.assertNotIn('АБ, ООО',repr(by_id))
 
@@ -83,12 +84,12 @@ class ReadOnlyTrial(unittest.TestCase):
         self.assertEqual([(r["id"],r["strict"]) for r in companies],[("2","review"),("3","repeat")])
         self.assertEqual([r["id"] for r in projects],["4"])
 
-    def test_investment_without_a_site_still_needs_contacts_and_a_comment(self):
+    def test_investment_without_a_site_or_contact_still_needs_source_and_comment(self):
         co=dict(self.co,website=False,phone=False,source=False)
         lead=dict(self.lead,investment=True,tags=['Инвестиции'],
                   notes={'in_month':{'nonempty':False},'own':{'nonempty':False}})
         row=individual([lead],'2026-11',True,{'7':co},self.extra,{})[0]
-        self.assertEqual(row['missing'],['source','contacts'])
+        self.assertEqual(row['missing'],['source'])
         self.assertEqual(set(row['reasons']),{'no_note','field_issues'})
         accepted=classify(dict(self.lead,investment=True),dict(self.co,website=False),self.extra)
         self.assertEqual((accepted['reason'],accepted['missing']),('review',[]))
