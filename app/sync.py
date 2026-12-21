@@ -41,6 +41,14 @@ def start_background(con, config):
 def run(con, config, force_demo=False):
     if not _running.acquire(blocking=False):
         return {"status": "busy", "message": "Синхронизация уже выполняется"}
+    try:
+        return _run_once(con, config, force_demo)
+    finally:
+        # A failed log write must not leave the hourly scheduler permanently busy.
+        _running.release()
+
+
+def _run_once(con, config, force_demo):
     started = dt.datetime.now().isoformat(timespec="seconds")
     _progress.update(started=started, step="Подготовка")
 
@@ -343,10 +351,13 @@ def run(con, config, force_demo=False):
     finally:
         finished = dt.datetime.now().isoformat(timespec="seconds")
         with db_lock():
-            con.execute("INSERT INTO sync_log (started, finished, status, message) VALUES (?,?,?,?)",
-                        (started, finished, status, "\n".join(log)))
-            con.commit()
-        _running.release()
+            try:
+                con.execute("INSERT INTO sync_log (started, finished, status, message) VALUES (?,?,?,?)",
+                            (started, finished, status, "\n".join(log)))
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
     return {"status": status, "message": "\n".join(log), "finished": finished}
 
 

@@ -1,4 +1,6 @@
 import datetime as dt
+import sqlite3
+import threading
 import unittest
 from unittest import mock
 
@@ -89,6 +91,18 @@ class SchedulerTest(unittest.TestCase):
                     'Ошибка 1С: HTTP Error 503: Service Unavailable')
         self.first_cycle()
         self.assertEqual(sync.last_sync(self.con)['status'],'ok')
+
+    def test_journal_commit_failure_releases_sync_lock_and_next_cycle_recovers(self):
+        conn = mock.Mock(wraps=self.con)
+        conn.commit.side_effect = sqlite3.DatabaseError("another row available")
+        with mock.patch("app.sync._running", new=threading.Lock()), \
+             mock.patch("app.sync.employees.apply"), mock.patch("app.sync.demo.generate",return_value={}):
+            with self.assertRaises(sqlite3.DatabaseError):
+                sync.run(conn, {"mode":"demo"})
+            self.assertFalse(sync.is_running())
+            self.assertFalse(self.con.in_transaction)
+            self.assertEqual(sync.run(self.con, {"mode":"demo"})["status"], "ok")
+            self.assertEqual(self.con.execute("SELECT COUNT(*) FROM sync_log").fetchone()[0], 1)
 
     def test_disabled_scheduler_has_no_background_thread(self):
         for config in ({'mode':'demo'}, {'mode':'live','sync':{'interval_minutes':0}}):
