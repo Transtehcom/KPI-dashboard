@@ -1,17 +1,15 @@
-"""HR payroll facts. No network access and no per-person ZUP records."""
+"""HR payroll calculations from the local data, without names or raw ZUP identifiers."""
 from datetime import datetime, timezone
 import json
 import math
 
-from . import hr_trial as source
+from . import hr_automation, hr_hiring, hr_trial as source
 from .common import db_lock, month_add
 
 # The saved pair is the source numerator and denominator, never a precomputed payout.
 INPUTS = {
-    "hr_vacancy_time": ("Сумма дней ожидания", "Фактические выходы"),
     "hr_probation": ("Прошли испытание", "Принято по ЗУП"),
     "hr_productivity": ("Сумма рабочих дней", "Вышли на норму"),
-    "hr_automation": ("Принято процессов", "Утверждено по плану"),
     "hr_discipline": ("Баллов набрано", "Максимум баллов"),
 }
 
@@ -148,20 +146,40 @@ def calculate(engine, employee, ctx, code, params):
     if not snap["assigned"]:
         result["hr_note"] = "Нужно проверить привязку должности к ответственному HR."
         result["hr_state"] = "nodata"
-    if code in ("hr_vacancy_time", "hr_productivity"):
-        vacancy = code == "hr_vacancy_time"
-        name = "От собеседования до выхода" if vacancy else "До выхода на норму"
-        components.append(comp(name, fact, target, "дн", op="<=", source=SRC_MAN))
-        if vacancy:
-            extra.append(_extra("Оформлено приёмов в ЗУП", row.get("hired")))
-        elif snap["editable"]:
+    if code == "hr_vacancy_time":
+        stats = hr_hiring.report(engine.con,employee,ctx["month"],row.get("hired")) if snap["editable"] else None
+        components.append(comp("От публикации вакансии до приёма", stats["mean"] if stats else None,
+                               target, "дн", op="<=", source="hh.ru + 1С ЗУП"))
+        if stats:
+            extra.append(_extra("Принято по ЗУП", stats["total"]))
+            if not stats["complete"]:
+                result.update(hr_state="nodata",hr_note="Ждём полную загрузку приёмов из ЗУП.")
+            elif not stats["total"]:
+                result.update(hr_state="hr_empty",hr_note="В этом месяце нет приёмов.")
+            else:
+                extra.extend(_extra(label,stats[key]) for key,label in (
+                    ("matched","В расчёте"), ("automatic","Подобрано автоматически"),
+                    ("manual","Выбрано HR"), ("pending","Требуют проверки"),
+                    ("external","Без hh.ru")))
+                extra.append(_extra("Сумма календарных дней",stats["days"] if stats["matched"] else None))
+                if stats["pending"]:
+                    preliminary = ("Предварительный срок рассчитан только по связанным приёмам."
+                                   if stats["matched"] else "Выберите вакансии для расчёта срока.")
+                    if params.get("hold_unresolved", True) or not stats["matched"]:
+                        result["hr_state"] = "awaiting"
+                        preliminary += " До проверки всех приёмов премия за этот пункт не начисляется."
+                    result["hr_note"] = preliminary
+                elif not stats["matched"]:
+                    result.update(hr_state="nodata",hr_note="Все приёмы отмечены как найм без hh.ru.")
+    elif code == "hr_productivity":
+        components.append(comp("До выхода на норму", fact, target, "дн", op="<=", source=SRC_MAN))
+        if snap["editable"]:
             previous = _previous_days(engine,employee,ctx["month"])
             extra.append(_extra("Среднее за прошлый месяц, раб. дн.",previous))
             if previous is not None and fact is not None:
                 extra.append(_extra("Изменение, раб. дн.",round(fact-previous,2)))
-        if not saved and snap["editable"]:
-            result["hr_note"] = ("Для расчёта нужны дни от финального собеседования до выхода на работу."
-                                 if vacancy else "Учитываются сотрудники, которые вышли на норму в этом месяце.")
+            if not saved:
+                result["hr_note"] = "Учитываются сотрудники, которые вышли на норму в этом месяце."
     elif code == "hr_probation":
         hired = row.get("hired")
         if saved and saved["denominator"] != hired:
@@ -215,9 +233,24 @@ def calculate(engine, employee, ctx, code, params):
                 result["hr_state"] = "hr_observing"
             result["hr_note"] = "Период наблюдения заканчивается в "+_month(row["observing_until"])+"."
     elif code == "hr_automation":
-        components.append(comp("Внедрено по утверждённому плану",fact,target,"%",source=SRC_MAN))
-        if not saved and snap["editable"]:
-            result["hr_note"] = "Нужны утверждённый план и число принятых процессов."
+        project = hr_automation.report(engine.con,engine.config,employee,ctx["month"]) if snap["editable"] else None
+        rate = project["done"]/project["plan"] if project and project["plan"] else None
+        components.append(comp("Завершено по плану проекта",rate,target,"%",source=SRC_B24))
+        if project is not None:
+            if not project["project"]:
+                result.update(hr_state="awaiting",hr_note="Для расчёта администратору нужно выбрать проект Битрикс24.")
+            elif project["plan"] is None:
+                result.update(hr_state="nodata",hr_note="Нет полной истории задач проекта за этот месяц.")
+            else:
+                extra.append(_extra("Проект",project["title"]))
+                extra.extend(_extra(label,project[key]) for key,label in (
+                    ("plan","План"), ("done","Факт"), ("review","На проверке"), ("late","Просрочено"),
+                    ("children","Подзадач вне плана"), ("cancelled","Отменено"),
+                    ("no_deadline","В проекте без срока")))
+                if not project["plan"]:
+                    result.update(hr_state="nodata",hr_note="Нет основных задач со сроком в выбранном месяце.")
+                elif project.get("archived"):
+                    result["hr_note"]="Используется сохранённый итог проекта за месяц."
     elif code == "hr_discipline":
         tasks = row.get("tasks") or {}
         efficiency = tasks.get("efficiency")
@@ -241,3 +274,40 @@ def calculate(engine, employee, ctx, code, params):
         fields = ("numerator",) if code == "hr_probation" else ("numerator","denominator")
         extra.extend(_extra(label,saved[key]) for label,key in zip(INPUTS[code],fields))
     return result
+
+
+def controls(engine, employee, month, *, manager):
+    """Only the assigned HR or an administrator can see individual matches."""
+    snapshot = facts(engine.con,engine.config,employee,engine._ctx(month))
+    if not snapshot["editable"]:
+        return {}
+    result = {"hiring":hr_hiring.report(engine.con,employee,month,
+                                         snapshot["data"].get("hired"),details=True)}
+    # The current month can have no hires while earlier rows still require a decision.
+    first_month = engine.rules["positions"]["hr"].get("active_from","")
+    pending = []
+    for period,count in engine.con.execute("""SELECT substr(hired_on,1,7),count(*) FROM hr_hires
+            WHERE substr(hired_on,1,7)<>? AND substr(hired_on,1,7)>=?
+            GROUP BY 1 ORDER BY 1 DESC LIMIT 12""",(month,first_month)):
+        stats = hr_hiring.report(engine.con,employee,period,count)
+        if stats["pending"]:
+            pending.append({"month":period,"count":stats["pending"]})
+    result["pending_months"] = pending
+    if manager:
+        result["automation"] = hr_automation.report(engine.con,engine.config,employee,month,details=True)
+    return result
+
+
+def save_source(engine, employee, month, body, author, *, project):
+    """Changes live only in the dashboard. Never write to the source systems."""
+    if employee.get("position") != "hr":
+        raise ValueError("Сотруднику не назначен KPI HR.")
+    with db_lock(), engine.con:
+        card = engine.compute(employee["login"],month)
+        snap = facts(engine.con,engine.config,employee,engine._ctx(month))
+        if card["draft"] or card["absent"] or not snap["editable"]:
+            raise ValueError("Нельзя изменить расчёт за этот месяц.")
+        if project:
+            hr_automation.save(engine.con,engine.config,employee,month,body,author)
+        else:
+            hr_hiring.save(engine.con,employee,month,body,author,snap["data"].get("hired"))

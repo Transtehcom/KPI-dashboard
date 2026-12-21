@@ -27,6 +27,10 @@ def store_snapshot(con, data, revision, now):
         return "partial"
     if data.get("archived"):
         personnel.record_archive(con, data["archived"])
+    if data.get("publications") is not None:
+        from .hr_hiring import store_publications
+        with con:
+            store_publications(con, data["publications"],dt.datetime.fromtimestamp(now,hh.LOCAL).date())
     if not data["rows"]:
         return "empty"
     observed = dt.datetime.fromtimestamp(now, hh.LOCAL)

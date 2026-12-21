@@ -17,6 +17,7 @@ class Hire:
     person: str
     day: date
     duration: float | None
+    position: str = ""
 
 
 @dataclass(frozen=True)
@@ -168,7 +169,12 @@ def refresh(con, config):
         error = "Не удалось получить согласованные данные из ЗУП. Проверьте подключение и период."
     with common.db_lock(), con:
         if payload:
+            from .hr_hiring import store_hires
             options = settings["hr_trial"]
+            previous = con.execute("SELECT checked FROM hr_trial_report WHERE id=1").fetchone()
+            if previous and previous[0] > stamp:
+                return False
+            store_hires(con, months, hires, day)
             # Before a month leaves the rolling source, retain its latest ledger figures.
             try:
                 task_stamp, task_rows = _task_totals(con, options, months)

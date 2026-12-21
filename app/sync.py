@@ -366,6 +366,14 @@ def _run_once(con, config, force_demo):
             except Exception:
                 con.rollback()
                 raise
+    if status == "ok" and not force_demo and hr_trial.enabled(config) and any("task_ledger" in line for line in log):
+        # Persist only the count projection of the ledger already collected above.
+        try:
+            from . import hr_automation, hr_kpi
+            with db_lock(), con:
+                hr_automation.store_recent(con, config, hr_kpi.owner(config))
+        except Exception as exc:
+            print("Не удалось сохранить итоги проекта HR", type(exc).__name__, flush=True)
     return {"status": status, "message": "\n".join(log), "finished": finished}
 
 

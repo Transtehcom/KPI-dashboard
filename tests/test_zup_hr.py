@@ -37,6 +37,19 @@ class Reconcile(unittest.TestCase):
     def read(self):
         return source.fetch(self.reader,MONTHS,TODAY)
 
+    def test_role_is_resolved_for_both_a_single_and_group_hire_without_employee_names(self):
+        self.reader.data[source.HIRE][0]["Должность_Key"]=EXTRA
+        self.reader.data[source.POSITIONS]=[dict(Ref_Key=EXTRA,Description="Инженер")]
+        for grouped in (False,True):
+            if grouped:
+                line=self.reader.data[source.HIRE].pop()
+                self.reader.data[source.HIRE+"Списком"]=[{k:line[k] for k in ("Ref_Key","Организация_Key","Posted","DeletionMark")}]
+                self.reader.data[source.HIRE+"Списком_Сотрудники"]=[line]
+            _,hires,_=self.read()
+            self.assertEqual(hires[0].position,"Инженер")
+        self.assertNotIn("Catalog_Сотрудники",source.PROJECTIONS)
+        self.assertNotIn("Catalog_ФизическиеЛица",source.PROJECTIONS)
+
     def test_orders_supply_dates_and_next_day_register_is_valid(self):
         _,hires,exits=self.read()
         self.assertEqual(len(hires),1)

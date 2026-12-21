@@ -17,12 +17,14 @@ HIRE = "Document_ПриемНаРаботу"
 LEAVE = "Document_Увольнение"
 HISTORY = "InformationRegister_КадроваяИсторияСотрудников_RecordType"
 GROUNDS = "Catalog_ОснованияУвольнения"
+POSITIONS = "Catalog_Должности"
 PROJECTIONS = {
     HISTORY: "Period,Active,Сотрудник_Key,Организация_Key,ВидСобытия",
     GROUNDS: "Ref_Key,ТекстОснования",
+    POSITIONS: "Ref_Key,Description",
 }
 for document, columns in (
-    (HIRE, "Сотрудник_Key,ДатаПриема,ДлительностьИспытательногоСрока"),
+    (HIRE, "Сотрудник_Key,ДатаПриема,ДлительностьИспытательногоСрока,Должность_Key"),
     (LEAVE, "Сотрудник_Key,ДатаУвольнения,СтатьяТКРФ,СтатьяТКРФ_Type"),
 ):
     header = "Ref_Key,Организация_Key,Posted,DeletionMark"
@@ -176,12 +178,19 @@ def fetch(reader, months, today):
     if stop<=start:
         raise ValueError("No period to inspect")
     hires = []
-    for org, person, day, row in _orders(reader, HIRE, "ДатаПриема", start, stop):
+    appointments = list(_orders(reader, HIRE, "ДатаПриема", start, stop))
+    position_ids = {row["Должность_Key"] for _,_,day,row in appointments
+                    if months[0] <= day.isoformat()[:7] <= months[-1] and row.get("Должность_Key")
+                    and row["Должность_Key"].strip("0-")}
+    positions = {_guid(r["Ref_Key"]): str(r.get("Description") or "").strip()[:200]
+                 for r in _refs(reader, POSITIONS, position_ids)}
+    for org, person, day, row in appointments:
         raw = row["ДлительностьИспытательногоСрока"]
         duration = float(raw) if raw is not None else None
         if duration is not None and (not math.isfinite(duration) or duration<0):
             raise ValueError("Invalid duration")
-        hires.append(Hire(org,person,day,duration))
+        position = positions.get(str(row.get("Должность_Key") or "").lower(), "")
+        hires.append(Hire(org, person, day, duration, position))
 
     orders = list(_orders(reader, LEAVE, "ДатаУвольнения", start, stop))
     # Resolve only the standard directory. Never load a personal statement or a free-text reason.

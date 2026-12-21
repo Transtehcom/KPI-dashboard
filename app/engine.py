@@ -1947,8 +1947,11 @@ class Engine:
                 alerts.append({"login": e["login"], "name": e["name"], "level": "warning", "text": w})
             for i in r["items"]:
                 if i["status"] == "awaiting":
+                    reason = {"hr_vacancy_time":"проверьте привязки вакансий hh.ru",
+                              "hr_automation":"выберите проект автоматизации Б24"}.get(
+                                  i["code"], "нет оценки руководителя за месяц")
                     alerts.append({"login": e["login"], "name": e["name"], "level": "info",
-                                   "text": f"KPI {i['n']} «{i['title']}»: нет оценки руководителя за месяц"})
+                                   "text": f"KPI {i['n']} «{i['title']}»: {reason}"})
         out = []
         for key, pos in self.rules["positions"].items():
             if key in groups:

@@ -74,23 +74,24 @@ class HRLive(unittest.TestCase):
         self.assertFalse(self.api("/api/bootstrap")["positions"]["hr"]["draft"])
 
     def test_persist_manual_totals_run_standard_rounding_and_clear(self):
-        self.save("vacancy_time",56,2)
+        # Totals entered under the former HR 1 and 5 rules must not bypass either new source.
+        self.save("vacancy_time",56,2,expect=400)
+        self.save("automation",1,2,expect=400)
         self.save("productivity",120,2)
-        self.save("automation",1,2)
         self.save("discipline",2,3)
         self.refresh()
         card=self.card()
-        self.assertEqual([x["payout"] for x in card["items"]],[1000,0,1000,0,500,670])
-        self.assertEqual(card["payout"],3170)
-        self.assertEqual(card["trend"][11]["payout"],3170)
-        self.assertEqual(self.api("/api/employee-trend")["trend"][-1]["payout"],3170)
+        self.assertEqual([x["payout"] for x in card["items"]],[0,0,1000,0,0,670])
+        self.assertEqual(card["payout"],1670)
+        self.assertEqual(card["trend"][11]["payout"],1670)
+        self.assertEqual(self.api("/api/employee-trend")["trend"][-1]["payout"],1670)
         self.assertEqual(card["items"][5]["hr_input"]["comment"],"Проверено")
-        self.save("vacancy_time",0,2)
-        self.assertEqual(self.card()["items"][0]["payout"],2000)
-        self.save("automation",0,2)
-        self.assertEqual(self.card()["items"][4]["pct"],0)
-        self.save("automation",None,None,clear=True)
-        self.assertIsNone(self.card()["items"][4]["pct"])
+        self.save("productivity",0,2)
+        self.assertEqual(self.card()["items"][2]["payout"],2000)
+        self.save("discipline",0,2)
+        self.assertEqual(self.card()["items"][5]["pct"],0)
+        self.save("discipline",None,None,clear=True)
+        self.assertIsNone(self.card()["items"][5]["pct"])
 
     def test_turnover_uses_unrounded_ratio_strictly_less_than_ten_percent(self):
         self.hires=[source.Hire("office",str(i),date(2026,11,2),3) for i in range(10)]
@@ -114,10 +115,10 @@ class HRLive(unittest.TestCase):
         self.save("probation",2,3,month="2026-11",expect=400)
         self.save("turnover",1,1,expect=400)
         for a,b in [(1,0),(-1,1),(1.2,2),(True,1),("bad",2),(float("nan"),1)]:
-            self.save("vacancy_time",a,b,expect=400)
+            self.save("productivity",a,b,expect=400)
         self.save("discipline",11,10,expect=400)
-        self.save("automation",1,1,month="2027-01",expect=400)
-        self.save("automation",1,1,month="2026-10",expect=400)
+        self.save("productivity",1,1,month="2027-01",expect=400)
+        self.save("productivity",1,1,month="2026-10",expect=400)
         self.save("discipline",1,2)
         self.app.user("other")["view_dept_kpi"]=True
         peer=self.card(role="other")
@@ -154,12 +155,12 @@ class HRLive(unittest.TestCase):
         self.assertNotIn("estimated_payout",final)
 
     def test_superseded_revision_and_zero_restoration(self):
-        self.save("automation",1,2)
-        self.save("automation",0,2,revision="",expect=400)
-        self.assertEqual(self.card()["items"][4]["payout"],500)
-        self.save("automation",0,2)
-        self.assertEqual(self.card()["items"][4]["payout"],0)
-        self.assertEqual(self.card()["items"][4]["hr_input"]["numerator"],0)
+        self.save("discipline",1,2)
+        self.save("discipline",0,2,revision="",expect=400)
+        self.assertEqual(self.card()["items"][5]["payout"],500)
+        self.save("discipline",0,2)
+        self.assertEqual(self.card()["items"][5]["payout"],0)
+        self.assertEqual(self.card()["items"][5]["hr_input"]["numerator"],0)
 
     def test_known_task_efficiency_does_not_replace_overall_points(self):
         now="2026-12-19T10:00:00"
@@ -214,3 +215,187 @@ class HRLive(unittest.TestCase):
         self.assertEqual((result["status"],result["payout"]),("awaiting",0))
         self.save("probation",4,4,month="2026-11")
         self.assertEqual(self.card("2026-11")["items"][1]["payout"],2000)
+
+    def recruit(self):
+        from app.hr_hiring import store_publications
+        self.hires=[
+            source.Hire("office","raw-person-one",date(2026,12,15),3,"Инженер"),
+            source.Hire("office","raw-person-two",date(2026,12,19),3,"Ведущий специалист")]
+        self.refresh()
+        ads=[
+            ("1","Инженер","2026-12-01",None),
+            ("2","Ведущий специалист","2026-11-07","2026-12-21"),
+            ("3","Ведущий специалист","2026-12-17",None),
+            ("4","Другая должность","2026-12-20",None),
+            ("5","Ранее закрыта","2026-11-01","2026-12-01")]
+        with self.db:
+            store_publications(self.db,[{"row":dict(id=k,name=n),"published":p,"closed":c} for k,n,p,c in ads],
+                               observed=date(2026,12,21))
+
+    def link(self, index, choice, who="hr", status=200, **extra):
+        hiring=self.card()["hr_controls"]["hiring"]
+        row=hiring["rows"][index]
+        data=dict(emp="hr",month="2026-12",event=row["event"],revision=row["revision"],choice=choice)
+        self.api("/api/hr-hire-link",who,data={**data,**extra},expect=status)
+
+    def test_match_partial_hold_then_hr_correction_survives_reload(self):
+        self.recruit()
+        card=self.card(role="hr")
+        view=card["hr_controls"]["hiring"]
+        self.assertEqual((view["automatic"],view["pending"],view["mean"]),(1,1,14))
+        self.assertEqual(view["rows"][1]["status"],"review")
+        self.assertNotIn("raw-person",json.dumps(view))
+        self.assertNotIn("office",str(list(map(tuple,self.db.execute("SELECT * FROM hr_hires")))))
+        item=card["items"][0]
+        self.assertEqual((item["payout"],item["estimated_payout"],item["status"]),(0,2000,"awaiting"))
+        self.link(1,"2:2026-11-07")
+        self.refresh()
+        card=self.card()
+        item=card["items"][0]
+        self.assertEqual(item["components"][0]["fact"],28)
+        self.assertEqual((item["payout"],item["pct"]),(1000,.5))
+        self.assertEqual(self.api("/api/overview")["totals"]["payout"],1000)
+        self.assertEqual(card["trend"][11]["payout"],1000)
+        self.link(1,"external")
+        self.assertEqual(self.card()["items"][0]["payout"],2000)
+        self.link(1,"auto")
+        self.assertEqual(self.card()["items"][0]["payout"],0)
+        self.link(1,"external")
+        self.link(0,"external")
+        no_hh=self.card()["items"][0]
+        self.assertEqual((no_hh["pct"],no_hh["payout"]),(None,0))
+
+    def test_owner_can_change_automatic_choice_and_decline_unresolved(self):
+        self.recruit()
+        self.link(1,"external")
+        self.link(0,"5:2026-11-01")
+        self.assertEqual(self.card()["items"][0]["components"][0]["fact"],44)
+        self.link(0,"review")
+        self.assertEqual(self.card()["items"][0]["payout"],0)
+        self.link(0,"auto")
+        self.assertEqual(self.card()["items"][0]["payout"],2000)
+        self.link(0,"4:2026-12-20",status=400)
+        self.link(0,"1:2026-12-01",status=400,revision="")
+        self.link(0,"external",status=400,month="2026-11")
+        self.link(0,"external",who="other",status=403)
+        self.link(0,"invalid",status=400)
+        self.link(0,"external",status=400,event="stale")
+        self.app.user("other")["view_dept_kpi"]=True
+        self.assertNotIn("hr_controls",self.card(role="other"))
+        self.assertNotIn("hr_controls",self.api("/api/overview")["groups"][0]["employees"][0])
+
+    def test_multiple_link_updates_are_atomic(self):
+        self.recruit()
+        rows=self.card()["hr_controls"]["hiring"]["rows"]
+        changes=[dict(event=r["event"],revision="",choice="external") for r in rows]
+        body=dict(emp="hr",month="2026-12",links=changes)
+        changes[1]["choice"]="garbage"
+        self.api("/api/hr-hire-link","hr",data=body,expect=400)
+        self.assertEqual(self.db.execute("select count(*) from hr_hire_links").fetchone()[0],0)
+        changes[1]["choice"]="external"
+        self.api("/api/hr-hire-link","hr",data=body)
+        self.assertEqual(self.card()["hr_controls"]["hiring"]["external"],2)
+
+    def fill_tasks(self):
+        stamp="2026-12-21T11:00:00"
+        self.db.execute("INSERT INTO sync_log(started,finished,status,message) VALUES (?,?,?,?)",
+                        (stamp, stamp, "ok", "Б24 → task_ledger"))
+        tasks=[
+            ("1","123","2026-12-01","5","2026-12-03",None),
+            ("2","123","2026-12-15","4",None,None),
+            ("3","123","2026-12-18","2",None,None),
+            ("4","123","2026-12-29","5","2026-12-20",None),
+            ("5","123","2026-12-10","5","2026-12-08","1"),
+            ("6","123","2026-12-10","7",None,None),
+            ("7","123",None,"2",None,None),
+            ("8","456","2026-12-06","5","2026-12-05",None),
+            ("9","123","2026-11-23","5","2026-12-01",None)]
+        self.db.executemany("""INSERT INTO task_ledger(id,project_id,deadline,status,closed,parent,
+                title,uid,creator,created,project,history)
+                VALUES(?,?,?,?,?,?,'Проверка',32,1,'2026-11-01','Один заголовок','[]')""",tasks)
+        self.db.commit()
+
+    def select_project(self,key,month="2026-12",role="director",status=200,**extra):
+        rev=self.card(month)["hr_controls"]["automation"]["revision"]
+        data=dict(emp="hr",month=month,revision=rev,project=key)
+        self.api("/api/hr-project",role,data={**data,**extra},expect=status)
+
+    def test_project_plan_and_fact_from_existing_ledger_never_calls_bitrix(self):
+        self.fill_tasks()
+        with patch("app.bitrix24.Bitrix24.call",side_effect=AssertionError("network forbidden")):
+            before=self.card()
+            options=before["hr_controls"]["automation"]["options"]
+            self.assertEqual(len(options),2)
+            self.assertEqual({p["id"]:(p["plan"],p["done"]) for p in options},{"123":(4,2),"456":(1,1)})
+            self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hr_project_choice").fetchone()[0],0)
+            self.assertIsNone(before["items"][4]["pct"])
+            self.select_project("123")
+            card=self.card()
+            a=card["hr_controls"]["automation"]
+            self.assertEqual((a["plan"],a["done"],a["children"],a["cancelled"],a["review"],a["late"],a["no_deadline"]),
+                             (4,2,1,1,1,1,1))
+            self.assertEqual((card["items"][4]["pct"],card["items"][4]["payout"]),(.5,500))
+            self.assertEqual(self.api("/api/overview")["totals"]["payout"],500)
+            self.db.execute("UPDATE task_ledger SET status='5',closed='2026-12-20' WHERE id='2'")
+            self.db.commit()
+            self.assertEqual(self.card()["items"][4]["payout"],750)
+            self.assertNotIn('automation',self.card(role="hr")["hr_controls"])
+            self.select_project("456",role="hr",status=403)
+            self.select_project("456",status=400,revision="")
+            self.select_project("456")
+            self.assertEqual(self.card()["items"][4]["payout"],1000)
+            self.select_project("")
+            self.assertIsNone(self.card()["items"][4]["pct"])
+
+    def test_project_is_effective_from_the_chosen_month_and_rolls_forward(self):
+        self.fill_tasks()
+        self.select_project("999",status=400)
+        self.select_project("123",month="2026-11")
+        nov=self.card("2026-11")
+        self.assertEqual(nov["hr_controls"]["automation"]["done"],0)
+        self.assertEqual(nov["hr_controls"]["automation"]["plan"],1)
+        self.assertEqual(self.card()["items"][4]["payout"],500)
+        self.select_project("456")
+        self.assertEqual(self.card("2026-11")["hr_controls"]["automation"]["project"],"123")
+        self.assertEqual(self.card()["items"][4]["payout"],1000)
+
+    def test_staff_changes_require_kpi_section_and_known_employee(self):
+        from app import section_access
+        self.recruit()
+        view=self.card()["hr_controls"]["hiring"]
+        row=view["rows"][0]
+        body=dict(emp="hr",month="2026-12",event=row["event"],revision="",choice="external")
+        self.api("/api/hr-hire-link",None,data=body,expect=401)
+        self.api("/api/hr-hire-link","hr",data=dict(body,emp="other"),expect=403)
+        section_access.save(self.db,"ОУП",["calls"],["ОУП"])
+        self.api("/api/hr-hire-link","hr",data=body,expect=403)
+        self.api("/api/hr-hire-link","director",data=body)
+        self.assertEqual(self.card()["hr_controls"]["hiring"]["external"],1)
+
+    def test_incomplete_or_stale_hr_response_never_pays_pending_hires(self):
+        self.recruit()
+        self.db.execute("DELETE FROM hr_hires WHERE position='Инженер'")
+        self.db.commit()
+        card=self.card()
+        self.assertFalse(card["hr_controls"]["hiring"]["complete"])
+        self.assertEqual(card["items"][0]["payout"],0)
+        self.assertIsNone(card["items"][0]["pct"])
+
+    def test_unrelated_broken_history_does_not_break_other_project(self):
+        self.fill_tasks()
+        self.db.execute("UPDATE task_ledger SET history='not-json' WHERE project_id='123'")
+        self.db.commit()
+        self.select_project("456")
+        self.assertEqual(self.card()["items"][4]["payout"],1000)
+        self.select_project("123")
+        self.assertIsNone(self.card()["items"][4]["pct"])
+        self.assertEqual(self.card()["items"][4]["payout"],0)
+
+    def test_december_without_hires_links_to_unresolved_prior_month(self):
+        data=self.card(role="hr")["hr_controls"]
+        self.assertEqual(data["hiring"]["total"],0)
+        self.assertEqual(data["pending_months"],[{"month":"2026-11","count":4}])
+        rows=self.card(month="2026-11")["hr_controls"]["hiring"]["rows"]
+        changes=[dict(event=r["event"],revision="",choice="external") for r in rows]
+        self.api("/api/hr-hire-link","hr",data=dict(emp="hr",month="2026-11",links=changes))
+        self.assertEqual(self.card(role="hr")["hr_controls"]["pending_months"],[])

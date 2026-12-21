@@ -1271,6 +1271,10 @@ class Handler(BaseHTTPRequestHandler):
                         trend = app.cached_report(("employee-trend", login, month), lambda: app.engine.trend(login, month))
                         return JsonResponse({"trend": trend})
                     result = app.employee(login, month)
+                    if (result.get("position") == "hr" and not result.get("draft") and not result.get("absent")
+                            and (is_mgr or login == me["login"])):
+                        result["hr_controls"] = hr_kpi.controls(app.engine, app.engine.employee(login), month,
+                                                                manager=is_mgr)
                     if result.get("position") == "hr" and not is_mgr:
                         if login != me["login"]:
                             result.pop("hr_summary", None)
@@ -1406,6 +1410,19 @@ class Handler(BaseHTTPRequestHandler):
                         return JsonResponse({"feedback": call_feedback.save(app.con, row["id"], me["login"], b)})
                     except ValueError as e:
                         raise BadRequest(str(e))
+                if path in ("/api/hr-hire-link", "/api/hr-project"):
+                    if method != "POST":
+                        return JsonResponse({"error": "Метод недоступен"}, 405)
+                    project = path == "/api/hr-project"
+                    if not is_mgr and (project or b.get("emp") != me["login"] or me.get("position") != "hr"):
+                        return JsonResponse({"error": "Нет доступа к настройкам KPI HR"}, 403)
+                    emp, period = self.employee_param(b.get("emp")), self.month_param(b.get("month"))
+                    try:
+                        hr_kpi.save_source(app.engine, app.engine.employee(emp), period, b,
+                                           me["login"], project=project)
+                    except (ValueError,TypeError) as exc:
+                        raise BadRequest(str(exc)) from None
+                    return JsonResponse({"ok": True})
                 if method == "POST" and not is_mgr:
                     return JsonResponse({"error": "Изменять данные может только руководитель"}, 403)
                 if path == "/api/calls-auto" and method == "POST":

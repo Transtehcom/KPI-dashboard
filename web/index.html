@@ -603,6 +603,17 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .hr-values .hr-actions {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .hr-values .hr-result {font-size:13px;font-weight:600;color:var(--teal-ink)}
 .hr-values .hr-result:empty {display:none}
+.hr-pick, .hr-pick form, .hr-pick label {min-width:0;max-width:100%}
+.hr-pick form,.hr-match label {display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.hr-pick select {width:100%;max-width:100%;min-width:0;text-overflow:ellipsis;margin-top:5px}
+.hr-pick summary {font-weight:600;cursor:pointer;color:var(--accent)}
+.hr-pick p {line-height:1.55;margin:5px 0}
+.hr-pick .hr-match,.hr-project-rows>div {padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.hr-match label>span:first-child {font-weight:600}
+.hr-match label {gap:4px}
+.hr-match [data-hr-hint] {margin-top:5px;line-height:1.4;color:var(--fg-2)}
+.hr-pick .hr-apply,.hr-pending-months {display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px}
+.hr-pick .hr-project-rows {margin-top:10px}
 .hr-values input[readonly] {background:var(--surface-2);color:var(--fg-2)}
 .hr-values input:focus {outline:2px solid var(--teal);outline-offset:1px}
 .weights .seg.observing {background:var(--info-soft);border-color:var(--info);color:var(--info)}
@@ -2493,6 +2504,131 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     </div>`;
   }
 
+  const hrDate = value => String(value).slice(0,10).split("-").reverse().join(".");
+
+  function hrPublication(offer, day) {
+    const elapsed = Math.round((Date.parse(day) - Date.parse(offer.published))/86400000);
+    return [offer.title, offer.city, "№ " + offer.vacancy, hrDate(offer.published), elapsed + " дн."].filter(Boolean).join(" · ");
+  }
+
+  function hrSelectionText(row, choice, offers) {
+    if (choice === "external") return "Найм без hh.ru. Этот приём не входит в среднее.";
+    if (choice === "review") return "Ожидает решения HR.";
+    const item = offers.get(choice === "auto" ? row.auto : choice);
+    if (!item) return "Не удалось однозначно определить вакансию.";
+    const elapsed = Math.round((Date.parse(row.date) - Date.parse(item.published))/86400000);
+    return (choice === "auto" ? "Автоподбор" : "Выбор HR") + " · № " + item.vacancy +
+      " · " + hrDate(item.published) + " → " + hrDate(row.date) + " · " + elapsed + " дн." +
+      (item.closed && item.closed < row.date ? " Объявление снято до приёма." : "");
+  }
+
+  function hrSourceControls(d, item) {
+    const controls = d.hr_controls;
+    if (!controls || PREVIEW) return "";
+    const review = item.code==="hr_vacancy_time" && controls.pending_months?.length ?
+      `<div class="hr-apply hr-pending-months"><span class="small muted">Проверить привязки</span>
+      ${controls.pending_months.map(r=>`<button type="button" class="link-btn" data-hr-month="${esc(r.month)}">${esc(mLabel(r.month))} · ${nf(r.count)}</button>`).join("")}</div>` : "";
+    if (item.code==="hr_vacancy_time" && !controls.hiring?.rows?.length) return review;
+    if (item.code==="hr_vacancy_time" && controls.hiring?.rows?.length) {
+      const h=controls.hiring, offers=new Map(h.offers.map(v=>[v.key,v]));
+      const html=h.rows.map((row,index)=>{
+        const ids = new Set(row.suggested);
+        const eligible = h.offers.filter(v=>v.published<=row.date);
+        const option = (value,text) => `<option value="${esc(value)}" ${row.choice===value?"selected":""}>${esc(text)}</option>`;
+        const group = (name,items) => items.length ? `<optgroup label="${esc(name)}">${items.map(v=>option(v.key,hrPublication(v,row.date))).join("")}</optgroup>` : "";
+        const similar = row.suggested.map(k=>offers.get(k)).filter(Boolean);
+        const automatic = offers.get(row.auto);
+        return `<div class="hr-match">
+          <label><span>${index+1}. ${esc(row.position || "Должность не указана")}</span>
+            <span class="muted small">Приём · ${esc(hrDate(row.date))}</span>
+            <select data-hr-match="${index}" aria-label="Вакансия hh.ru для приёма ${index+1} от ${esc(hrDate(row.date))}">
+              ${option("auto", automatic ? "Авто · "+hrPublication(automatic,row.date) : "Авто · требуется проверка")}
+              ${option("external","Найм без hh.ru")}${option("review","Оставить на проверке")}
+              ${group("Похожие вакансии",similar)}
+              ${group("Другие вакансии",eligible.filter(v=>!ids.has(v.key)))}
+            </select>
+          </label>
+          <div class="small" data-hr-hint>${esc(hrSelectionText(row,row.choice,offers))}</div>
+        </div>`;
+      }).join("");
+      return review + `<details class="manual hr-pick" ${h.pending ? "open" : ""}><summary>Привязки hh.ru · ${h.matched} из ${h.total}</summary>
+        <form data-hr-source="hiring"><p class="small muted">Выберите объявление по номеру и дате публикации или отметьте «Найм без hh.ru». Срок до приёма виден в каждом варианте.</p>
+        ${html}<div class="hr-apply"><button type="submit" class="btn" disabled>Сохранить привязки</button><span role="status"></span></div></form></details>`;
+    }
+    if (item.code!=="hr_automation" || !controls.automation || state.boot.me.role!=="manager") return "";
+    const p=controls.automation;
+    const names={done:"Завершена",review:"На проверке",late:"Просрочена",open:"В работе"};
+    const active = p.project ? "Действует с " + mLabel(p.since).toLocaleLowerCase("ru") + "." : "Проект пока не выбран.";
+    const rows = p.rows || [];
+    return `<div class="manual hr-pick">
+      <form data-hr-source="automation">
+        <label>Проект Битрикс24
+          <select data-hr-project aria-label="Проект Битрикс24 для KPI 5">
+            <option value="">Не выбран</option>
+            ${p.options.map(v=>`<option value="${esc(v.id)}" ${v.id===p.project?"selected":""}>${esc(v.name)} · № ${esc(v.id)}</option>`).join("")}
+          </select>
+        </label>
+        <p class="small muted">${esc(active)} Выбор действует с указанного месяца до смены проекта. Новый проект появится после загрузки первой задачи.</p>
+        <div class="hr-apply"><button type="submit" class="btn" disabled>Сохранить проект</button><span role="status"></span></div>
+      </form>
+      ${rows.length ? `<details class="hr-project-rows"><summary>Задачи плана · ${p.done} из ${p.plan}</summary>
+        ${rows.map(r=>`<div><b>${crmLink("№ "+r.id+" · "+r.title,r.url)}</b>
+          <div class="small">${esc(names[r.state])} · срок ${esc(hrDate(r.deadline))}${r.closed?" · закрыта "+esc(hrDate(r.closed)):""}</div></div>`).join("")}
+      </details>` : ""}
+    </div>`;
+  }
+
+  function bindHRSources(main,d) {
+    if (PREVIEW || !d.hr_controls) return;
+    main.querySelectorAll("[data-hr-month]").forEach(button=>{
+      button.addEventListener("click",()=>selectKpiMonth(button.dataset.hrMonth));
+    });
+    main.querySelectorAll("form[data-hr-source]").forEach(form=>{
+      const hiring = form.dataset.hrSource === "hiring", data=d.hr_controls[form.dataset.hrSource];
+      const selects=[...form.querySelectorAll("select")], button=form.querySelector("button");
+      const feedback=form.querySelector('[role="status"]');
+      const offers=hiring ? new Map(data.offers.map(v=>[v.key,v])) : null;
+      const changes=()=>selects.flatMap((select,index)=>{
+        const row=data.rows[index];
+        return select.value===row.choice ? [] : [{event:row.event,choice:select.value,revision:row.revision}];
+      });
+      form.addEventListener("change",event=>{
+        if (hiring && event.target.matches("select[data-hr-match]")) {
+          const index=Number(event.target.dataset.hrMatch);
+          event.target.closest(".hr-match").querySelector("[data-hr-hint]").textContent =
+            hrSelectionText(data.rows[index],event.target.value,offers);
+        }
+        button.disabled = hiring ? changes().length===0 : selects[0].value===data.project;
+        const pending = hiring ? null : data.options.find(option => option.id === selects[0].value);
+        feedback.textContent = button.disabled ? "" :
+          pending?.plan != null ? `План ${pending.plan} · факт ${pending.done} · выбор ещё не сохранён` :
+          "Есть несохранённые изменения";
+      });
+      form.addEventListener("submit",async event=>{
+        event.preventDefault();
+        if (button.disabled || state.login!==d.login || state.month!==d.month) return;
+        const body = {emp:d.login,month:d.month};
+        if (hiring) body.links = changes();
+        else Object.assign(body,{project:selects[0].value, revision:data.revision});
+        button.disabled=true;
+        selects.forEach(s=>s.disabled=true);
+        feedback.textContent="Сохраняем…";
+        try {
+          await api(hiring?"/api/hr-hire-link":"/api/hr-project", body,
+                    ["hr",d.login,d.month,form.dataset.hrSource].join("|"));
+          sideCache={};
+          toast(hiring?"Привязки вакансий сохранены":"Проект обновлён");
+          await refreshKpi(d);
+        } catch (e) {
+          if (e.message!=="auth") feedback.textContent=e.message;
+        } finally {
+          button.disabled=false;
+          selects.forEach(s=>s.disabled=false);
+        }
+      });
+    });
+  }
+
   function hrInputForm(d, item) {
     const f = item.hr_input;
     if (!f || PREVIEW || state.boot.me.role !== "manager") return "";
@@ -2767,6 +2903,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${i.code === "conversion_sales" && i.baseline && isMgr ? `<form class="inline-form" data-baseline><label for="base-${i.n}">Средняя конверсия прошлого года, %</label><input id="base-${i.n}" type="number" min="0" max="100" step="0.1"><button class="btn" type="submit">Сохранить</button></form>` : ""}
             ${i.hr_note ? `<p class="small muted">${esc(i.hr_note)}</p>` : ""}
             ${i.estimated_payout != null ? `<p class="small"><b>По текущим данным ${rub(i.estimated_payout)}</b> · в выплату пока не входит.</p>` : ""}
+            ${d.hr_controls ? hrSourceControls(d,i) : ""}
             ${i.hr_input ? hrInputForm(d,i) : ""}
             ${i.manual ? manualBlock(d, i) : ""}
             ${i.entry ? i.entry.table === "supply_contracts"
@@ -2805,7 +2942,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     else bindPayoutYear(document.getElementById("payTrend"), d);
     bindAudits(main, d);
     bindKpiExtra(main, d);
-    if (d.position === "hr") bindHRInputs(main, d);
+    if (d.position === "hr") { bindHRInputs(main, d); bindHRSources(main, d); }
     const reviewScope = JSON.stringify([d.login,d.month]);
     if (state.kpiReviewScope !== reviewScope) {
       state.kpiReviewScope = reviewScope;

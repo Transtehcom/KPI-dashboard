@@ -157,6 +157,17 @@ def quality_snapshot(raw):
     return quality
 
 
+def publication_stamp(raw, field):
+    """Publication timestamps are local to the same calendar as ZUP hire dates."""
+    try:
+        value = dt.datetime.fromisoformat(raw[field])
+        if value.tzinfo is None:
+            raise ValueError()
+        return value.astimezone(LOCAL).replace(tzinfo=None).isoformat(timespec="seconds")
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 def archived_vacancies(get):
     """Read employer archive dates and only the counters the archive actually supplies."""
     result = []
@@ -180,16 +191,10 @@ def archived_vacancies(get):
             employer=raw.get("employer")
             if employer is not None and (not isinstance(employer,dict) or str(employer.get("id"))!=EMPLOYER):
                 raise HhError("В архиве есть вакансии другого работодателя.",403)
-            def local_stamp(field):
-                try:
-                    value=dt.datetime.fromisoformat(raw[field])
-                    if value.tzinfo is None:
-                        raise ValueError()
-                    return value.astimezone(LOCAL).replace(tzinfo=None).isoformat(timespec="seconds")
-                except (KeyError,ValueError,TypeError):
-                    raise HhError("У архивной вакансии не определена дата.",502) from None
-            start=local_stamp("published_at")
-            finish=local_stamp("archived_at")
+            start=publication_stamp(raw,"published_at")
+            finish=publication_stamp(raw,"archived_at")
+            if not start or not finish:
+                raise HhError("У архивной вакансии не определена дата.",502)
             if finish<start:
                 raise HhError("Проверьте даты публикации и закрытия вакансии.",502)
             name=str(raw.get("name") or "").strip()
@@ -214,6 +219,7 @@ def archived_vacancies(get):
 def statistics(get, *, include_archive=False):
     seen=set()
     rows=[]
+    active_publications=[]
     initial=None
     for page in range(100):
         batch=get(ACTIVE,{"all_accessible":"true","per_page":50,"page":page})
@@ -230,6 +236,10 @@ def statistics(get, *, include_archive=False):
                 raise HhError("Вакансия встречается дважды. Повторите чтение.",409)
             seen.add(r["id"])
             rows.append(r)
+            if include_archive:
+                published = publication_stamp(obj,"published_at")
+                if published:
+                    active_publications.append({"published":published, "closed":None, "row":r})
         if page+1>=pages:
             break
     if len(rows)!=found:
@@ -257,6 +267,10 @@ def statistics(get, *, include_archive=False):
     result={"rows":rows,"summary":summary,"quality":quality,"notices":notices}
     if include_archive:
         result["archived"]=history
+        # The personnel counters schema is unchanged. The HR calculation needs only
+        # vacancy identity, title, region and the actual publication day.
+        if len(active_publications)==len(rows):
+            result["publications"]=active_publications+history
     return result
 
 

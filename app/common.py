@@ -341,6 +341,23 @@ CREATE TABLE IF NOT EXISTS hr_kpi_inputs (
   comment TEXT NOT NULL, author TEXT NOT NULL, updated TEXT NOT NULL,
   PRIMARY KEY(emp,uid,month,code));
 
+-- Даты и названия для связи приёмов с публикациями. Ни резюме, ни идентификаторов людей из ЗУП.
+CREATE TABLE IF NOT EXISTS hr_hires (
+  event TEXT PRIMARY KEY, hired_on TEXT NOT NULL, position TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS hr_hires_day ON hr_hires(hired_on);
+CREATE TABLE IF NOT EXISTS hr_publications (
+  vacancy TEXT NOT NULL, published TEXT NOT NULL, closed TEXT, title TEXT NOT NULL, city TEXT NOT NULL,
+  seen_on TEXT NOT NULL, PRIMARY KEY(vacancy,published));
+CREATE TABLE IF NOT EXISTS hr_hire_links (
+  emp TEXT NOT NULL, uid INTEGER NOT NULL, event TEXT NOT NULL, choice TEXT NOT NULL,
+  author TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(emp,uid,event));
+CREATE TABLE IF NOT EXISTS hr_project_choice (
+  emp TEXT NOT NULL, uid INTEGER NOT NULL, since TEXT NOT NULL, project TEXT NOT NULL, title TEXT NOT NULL,
+  author TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(emp,uid,since));
+CREATE TABLE IF NOT EXISTS hr_project_history (
+  emp TEXT NOT NULL, uid INTEGER NOT NULL, month TEXT NOT NULL, project TEXT NOT NULL,
+  observed TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(emp,uid,month,project));
+
 CREATE TABLE IF NOT EXISTS logistics_cargo_checks (
   emp TEXT, month TEXT, criterion TEXT, cases INTEGER, damage REAL, comment TEXT, author TEXT, updated TEXT,
   PRIMARY KEY (emp, month, criterion));
