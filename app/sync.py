@@ -67,7 +67,7 @@ def _run_once(con, config, force_demo):
             log.append("Демо-данные: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
         else:
             if hr_trial.enabled(config):
-                log.append("ЗУП · приёмы и увольнения для пробного KPI HR")
+                log.append("ЗУП · данные для KPI HR")
                 try:
                     updated = hr_trial.refresh(con, config)
                 except Exception:

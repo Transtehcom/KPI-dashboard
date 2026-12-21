@@ -1,4 +1,4 @@
-"""Read-only HR trial. Only counts, percentages and reporting periods leave this module."""
+"""Read-only HR data source. Only aggregate values and reporting periods leave this module."""
 import calendar
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -132,12 +132,16 @@ def enabled(config):
     return config.get("mode") == "live" and isinstance(settings,dict) and settings.get("enabled") is True
 
 
-def periods(options):
+def periods(options, today=None):
     months = options.get("months")
     if (not isinstance(months,list) or not 1<=len(months)<=12 or
             not all(isinstance(m,str) and re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])",m) for m in months)
             or any(common.month_add(a,1)!=b for a,b in zip(months,months[1:]))):
-        raise ValueError("Invalid trial period")
+        raise ValueError("Invalid HR period")
+    # Keep the hiring month and three subsequent months in the live observation window.
+    if today and month_of(today) > months[-1]:
+        current = month_of(today)
+        return [m for m in (common.month_add(current, n) for n in range(-3, 1)) if m >= months[0]]
     return months
 
 
@@ -152,7 +156,7 @@ def refresh(con, config):
     error = None
     payload = None
     try:
-        months = periods(settings["hr_trial"])
+        months = periods(settings["hr_trial"], started.date())
         reader = zup_hr.Reader(settings)
         day, hires, exits = zup_hr.fetch(reader, months, started.date())
         result = aggregate(months, day, hires, exits)
@@ -163,6 +167,26 @@ def refresh(con, config):
         # Never log a body, a URL, a record or credentials.
         error = "Не удалось получить согласованные данные из ЗУП. Проверьте подключение и период."
     with common.db_lock(), con:
+        if payload:
+            options = settings["hr_trial"]
+            # Before a month leaves the rolling source, retain its latest ledger figures.
+            try:
+                task_stamp, task_rows = _task_totals(con, options, months)
+            except (TypeError, KeyError, ValueError, IndexError):
+                task_stamp, task_rows = None, {}
+            for row in result["months"]:
+                saved = json.dumps(row, ensure_ascii=False, allow_nan=False)
+                tasks = task_rows.get(row["month"])
+                con.execute("""INSERT INTO hr_kpi_months(month,updated,observed,payload,task_owner,tasks_asof,tasks)
+                               VALUES(?,?,?,?,?,?,?)
+                               ON CONFLICT(month) DO UPDATE SET updated=excluded.updated,observed=excluded.observed,
+                               payload=excluded.payload,task_owner=coalesce(excluded.task_owner,hr_kpi_months.task_owner),
+                               tasks_asof=coalesce(excluded.tasks_asof,hr_kpi_months.tasks_asof),
+                               tasks=coalesce(excluded.tasks,hr_kpi_months.tasks)
+                               WHERE excluded.updated>=hr_kpi_months.updated""",
+                            (row["month"], stamp, result["asof"], saved,
+                             options.get("hr_user_id") if tasks else None, task_stamp if tasks else None,
+                             json.dumps(tasks) if tasks else None))
         con.execute("""INSERT INTO hr_trial_report(id, checked, updated, error, payload)
                        VALUES (1, ?, ?, ?, ?)
                        ON CONFLICT(id) DO UPDATE SET checked=excluded.checked, error=excluded.error,
@@ -210,7 +234,7 @@ def report(con, config):
     if not enabled(config):
         return {"available":False}
     entry = con.execute("SELECT checked,updated,error,payload FROM hr_trial_report WHERE id=1").fetchone()
-    result = {"available":False, "trial":True, "checked":None, "updated":None, "error":None}
+    result = {"available":False, "checked":None, "updated":None, "error":None}
     if not entry:
         return result
     checked,updated,error,payload = entry
@@ -220,8 +244,9 @@ def report(con, config):
     settings = config["zup"]["hr_trial"]
     data = json.loads(payload)
     try:
-        months = periods(settings)
-        if [r["month"] for r in data["months"]] != months:
+        months = [r["month"] for r in data["months"]]
+        initial = periods(settings)
+        if not months or months[0] < initial[0] or months != periods({"months":months}):
             return result
     except ValueError:
         return result

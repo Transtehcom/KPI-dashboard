@@ -25,34 +25,11 @@ assert.ok(!main.innerHTML.includes('<input'));
 assert.match(main.innerHTML, /data-kpi-rules>Методика</);
 console.log('Logistics draft shows the source criterion and missing fields in read-only form');
 
-// The same draft view must work before and after the administrator assigns the role.
+// Neither of the live profiles should return to the draft panel.
 const rules = JSON.parse(fs.readFileSync("kpi_rules.json", "utf8"));
-assert.ok(!context.draftProfiles(rules.positions, []).includes('data-kpi-draft="marketing"'));
-for (const role of ["hr"]) {
-  const pos = rules.positions[role];
-  assert.ok(context.draftProfiles(rules.positions, []).includes('data-kpi-draft="' + role + '"'));
-  context.renderEmp({ ...pos, name:"Профиль", position_title:pos.title, month:"2026-12" });
-  assert.equal((main.innerHTML.match(/class="draft-gap"/g) || []).length, 6);
-  assert.equal((main.innerHTML.match(/class="draft-questions"/g) || []).length, 6);
-  assert.equal((main.innerHTML.match(/class="draft-sources"/g) || []).length, 6);
-  assert.ok(!/₽|<input|Проверка поручений/.test(main.innerHTML));
-  assert.ok(!/ЗУП|1С/.test(main.innerHTML));
+for (const role of ["hr","marketing"]) {
+  assert.ok(!context.draftProfiles(rules.positions, []).includes('data-kpi-draft="' + role + '"'));
 }
-context.state.boot.me.role = "manager";
-context.state.boot.hr_trial = true;
-context.PREVIEW = null;
-const hrProfile = {...rules.positions.hr,position:"hr",position_title:"HR",name:"Тест",month:"2026-12"};
-context.renderEmp(hrProfile);
-assert.match(main.innerHTML, /href="#hr-trial"/);
-assert.doesNotMatch(main.innerHTML,/Что мешает расчёту|показатели не оцениваются|₽/);
-context.PREVIEW = {};
-context.renderEmp(hrProfile);
-assert.doesNotMatch(main.innerHTML,/href="#hr-trial"/);
-context.PREVIEW = null;
-context.state.boot.me.role = "employee";
-context.renderEmp(hrProfile);
-assert.doesNotMatch(main.innerHTML,/href="#hr-trial"/);
-context.state.boot.hr_trial = false;
 assert.ok(!context.draftProfiles({ pm:rules.positions.pm }, []));
 assert.match(context.draftNotes({draft_notes:{gap:"<test>",source:"",manual:"",questions:[]}}), /&lt;test>/);
 

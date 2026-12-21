@@ -330,6 +330,17 @@ CREATE TABLE IF NOT EXISTS monthly_scores (
   emp TEXT, month TEXT, criterion TEXT, score REAL, comment TEXT, author TEXT, updated TEXT,
   PRIMARY KEY (emp, month, criterion));
 
+-- История HR. Храним только сводные показатели и ручные итоги за месяц.
+CREATE TABLE IF NOT EXISTS hr_kpi_months (
+  month TEXT PRIMARY KEY, updated TEXT NOT NULL, observed TEXT NOT NULL, payload TEXT NOT NULL,
+  task_owner INTEGER, tasks_asof TEXT, tasks TEXT);
+CREATE TABLE IF NOT EXISTS hr_kpi_inputs (
+  emp TEXT NOT NULL, uid INTEGER NOT NULL, month TEXT NOT NULL, code TEXT NOT NULL,
+  numerator REAL NOT NULL, denominator REAL NOT NULL CHECK(denominator>0),
+  pending_review INTEGER NOT NULL DEFAULT 0,
+  comment TEXT NOT NULL, author TEXT NOT NULL, updated TEXT NOT NULL,
+  PRIMARY KEY(emp,uid,month,code));
+
 CREATE TABLE IF NOT EXISTS logistics_cargo_checks (
   emp TEXT, month TEXT, criterion TEXT, cases INTEGER, damage REAL, comment TEXT, author TEXT, updated TEXT,
   PRIMARY KEY (emp, month, criterion));

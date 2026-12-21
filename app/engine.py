@@ -14,7 +14,7 @@ from .onec_logistics import FORWARDER_STATUSES
 from .supply_purchases import qualifying_purchase_groups
 from .kpi_review import RecordReview
 from .crm_links import record_url, employee_url
-from . import tender_followups
+from . import hr_kpi, tender_followups
 from .kpi_activity_audit import ActivityReviews
 
 SRC_B24, SRC_1C, SRC_MAN = "Битрикс24", "1С", "Оценка руководителя"
@@ -404,6 +404,24 @@ class Engine:
     # ------------------------------------------------------------------ calculators
     def _record_review(self, e, ctx, code, kind):
         return RecordReview(self.con, e["login"], ctx["first"].strftime("%Y-%m"), code, kind)
+
+    def calc_hr_vacancy_time(self, employee, ctx, params):
+        return hr_kpi.calculate(self, employee, ctx, "hr_vacancy_time", params)
+
+    def calc_hr_probation(self, employee, ctx, params):
+        return hr_kpi.calculate(self, employee, ctx, "hr_probation", params)
+
+    def calc_hr_productivity(self, employee, ctx, params):
+        return hr_kpi.calculate(self, employee, ctx, "hr_productivity", params)
+
+    def calc_hr_turnover(self, employee, ctx, params):
+        return hr_kpi.calculate(self, employee, ctx, "hr_turnover", params)
+
+    def calc_hr_automation(self, employee, ctx, params):
+        return hr_kpi.calculate(self, employee, ctx, "hr_automation", params)
+
+    def calc_hr_discipline(self, employee, ctx, params):
+        return hr_kpi.calculate(self, employee, ctx, "hr_discipline", params)
 
     def _marketing_facts(self, employee, ctx, code):
         # One consistent snapshot per calculation. Never look up other authors by name.
@@ -1856,6 +1874,10 @@ class Engine:
                 status, pct, payout = "draft", None, 0
             if r.get("payout_pending"):
                 payout, status = 0, "awaiting"
+            if r.get("hr_state"):
+                if r["hr_state"] in ("hr_observing","awaiting") and pct is not None:
+                    r["estimated_payout"] = round(payout)
+                payout, status = 0, r["hr_state"]
             if r.get("penalty_zero"):
                 payout, pct, status = 0, 0, "penalty_zero"
             if r.get("zero_all"):
@@ -1871,6 +1893,8 @@ class Engine:
             "login": login, "name": e["name"], "url": employee_url(self.config,login), "position": e["position"], "position_title": pos["title"],
             "department": pos["department"], "salary": 0 if before_launch else (pos["salary"] or 0), "kpi_bonus": bonus, "month": month,
             "draft": draft, "setup_issues": issues,
+            **({"hr_summary":ctx["hr"]["summary"]} if ctx.get("hr") else {}),
+            **({"outside_fund":True} if not draft and month < (pos.get("fund_from") or "") else {}),
             "working_days": ctx["wd"], "working_days_elapsed": ctx["wd_elapsed"], "in_progress": ctx["in_progress"],
             "payout_mode": payout_cfg.get("mode", "binary"),
             "items": items, "zero_all": zero_all, "warnings": warnings, "payout": total, "payout_before_zero": sum(i["payout"] for i in items),
@@ -1909,10 +1933,14 @@ class Engine:
             previous = self.trend(e["login"], month_add(month, -1), n=5)
             row = {key: r[key] for key in ("login", "name", "draft", "absent", "zero_all", "payout", "share",
                                           "kpi_bonus", "met_count", "item_count")}
+            if r.get("outside_fund"):
+                row["outside_fund"] = True
             row["trend"] = [{"month": t["month"], "share": t["share"], "payout": t["payout"]} for t in (*previous, r)]
             row["items"] = [{key: i[key] for key in ("code", "n", "title", "amount", "pct", "status", "payout")}
                             for i in r["items"]]
             groups.setdefault(e["position"], []).append(row)
+            if r.get("outside_fund"):
+                continue
             for z in r["zero_all"]:
                 alerts.append({"login": e["login"], "name": e["name"], "level": "critical", "text": z})
             for w in r["warnings"]:
@@ -1928,7 +1956,8 @@ class Engine:
                             "columns": [{"n": i["n"], "title": i["title"], "weight": i["weight"]}
                                         for i in self.items_for(pos, month)],
                             "employees": groups[key]})
-        all_emps = [x for g in out for x in g["employees"] if not x["absent"] and not x["draft"]]
+        all_emps = [x for g in out for x in g["employees"]
+                    if not x["absent"] and not x["draft"] and not x.get("outside_fund")]
         return {
             "month": month,
             "groups": out,

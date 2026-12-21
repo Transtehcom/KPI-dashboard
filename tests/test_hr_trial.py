@@ -1,4 +1,4 @@
-"""Synthetic HR hiring cohorts, privacy and trial-only access."""
+"""Synthetic HR hiring cohorts, aggregate-only import and access controls."""
 from datetime import date, datetime
 import json
 import unittest
@@ -116,14 +116,14 @@ class Dashboard(unittest.TestCase):
         with patch("app.zup_hr.fetch",return_value=(TODAY,self.hires,self.decisions)):
             self.assertTrue(hr.refresh(self.con,self.cfg))
 
-    def test_trial_never_changes_payroll_or_exports_people(self):
+    def test_unmapped_employee_gets_no_data_and_import_does_not_export_people(self):
         before = [self.app.engine.overview(m) for m in DATES]
         self.fresh()
         self.assertEqual(before,[self.app.engine.overview(m) for m in DATES])
-        self.assertTrue(self.app.rules["positions"]["hr"]["draft"])
+        self.assertFalse(self.app.rules["positions"]["hr"]["draft"])
         self.assertEqual(self.app.engine.compute("member","2026-12")["payout"],0)
         data = self.request("hr",200)
-        self.assertTrue(data["trial"])
+        self.assertNotIn("trial",data)
         self.assertTrue(data["available"])
         stored = self.con.execute("SELECT payload FROM hr_trial_report").fetchone()[0]
         self.assertEqual(json.loads(stored)["months"][0]["lost"],1)
@@ -137,17 +137,17 @@ class Dashboard(unittest.TestCase):
         self.request("admin",405,"POST")
         self.assertFalse(self.request("admin",200)["available"])
         bootstrap = self.app.bootstrap(self.app.user("admin"))
-        self.assertTrue(bootstrap["hr_trial"])
+        self.assertIsNone(bootstrap["hr_login"])
         self.assertEqual([i["code"] for i in bootstrap["positions"]["hr"]["items"]],
                          ["hr_vacancy_time","hr_probation","hr_productivity","hr_turnover",
                           "hr_automation","hr_discipline"])
-        self.assertFalse(self.app.bootstrap(self.app.user("member"))["hr_trial"])
+        self.assertIsNone(self.app.bootstrap(self.app.user("member"))["hr_login"])
         self.fresh()
         self.assertTrue(self.request("admin",200)["available"])
         self.request("member",403)
         self.cfg["zup"]["hr_trial"]["enabled"]=False
         self.assertFalse(self.request("admin",200)["available"])
-        self.assertFalse(self.app.bootstrap(self.app.user("admin"))["hr_trial"])
+        self.assertIsNone(self.app.bootstrap(self.app.user("admin"))["hr_login"])
 
     def test_error_keeps_last_complete_snapshot_and_suppresses_private_errors(self):
         self.fresh()

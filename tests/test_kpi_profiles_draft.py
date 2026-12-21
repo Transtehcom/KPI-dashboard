@@ -1,4 +1,4 @@
-"""HR remains a draft. Marketing has a separate source and an effective month."""
+"""Live profiles keep HR and marketing data outside the sales and supply imports."""
 import unittest
 from app import employees
 from app.common import connect, db_lock, load_rules
@@ -17,48 +17,30 @@ class DraftProfileTest(unittest.TestCase):
             dict(login="seller", name="Продажи", role="employee", position="pm", department="ОП")]}
         app.engine = Engine(app.con, app.rules, app.config)
 
-    def test_six_unscored_items_with_sources_gaps_and_questions(self):
-        for role, weights in (("hr", [20, 20, 20, 20, 10, 10]),):
-            with self.subTest(role=role):
-                profile = self.app.rules["positions"][role]
-                self.assertTrue(profile["draft"])
-                self.assertIsNone(profile["salary"])
-                self.assertIsNone(profile["kpi_bonus"])
-                self.app.config["employees"].append(dict(name=role, login=role, role="employee", position=role,
-                                                         department=profile["department"], visible=True))
-                card = self.app.engine.compute(role, "2026-12")
-                self.assertTrue(card["draft"])
-                self.assertEqual((card["payout"], card["kpi_bonus"], card["met_count"]), (0, 0, 0))
-                self.assertEqual([round(x["weight"]*100) for x in card["items"]], weights)
-                self.assertEqual(len({x["code"] for x in card["items"]}), 6)
-                for x in card["items"]:
-                    self.assertEqual((x["status"], x["pct"], x["amount"], x["components"]), ("draft", None, 0, []))
-                    note = x["draft_notes"]
-                    for key in ("source", "manual", "gap"):
-                        self.assertTrue(note[key].strip())
-                    self.assertTrue(note["questions"])
-                    self.assertTrue(all(q.endswith("?") for q in note["questions"]))
-                allowed = self.app.bootstrap(self.app.user(role))["positions"]
-                self.assertEqual(set(allowed), {role})
-                self.assertEqual([i["draft_notes"] for i in allowed[role]["items"]],
-                                 [i["draft_notes"] for i in card["items"]])
-
-    def test_drafts_selectable_before_assignment_and_do_not_affect_team(self):
+    def test_hr_regulation_has_six_paid_items_only_from_the_effective_month(self):
         app = self.app
-        before = app.engine.overview("2026-12")
-        options = {p["key"] for p in employees.listing(app.con, app.rules)["positions"] if p['draft']}
-        self.assertIn("hr", options)
-        self.assertNotIn("marketing", options)
-        self.assertTrue(options <= set(app.bootstrap(app.user("boss"))["positions"]))
-        self.assertFalse(options & set(app.bootstrap(app.user("seller"))["positions"]))
-        app.config["employees"].append(dict(login="hr", name="HR", role="employee", position="hr", visible=True))
-        after = app.engine.overview("2026-12")
-        self.assertEqual(before["totals"], after["totals"])
-        self.assertEqual(before["alerts"], after["alerts"])
-        self.assertEqual({g["position"] for g in after["groups"]}, {"pm","hr"})
-        app.config["employees"].append(dict(login="mk", name="Marketing", role="employee", position="marketing", visible=True))
-        self.assertEqual(app.engine.overview("2026-11")["totals"]["fund"], before["totals"]["fund"])
-        self.assertEqual(app.engine.overview("2026-12")["totals"]["fund"], before["totals"]["fund"] + 10000)
+        profile = app.rules["positions"]["hr"]
+        self.assertFalse(profile["draft"])
+        self.assertEqual((profile["salary"],profile["kpi_bonus"]),(100000,10000))
+        self.assertEqual([round(x["weight"]*100) for x in profile["items"]],[20,20,20,20,10,10])
+        self.assertEqual(len({x["code"] for x in profile["items"]}),6)
+        self.assertTrue(all(i["description"] and not i.get("draft_notes") for i in profile["items"]))
+        self.assertNotIn("hr",{p["key"] for p in employees.listing(app.con,app.rules)["positions"] if p['draft']})
+        self.assertIn("hr",app.bootstrap(app.user("boss"))["positions"])
+        self.assertNotIn("hr",app.bootstrap(app.user("seller"))["positions"])
+        app.config["employees"].append(dict(login="hr",name="HR",role="employee",position="hr",visible=True))
+        before=app.engine.compute("hr","2026-10")
+        self.assertTrue(before["draft"])
+        self.assertEqual(before["payout"],0)
+        self.assertFalse(app.engine.compute("hr","2026-12")["draft"])
+        self.assertEqual(set(app.bootstrap(app.user("hr"))["positions"]),{"hr"})
+
+    def test_marketing_effective_month_is_unchanged(self):
+        app=self.app
+        initial=app.engine.overview("2026-12")
+        app.config["employees"].append(dict(login="mk",name="Marketing",role="employee",position="marketing",visible=True))
+        self.assertEqual(app.engine.overview("2026-11")["totals"]["fund"],initial["totals"]["fund"])
+        self.assertEqual(app.engine.overview("2026-12")["totals"]["fund"],initial["totals"]["fund"]+10000)
 
     def test_hr_and_marketing_are_not_enrolled_in_sales_import(self):
         from unittest.mock import patch

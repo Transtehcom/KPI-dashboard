@@ -23,7 +23,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from .crm_links import employee_url, portal_origin
-from . import call_feedback, call_recheck, operations, operations_views, marketing, hr_trial
+from . import call_feedback, call_recheck, operations, operations_views, marketing, hr_trial, hr_kpi
 from . import tender_followups, daily_calls
 from . import mail_credentials, workmail
 from . import supplier_directory
@@ -290,7 +290,7 @@ class App:
             "department_kpi": department_kpi,
             "metric_kinds": metric_kinds,
             "marketing_funnel": "funnel" in visible_sections and marketing.author(self.config) is not None,
-            "hr_trial": is_mgr and hr_trial.enabled(self.config),
+            "hr_login": (hr_kpi.owner(self.config) or {}).get("login") if is_mgr else None,
             "visible_sections": visible_sections + (["mail"] if own_mail else []),
             "mode": self.config.get("mode", "demo"),
             "payout_mode": self.rules.get("payout", {}).get("mode", "binary"),
@@ -1148,9 +1148,9 @@ class Handler(BaseHTTPRequestHandler):
                     return JsonResponse({"error":"Маршрут GPT не найден"},404)
                 if path == "/api/bootstrap":
                     return JsonResponse(app.bootstrap(me))
-                if path == "/api/hr-trial":
+                if path in ("/api/hr-trial", "/api/hr-summary"):
                     if not is_mgr:
-                        return JsonResponse({"error": "Пробный отчёт HR доступен администраторам"}, 403)
+                        return JsonResponse({"error": "Сводка HR доступна администраторам"}, 403)
                     if method != "GET":
                         return JsonResponse({"error": "Доступно только чтение"}, 405)
                     return JsonResponse(hr_trial.report(app.con, app.config))
@@ -1271,6 +1271,14 @@ class Handler(BaseHTTPRequestHandler):
                         trend = app.cached_report(("employee-trend", login, month), lambda: app.engine.trend(login, month))
                         return JsonResponse({"trend": trend})
                     result = app.employee(login, month)
+                    if result.get("position") == "hr" and not is_mgr:
+                        if login != me["login"]:
+                            result.pop("hr_summary", None)
+                        for item in result["items"]:
+                            item.pop("hr_input", None)
+                            if login != me["login"]:
+                                item.pop("extra", None)
+                                item.pop("hr_note", None)
                     if result.get("position") == "marketing":
                         if is_mgr or login == me["login"]:
                             evidence = marketing.read_snapshot(app.con, app.config, login, month)
@@ -1514,6 +1522,13 @@ class Handler(BaseHTTPRequestHandler):
                                 logistics_cargo.save_summary(app.con, emp, month, b.get("cargo_value"), b.get("comment"), me["login"])
                             manual.set_month_score(app.con, emp, month, "cargo_safety", b.get("score"), b.get("comment"), me["login"])
                     except (ValueError, TypeError) as exc:
+                        raise BadRequest(str(exc)) from None
+                    return JsonResponse({"ok": True})
+                if path == "/api/hr-input" and method == "POST":
+                    emp, month = self.employee_param(b.get("emp")), self.month_param(b.get("month"))
+                    try:
+                        hr_kpi.save(app.engine, app.engine.employee(emp), month, b, me["login"])
+                    except ValueError as exc:
                         raise BadRequest(str(exc)) from None
                     return JsonResponse({"ok": True})
                 if path == "/api/month-score" and method == "POST":
