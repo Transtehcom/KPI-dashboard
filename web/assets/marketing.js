@@ -264,17 +264,19 @@ export function liveCard(d) { return marketingCard(d, true); }
 function marketingCard(d, live) {
   const snapshot = live ? d.marketing_evidence : d.marketing_trial;
   const fields={name:'наименование',company_type:'тип компании',source:'источник',website:'сайт',contacts:'контакты',industry:'отрасль',region:'регион',inn:'ИНН',format:'формат названия',duplicate:'возможный дубль'};
-  const reasons={non_target:'Не целевой',conflict:'Противоречие в связях',no_link:'Нет компании',unavailable:'Компания недоступна',
-    unknown_date:'Неизвестна дата компании',after:'Компания создана позже',old:'Компания старше 5 дней',field_issues:'Заполнены не все поля',
-    review:live?'Прошли автоматическую проверку':'На проверку',outside:'Комментарий в другом месяце',no_note:'Нет комментария автора',
-    repeat:'Компания уже учтена',project_repeat:'Возможный повтор проекта'};
+  const reasons={non_target:'Лид закрыт как «Не целевой»',conflict:'К лиду привязаны разные компании',no_link:'К лиду не привязана компания',unavailable:'Компания недоступна',
+    unknown_date:'Неизвестна дата создания компании',after:'Компания создана позже лида',old:'Компания создана более чем за пять суток до лида',field_issues:'Замечания к карточке компании',
+    review:live?'Засчитан автоматически':'Прошёл проверку',outside:'Комментарий автора оставлен в другом месяце',no_note:'В лиде нет комментария автора',
+    repeat:'Эта компания уже учтена по другому лиду',project_repeat:'По компании уже есть проект. Нужна проверка руководителя'};
   const states={ok:'В срок',late:'С опозданием',open:'Не закрыта',future:'Срок впереди'};
+  const crmNote=v=>v.audit.total==null?'Не удалось определить тип «Клиент» в Битрикс24. Проверка карточек временно недоступна.':
+    'Проверены только клиенты на '+date(v.audit_date)+'. У филиалов пропускаем проверку формата названия. Замечания показаны для справки.';
   const namesOf=values=>(values||[]).map(k=>fields[k]||k).join(', ');
   const items=d.items.map(item=>{
     const v=snapshot.items[item.code],score=d.marketing_scores?.[item.code]??null;
     if (live && !v) return item;
     const components=[],extra=[];
-    let notes=[],details=null;
+    let notes=[],details=null,marketingNote;
     const component=(name,fact,target,unit='',more={})=>components.push({name,source:'Битрикс24',fact,target,unit,pct:score,...more});
     const group=(label,rows,render)=>extra.push({label,value:rows.length,members:rows.map(render)});
     const taskEntry=r=>({label:'№ '+r.id+' · '+(r.title||'Задача')+' · '+states[r.status]+' · срок '+date(r.deadline),url:r.url});
@@ -286,26 +288,44 @@ function marketingCard(d, live) {
       case 'marketing_companies':case 'marketing_investments':{
         const projects=item.code==='marketing_investments';
         component(projects?'Проекты по формальным условиям':'Компании по формальным условиям',v.candidates,v.goal);
-        const info=r=>({label:'Лид № '+r.id+' · '+date(r.created)+' · '+r.stage+' · '+reasons[r.strict]+(r.missing?.length?' · '+namesOf(r.missing):''),url:r.url});
+        const decisions = new Map((item.review_rows || []).map(r => [String(r.ref), r]));
+        const decision = row => decisions.get(String(row.id));
+        const checks=r=>r.reasons?.length?r.reasons:[r.strict];
+        const explanation=r=>{
+          const entry=decision(r);
+          if(entry?.excluded) return 'Исключён руководителем из расчёта';
+          if(entry?.duplicate) return 'Эта компания уже учтена по другому лиду';
+          if(entry?.value===0) return 'Не засчитан руководителем';
+          if(entry?.value===1) return 'Засчитан руководителем';
+          return checks(r).map(code=>{
+            if(code!=='field_issues')return reasons[code]||'Требуется проверка';
+            const missing=(r.missing||[]).filter(k=>k!=='duplicate');
+            return [missing.length?'Заполните в компании '+namesOf(missing):'',
+              r.missing?.includes('duplicate')?'Есть компания с таким же ИНН и названием':''].filter(Boolean).join('. ')||reasons[code];
+          }).join('. ');
+        };
+        const info=r=>({label:['Лид № '+r.id,explanation(r),date(r.created),r.stage].filter(Boolean).join(' · '),url:r.url});
         const signals=r=>[r.own?'Комментарий есть':'',
           r.signal?(projects?'Упомянут проект':'Указан возможный интерес'):'',
           r.risk_note?'Упомянута проверка рисков':'', r.company_note?'Есть запись в компании':''];
-        group('Все лиды автора',v.rows,info);
+        group(projects?'С тегом «Инвестиции»':'С тегами, кроме «Инвестиций»',v.rows,info);
         group('После исключения нецелевых',v.rows.filter(r=>r.reason!=='non_target'),info);
-        const decisions = new Map((item.review_rows || []).map(r => [String(r.ref), r]));
-        const decision = row => decisions.get(String(row.id));
         if (live) {
           group('Засчитано в KPI', v.rows.filter(r => decision(r)?.counted), info);
-          group('Не засчитано в KPI', v.rows.filter(r => !decision(r)?.counted), info);
+          const rejected=v.rows.filter(r => !decision(r)?.counted);
+          group('Не засчитано в KPI', rejected, info);
+          marketingNote=rejected.length ? 'Нажмите «Не засчитано в KPI», чтобы увидеть причины по каждому лиду.'
+            : 'Сайт компании указывать необязательно.';
         }
         for(const [code,label] of Object.entries(reasons)){
-          const members=v.rows.filter(r=>r.strict===code);
+          if(live && code==='review')continue;
+          const members=v.rows.filter(r=>checks(r).includes(code) && (!live || !decision(r)?.counted));
           if(members.length)group(label,members,info);
         }
-        details={columns:['Лид','Создан','Этап','Компания','Дата компании','Проверка','Уточнить'],
-          rows:v.rows.map(r=>['№ '+r.id,date(r.created),r.stage,r.company?'№ '+r.company:'—',date(r.co_created),reasons[r.strict],
-            [namesOf(r.missing),...signals(r)].filter(Boolean).join(' · ')||'—']),
-          links:v.rows.map(r=>[r.url,null,null,r.company_url])};
+        details={columns:['Лид','Результат и причины','Компания','Создан','Этап','Дата компании','Комментарий'],
+          rows:v.rows.map(r=>['№ '+r.id,explanation(r),r.company?'№ '+r.company:'—',date(r.created),r.stage,date(r.co_created),
+            signals(r).filter(Boolean).join(' · ')||'—']),
+          links:v.rows.map(r=>[r.url,null,r.company_url])};
         if (live && v.rows.length && v.rows.every(r => decision(r))) {
           details.columns.push('В расчёте', 'Решение');
           details.lead_approval = {column:details.columns.length - 1, rows:v.rows.map(decision)};
@@ -316,30 +336,35 @@ function marketingCard(d, live) {
           });
         }
         notes=[projects?'Лиды с тегом «Инвестиции». Содержание комментария и повторные проекты требуют проверки.':
-          'Лиды без тега «Инвестиции». Компания создана не более чем за пять суток до лида и учитывается один раз за месяц. Интерес и проверку рисков в Checko подтверждают отдельно.',
-          'Учитываются автор, поля компании и комментарий в месяце создания. Проигрыш «Не целевой» исключён.'];
+          'Лиды с тегами, кроме «Инвестиций». Компания создана не более чем за пять суток до лида и учитывается один раз за месяц. Интерес и проверку рисков в Checko подтверждают отдельно.',
+          'Сайт указывать необязательно. Нужен комментарий автора в месяце создания лида. Проигрыш «Не целевой» исключён.'];
         break;
       }
       case 'marketing_inbound':{
         component('Просрочено вне отдела продаж',v.overdue.length,0,'',{op:'<='});
         group('Не обработаны более двух рабочих дней',v.overdue,r=>({label:'Лид № '+r.id+' · '+r.department+' · '+r.days+' раб. дн.',url:r.url}));
         extra.push({label:'В пределах срока',value:v.recent},{label:'Отдел продаж',value:v.sales},{label:'Отдел не определён',value:v.unknown});
+        if(v.excluded)extra.push({label:'Исключено по ответственному',value:v.excluded});
         details={columns:['Лид','Создан','Отдел','Рабочих дней'],rows:v.overdue.map(r=>['№ '+r.id,date(r.created),r.department,r.days]),links:v.overdue.map(r=>[r.url])};
         notes=['Очередь «Не обработан» на '+date(v.asof)+'. День создания не входит в срок. Пробная норма выполнена, если есть проверенные лиды вне продаж и нет просроченных.'];
         break;
       }
       case 'marketing_crm':{
-        const a=v.audit,complete=a.total-v.issues.length;
-        component('Карточки без замечаний',complete,a.total,'',{informative:true,pct:a.total?complete/a.total:null});
-        const info=r=>({label:'Компания № '+r.id+' · '+namesOf(r.missing),url:r.url});
-        group('С замечаниями',v.issues,info);
-        for(const k of ['name','inn','region','company_type','source','format','duplicate']){
-          const label=fields[k][0].toLocaleUpperCase('ru')+fields[k].slice(1);
-          group(label,v.issues.filter(r=>r.missing.includes(k)),info);
+        const a=v.audit;
+        if(a.total!=null){
+          const complete=a.total-v.issues.length;
+          component('Клиенты без замечаний',complete,a.total,'',{informative:true,pct:a.total?complete/a.total:null});
+          const info=r=>({label:'Компания № '+r.id+' · '+namesOf(r.missing),url:r.url});
+          extra.push({label:'Проверено клиентов',value:a.total});
+          group('С замечаниями',v.issues,info);
+          for(const k of ['name','inn','region','source','format','duplicate']){
+            const label=fields[k][0].toLocaleUpperCase('ru')+fields[k].slice(1);
+            group(label,v.issues.filter(r=>r.missing.includes(k)),info);
+          }
         }
         group('Инструкции',v.instructions.rows,taskEntry);
         group('CRM-процессы',v.crm.rows,taskEntry);
-        notes=['Вся база на '+date(v.audit_date)+'. Проверяются заполнение, формат названия и дубли по ИНН и названию. Для общей оценки требуются план и приёмка задач с тегами «Маркетинг: инструкции» и «Маркетинг: CRM-процессы».'];
+        notes=[crmNote(v),'Для общей оценки требуются план и приёмка задач с тегами «Маркетинг: инструкции» и «Маркетинг: CRM-процессы».'];
         break;
       }
       case 'marketing_materials':case 'marketing_discipline':{
@@ -358,11 +383,8 @@ function marketingCard(d, live) {
       }
     }
     if (live) {
-      let marketingNote;
-      if (item.code==='marketing_companies') marketingNote='Автоматически проверены поля и наличие комментария. Интерес и риски в Checko требуют проверки.';
-      if (item.code==='marketing_investments') marketingNote='Для повторного проекта по одной компании требуется решение руководителя.';
       if (item.code==='marketing_inbound') marketingNote='Очередь на '+date(v.asof)+'. День создания в срок не входит.';
-      if (item.code==='marketing_crm') marketingNote='Проверка всей базы на '+date(v.audit_date)+'. Статистика карточек показана справочно.';
+      if (item.code==='marketing_crm') marketingNote=crmNote(v);
       if (item.code==='marketing_materials') marketingNote='При приёмке 90% плана и выше начисляется вся сумма за этот KPI.';
       if (item.code==='marketing_discipline') marketingNote='В срок закрыто '+v.ontime+' из '+v.due+' задач. Будущие сроки исключены.';
       return {...item, extra, details, marketingNote};

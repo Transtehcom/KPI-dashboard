@@ -4,6 +4,12 @@
   "_timezone_comment": "Часовой пояс дашборда (время обновления данных, границы дней в периодах). Пермь, Екатеринбург — Asia/Yekaterinburg (UTC+5).",
   "timezone": "Asia/Yekaterinburg",
 
+  "marketing": {
+    "enabled": false,
+    "author_id": null,
+    "inbound_excluded_ids": []
+  },
+
   "server": {
     "host": "0.0.0.0",
     "port": 8080,

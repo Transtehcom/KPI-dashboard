@@ -133,7 +133,8 @@ def has_inn(value):
     return num if re.fullmatch(r'(?:\d{10}|\d{12})',num) and int(num)>0 else None
 
 
-def company_audit(companies,requisites,region,source):
+def company_audit(companies,requisites,region,source,*,client_types):
+    """Retain all company facts for leads. Only client cards participate in KPI 4."""
     inns=collections.defaultdict(set)
     for row in requisites:
         if str(row.get("ENTITY_TYPE_ID"))!="4":
@@ -149,24 +150,47 @@ def company_audit(companies,requisites,region,source):
         if name:
             for inn in inns[ident]:
                 similar[inn,name].add(ident)
+        branch=bool(re.search(r'\bфилиал\b',name.replace('_',' ')))
         result[ident]=dict(created=Bitrix24.ekb(c.get("DATE_CREATE")),inn=bool(inns[ident]),
                 name=bool(name),industry=filled(c.get('INDUSTRY')),region=filled(c.get(region)),
                 company_type=filled(c.get('COMPANY_TYPE')),source=filled(c.get(source)),
+                client=str(c.get("COMPANY_TYPE") or "").strip() in client_types,
                 website=filled(c.get('WEB')),phone=filled(c.get('HAS_PHONE')),
-                email=filled(c.get('HAS_EMAIL')),format=bool(re.fullmatch(r'.+\S,\s*[^,]{2,}',name)),
-                duplicate=False)
-    groups=sorted(set(tuple(sorted(group,key=int)) for group in similar.values() if len(group)>1))
-    for group in groups:
-        for i in group:
-            result[i]['duplicate']=True
+                email=filled(c.get('HAS_EMAIL')),format=branch or bool(re.fullmatch(r'.+\S,\s*[^,]{2,}',name)),
+                duplicate=False,client_duplicate=False)
+    clients={k:c for k,c in result.items() if c['client']}
+    duplicates=set()
+    for group in similar.values():
+        if len(group)<2:
+            continue
+        for ident in group:
+            result[ident]["duplicate"]=True
+        subset=group & clients.keys()
+        if len(subset)>1:
+            duplicates.add(tuple(sorted(subset,key=int)))
+            for ident in subset:
+                clients[ident]["client_duplicate"]=True
+    groups=sorted(duplicates)
+    if not client_types:
+        return result,dict(total=None),groups
     fields=('name','inn','region','company_type','source','format','phone','email','website')
-    missing={f:sum(not c[f] for c in result.values()) for f in fields}
+    missing={f:sum(not c[f] for c in clients.values()) for f in fields}
     required=['name','inn','region','company_type','source']
-    summary=dict(total=len(result),missing=missing,
-            complete=sum(all(c[k] for k in required) for c in result.values()),
-            complete_format=sum(all(c[k] for k in [*required,'format']) for c in result.values()),
-            duplicates=len(groups),suspects=sum(c["duplicate"] for c in result.values()))
+    summary=dict(total=len(clients),missing=missing,
+            complete=sum(all(c[k] for k in required) for c in clients.values()),
+            complete_format=sum(all(c[k] for k in [*required,'format']) for c in clients.values()),
+            duplicates=len(groups),suspects=sum(c["client_duplicate"] for c in clients.values()))
     return result,summary,groups
+
+
+def client_type_ids(reader):
+    """Use the portal's actual label. Status IDs can be customized."""
+    try:
+        labels=reader.list_all("crm.status.list",{"filter":{"ENTITY_ID":"COMPANY_TYPE"}})
+    except (RuntimeError, B24Error):
+        return set()
+    return {str(row["STATUS_ID"]).strip() for row in labels
+            if row.get("STATUS_ID") and norm(row.get("NAME"))=="клиент"}
 
 
 def company_snapshot(a):
@@ -178,7 +202,7 @@ def company_snapshot(a):
         raise ValueError('Не выгружены признаки контактов компаний.')
     requisites=a.listing('crm.requisite.list',{'filter':{'ENTITY_TYPE_ID':4},
                         'select':['ID','ENTITY_TYPE_ID','ENTITY_ID','RQ_INN']})
-    return company_audit(companies,requisites,region,source)
+    return company_audit(companies,requisites,region,source,client_types=client_type_ids(a))
 
 def comment_flags(texts):
     """No client text leaves the reader. These signals never imply managerial approval."""
@@ -226,12 +250,13 @@ def lead_rows(reader,uid,first,until):
             company=None
         else:
             company=std or alt
+        tags=normalize_tags(r.get(tag))
         current=dict(id=key,created=Bitrix24.ekb(r['DATE_CREATE']),reassigned=str(r.get('ASSIGNED_BY_ID'))!=str(uid),
-                     author=str(uid),owner=str(r.get('ASSIGNED_BY_ID') or ''),tags=normalize_tags(r.get(tag)),
+                     author=str(uid),owner=str(r.get('ASSIGNED_BY_ID') or ''),tags=tags,
                      stage_id=sid,semantic=status[sid].get("semantics"),
                      status=status[sid]['name'],new=sid in new,excluded=sid in excluded,company=company,
                      conflict=bool(std and alt and std!=alt),
-                     investment='Инвестиции' in normalize_tags(r.get(tag)))
+                     investment='Инвестиции' in tags)
         if not current['created'] or not (Bitrix24.ekb(first)<=current['created']<Bitrix24.ekb(until)):
             raise ValueError('Лид за пределами периода')
         result.append(current)
@@ -393,7 +418,7 @@ def current_queue(reader,uid,local_depts):
     except RuntimeError:
         pass
     return [dict(id=str(x['ID']),stage='Не обработан',created=Bitrix24.ekb(x["DATE_CREATE"]),
-            department=departments.get(str(x['ASSIGNED_BY_ID'])),
+            owner_id=positive_id(x['ASSIGNED_BY_ID']),department=departments.get(str(x['ASSIGNED_BY_ID'])),
             personal=str(x['ASSIGNED_BY_ID'])==str(uid)) for x in pending]
 
 def additional_checks(a,leads,companies,uid):
@@ -435,7 +460,7 @@ def in_window(lead,company):
 
 
 def classify(lead,company,extra):
-    """Explicit, independent checks. No promotion to accepted or payable status."""
+    """Collect all independently verifiable reasons. Website and keyword hints are optional."""
     if lead["excluded"]:
         return dict(reason="non_target",missing=[])
     if lead["conflict"]:
@@ -444,28 +469,29 @@ def classify(lead,company,extra):
         return dict(reason="no_link",missing=[])
     if not company:
         return dict(reason="unavailable",missing=[])
+    reasons=[]
     if not lead['investment']:
         if not company.get('created'):
-            return dict(reason='unknown_date',missing=[])
-        if not in_window(lead,company):
-            return dict(reason='after' if company["created"]>lead['created'] else 'old',missing=[])
-    missing=[k for k in ['name','inn','region','industry','source','website'] if not company[k]]
+            reasons.append('unknown_date')
+        elif not in_window(lead,company):
+            reasons.append('after' if company["created"]>lead['created'] else 'old')
+    missing=[k for k in ['name','inn','region','industry','source'] if not company[k]]
     if not (company["phone"] or company["email"] or extra['connected'].get(lead['company'])):
         missing.append("contacts")
     if company.get('duplicate'):
         missing.append("duplicate")
-    reason='field_issues' if missing else 'review'
-    verified=lead['notes']['in_month']['nonempty']
-    if not verified:
-        reason='outside' if lead['notes']['own']['nonempty'] else 'no_note'
-    return dict(reason=reason,missing=missing)
+    if missing:
+        reasons.append('field_issues')
+    if not lead['notes']['in_month']['nonempty']:
+        reasons.append('outside' if lead['notes']['own']['nonempty'] else 'no_note')
+    return dict(reason=reasons[0] if reasons else "review",missing=missing,reasons=reasons)
 
 
 def individual(leads,month,investment,companies,extra,cfg):
     from app.crm_links import object_url
     out=[]
     for r in leads:
-        if r['created'][:7]!=month or r['investment']!=investment:
+        if r['created'][:7]!=month or r['investment']!=investment or not normalize_tags(r.get('tags')):
             continue
         co=companies.get(r['company'])
         row=classify(r,co,extra)
@@ -477,20 +503,18 @@ def individual(leads,month,investment,companies,extra,cfg):
                    field=notes.get('fields',{}).get('nonempty',False),
                    other_note=notes.get('any',False),company_note=any(extra['linkdata'].get(r['id'],{}).values()))
         out.append(row)
-    # For new client companies keep at most one suitable lead per company per period.
-    # A company can have multiple projects. In that case the project identity needs review.
+    # A company counts once. Further investment projects require a manager's decision.
     out.sort(key=lambda t:(t['created'],int(t['id'])))
-    for optional,field in [(False,'strict'),(True,'optional')]:
-        seen=set()
-        for row in out:
-            reason=row['reason']
-            if optional and reason=='field_issues' and set(row['missing'])=={'website'}:
-                reason='review'
-            if reason=='review':
-                if row['company'] in seen:
-                    reason='project_repeat' if investment else 'repeat'
-                seen.add(row['company'])
-            row[field]=reason
+    seen=set()
+    for row in out:
+        reason=row["reason"]
+        if reason=="review":
+            if row['company'] in seen:
+                reason='project_repeat' if investment else 'repeat'
+            seen.add(row['company'])
+        row["strict"]=reason
+        if not row.get("reasons"):
+            row["reasons"]=[] if reason=="review" else [reason]
     return out
 
 

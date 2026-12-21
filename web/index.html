@@ -419,6 +419,9 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .dt :is(th,td), .matrix :is(th,td) { font-variant-numeric: tabular-nums; }
 .dt tbody tr:focus-within { background: var(--accent-soft); }
 .dt td.n { font-family: var(--mono); text-align: right; }
+:is(#kpi-marketing_companies,#kpi-marketing_investments) .dt :is(th,td):nth-child(2) {
+  min-width:clamp(170px,30vw,260px); max-width:320px; white-space:normal; overflow-wrap:anywhere; line-height:1.45;
+}
 .dt-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 3px; }
 .funnel { display: flex; flex-direction: column; gap: 4px; }
 .cf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 18px 28px; }
@@ -2084,7 +2087,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           if(filters.tags?.length)query.set("tag",filters.tags.join("|"));
           if(filters.managers?.length)query.set("manager",filters.managers.join(","));
           if(filters.department)query.set("department",filters.department);
-          const [module,report]=await Promise.all([import("/assets/marketing.js?v=4"),api("/api/funnel?"+query)]);
+          const [module,report]=await Promise.all([import("/assets/marketing.js?v=5"),api("/api/funnel?"+query)]);
           if(current())await paint(()=>module.funnel(main,report,filters,next=>{
             if(current()){state.marketingFilters=next;load()}
           }, {drawFunnel,periodHtml,bindPeriod,hbars,showReportSection}));
@@ -2116,7 +2119,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       if (view === "team") renderTeam(sideCache[month]);
       else if (who && !who.position) renderNoKpi(who, isMgr);
       else { const data = await api(`/api/employee?login=${encodeURIComponent(login)}&month=${month}`); if (current() && (data.marketing_trial || data.marketing_evidence)) {
-          const module=await import("/assets/marketing.js?v=4");
+          const module=await import("/assets/marketing.js?v=5");
           if(current())await paint(()=>renderEmp(data.marketing_evidence ? module.liveCard(data) : module.trial(data)));
         } else if (current()) await paint(() => renderEmp(data)); }
       if (isMgr && view !== "team" && !sideCache[month] && current()) {

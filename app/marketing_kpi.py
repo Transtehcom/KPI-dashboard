@@ -29,9 +29,14 @@ def tags(value):
 def backlog(pending, day, cfg):
     """Snapshot count, not the share of correctly handled leads received during the month."""
     asof = dt.date.fromisoformat(day[:10])
-    result = dict(asof=day, total=0, sales=0, unknown=0, recent=0, overdue=[])
+    skip_ids = {str(uid) for uid in cfg.get("marketing",{}).get("inbound_excluded_ids",[])
+                if str(uid).isdigit() and int(uid)>0}
+    result = dict(asof=day, total=0, sales=0, excluded=0, unknown=0, recent=0, overdue=[])
     for record in pending:
         if norm(record.get("stage")) != "не обработан":
+            continue
+        if str(record.get("owner_id")) in skip_ids:
+            result["excluded"] += 1
             continue
         result["total"] += 1
         department = record.get("department")
@@ -58,11 +63,11 @@ def historical_backlog(con, month, people, cfg, cutoff):
                          AND observed_at>=?""", (cutoff,month+"-01")).fetchone()[0]
     if not stamp:
         return None
-    by_login = {e["login"]: e.get("department") for e in people}
+    by_login = {e["login"]: e for e in people}
     by_name = defaultdict(list)
     for e in people:
         if norm(e.get("name")):
-            by_name[norm(e["name"])].append(e.get("department"))
+            by_name[norm(e["name"])].append(e)
     pending = []
     # Select the last version first, so later departures from NEW and tombstones win.
     rows = con.execute("""WITH ranked AS (
@@ -77,8 +82,9 @@ def historical_backlog(con, month, people, cfg, cutoff):
             continue
         seen = True
         names = by_name.get(norm(r.get("owner_name")), [])
-        department = by_login.get(r.get("owner")) or (names[0] if len(names)==1 else None)
-        pending.append(dict(id=r.get("ref"),created=r.get("date"),stage=r.get("status"),department=department))
+        person = by_login.get(r.get("owner")) or (names[0] if len(names)==1 else {})
+        pending.append(dict(id=r.get("ref"), created=r.get("date"), stage=r.get("status"),
+                            department=person.get("department"), owner_id=person.get("b24_user_id")))
     return backlog(pending,stamp,cfg) if seen else None
 
 
@@ -194,10 +200,10 @@ def build(con, cfg, person, month, evidence, people):
     end=min(asof,common.month_bounds(month)[1].isoformat()+"T23:59:59")
     data=dict(month=month,asof=asof,cutoff=end,items={})
     companies=v["companies"]["rows"]
+    leads=[row for row in v["leads"]["leads"] if str(row.get("author"))==str(uid)]
+    evidence_by_id={lead["id"]:lead for lead in leads}
     for key,investment,goal in (("marketing_companies",False,50),("marketing_investments",True,10)):
-        leads=v["leads"]["leads"]
         group=individual(leads,month,investment,companies,v["added"],cfg)
-        evidence_by_id={lead["id"]:lead for lead in leads}
         for row in group:
             notes=evidence_by_id[row["id"]].get("notes",{}).get("in_month",{})
             row["signal"]=bool(notes.get("investment" if investment else "interest"))
@@ -215,8 +221,10 @@ def build(con, cfg, person, month, evidence, people):
     # Current CRM cards do not establish the previous month's audit. Always date this separately.
     review=[]
     for k,c in companies.items():
+        if not c["client"]:
+            continue
         missing=[f for f in ("name","inn","region","company_type","source","format") if not c[f]]
-        if c.get("duplicate"):
+        if c["client_duplicate"]:
             missing.append("duplicate")
         if missing:
             review.append(dict(id=k,url=object_url(cfg,"company",k),missing=missing))

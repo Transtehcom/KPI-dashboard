@@ -62,3 +62,42 @@ assert.equal(paidCard.items[1].status,"awaiting");
 assert.equal(paidCard.items[1].manual.period,"month");
 assert.doesNotMatch(JSON.stringify(paidCard),/Пробн|Черновик|Начисление отключено/);
 console.log("Shared charts, funnel views, trial card projection, missing data and escaping: OK");
+
+const decisions=[
+  {ref:"1",auto:true,value:0,counted:false},
+  {ref:"2",auto:false,value:null,counted:false},
+  {ref:"3",auto:true,value:null,excluded:true,counted:false},
+  {ref:"4",auto:true,value:1,counted:true},
+  {ref:"5",auto:false,value:null,counted:false},
+  {ref:"6",auto:false,value:1,counted:true}
+];
+const triggers=ctx.liveCard({items:[{code:'marketing_investments',review_rows:decisions,components:[]}],
+  marketing_evidence:{items:{marketing_investments:{rows:[
+    {id:"1",strict:"review",missing:[]},
+    {id:"2",strict:"no_note",missing:["inn","source","contacts"],reasons:["field_issues","no_note"]},
+    {id:"3",strict:"review"},
+    {id:"4",strict:"review",own:true},
+    {id:"5",strict:"project_repeat",missing:[]},
+    {id:"6",strict:"project_repeat",missing:[]}
+  ].map(r=>({...r,stage:'Новый',created:'2026-12-01',url:'/lead/'+r.id}))}}}
+}).items[0];
+const rejected=triggers.extra.find(g=>g.label==='Не засчитано в KPI');
+assert.equal(rejected.value,4);
+const reason=id=>rejected.members.find(r=>r.url==='/lead/'+id).label;
+assert.match(reason('1'),/руководител/iu);
+assert.doesNotMatch(reason('1'),/прошли автоматическую/iu);
+for (const requirement of [/ИНН/u,/источник/iu,/контакт/iu,/комментар/iu]) {
+  assert.match(reason('2'),requirement);
+  assert.match(triggers.details.rows[1][1],requirement);
+}
+assert.match(reason('3'),/исключ/iu);
+assert.match(reason('5'),/проект/iu);
+assert.match(triggers.details.rows[5][1],/руководител/iu);
+assert.equal(triggers.details.lead_approval.rows[5],decisions[5]);
+assert.doesNotMatch(JSON.stringify(rejected),/сайт|undefined|NaN/iu);
+const crmCard=ctx.liveCard({items:[{code:'marketing_crm'}],marketing_evidence:{items:{marketing_crm:{
+  audit:{total:3},audit_date:'2026-12-01',issues:[{id:'4',missing:['region']}],
+  instructions:{rows:[]},crm:{rows:[]}}}}}).items[0];
+assert.match(crmCard.marketingNote,/клиент/iu);
+assert.match(crmCard.marketingNote,/филиал/iu);
+assert.doesNotMatch(crmCard.marketingNote,/всей базы/iu);
