@@ -74,7 +74,7 @@ const decisions=[
 const triggers=ctx.liveCard({items:[{code:'marketing_investments',review_rows:decisions,components:[]}],
   marketing_evidence:{items:{marketing_investments:{rows:[
     {id:"1",strict:"review",missing:[]},
-    {id:"2",strict:"no_note",missing:["inn","source","contacts"],reasons:["field_issues","no_note"]},
+    {id:"2",strict:"no_note",missing:["inn","source","industry"],reasons:["field_issues","no_note"]},
     {id:"3",strict:"review"},
     {id:"4",strict:"review",own:true},
     {id:"5",strict:"project_repeat",missing:[]},
@@ -86,7 +86,7 @@ assert.equal(rejected.value,4);
 const reason=id=>rejected.members.find(r=>r.url==='/lead/'+id).label;
 assert.match(reason('1'),/руководител/iu);
 assert.doesNotMatch(reason('1'),/прошли автоматическую/iu);
-for (const requirement of [/ИНН/u,/источник/iu,/контакт/iu,/комментар/iu]) {
+for (const requirement of [/ИНН/u,/источник/iu,/отрасль/iu,/комментар/iu]) {
   assert.match(reason('2'),requirement);
   assert.match(triggers.details.rows[1][1],requirement);
 }

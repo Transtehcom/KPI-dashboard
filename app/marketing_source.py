@@ -18,12 +18,12 @@ class Reader(Bitrix24):
     ALLOWED = frozenset({
         "user.get","department.get","crm.company.fields","crm.lead.fields","crm.lead.list",
         "crm.company.list","crm.requisite.list","crm.status.list","crm.timeline.comment.list",
-        "crm.company.contact.items.get","crm.contact.list","tasks.task.list","tasks.task.history.list",
+        "tasks.task.list","tasks.task.history.list",
         "tasks.task.result.list","crm.stagehistory.list","crm.deal.list","crm.activity.list",
         "disk.attachedObject.get","disk.file.get"
     })
     BATCH = frozenset({"crm.timeline.comment.list","tasks.task.history.list","tasks.task.result.list","crm.stagehistory.list",
-                       "crm.activity.list","crm.company.contact.items.get"})
+                       "crm.activity.list"})
 
     def __init__(self,cfg):
         address=urlsplit(cfg["webhook"])
@@ -81,7 +81,7 @@ class Reader(Bitrix24):
                                                    "order":{"ID":"ASC"}},key="items")
                     elif method=='tasks.task.history.list':
                         rows=self.list_all(method,params[k],key="list")
-                    elif method!='crm.company.contact.items.get':
+                    else:
                         rows=None
                 out[k]=rows if isinstance(rows,list) else None
         return out
@@ -160,8 +160,7 @@ def company_audit(companies,requisites,region,source,*,client_types):
                 name=bool(name),industry=filled(c.get('INDUSTRY')),region=filled(c.get(region)),
                 company_type=filled(c.get('COMPANY_TYPE')),source=filled(c.get(source)),
                 client=str(c.get("COMPANY_TYPE") or "").strip() in client_types,
-                website=filled(c.get('WEB')),phone=filled(c.get('HAS_PHONE')),
-                email=filled(c.get('HAS_EMAIL')),format=branch or bool(re.fullmatch(r'.+\S,\s*[^,]{2,}',name)),
+                website=filled(c.get('WEB')),format=branch or bool(re.fullmatch(r'.+\S,\s*[^,]{2,}',name)),
                 duplicate=False,client_duplicate=False)
     clients={k:c for k,c in result.items() if c['client']}
     duplicates=set()
@@ -178,7 +177,7 @@ def company_audit(companies,requisites,region,source,*,client_types):
     groups=sorted(duplicates)
     if not client_types:
         return result,dict(total=None),groups
-    fields=('name','inn','region','company_type','source','format','phone','email','website')
+    fields=('name','inn','region','company_type','source','format','website')
     missing={f:sum(not c[f] for c in clients.values()) for f in fields}
     required=['name','inn','region','company_type','source']
     summary=dict(total=len(clients),missing=missing,
@@ -202,9 +201,7 @@ def company_snapshot(a):
     fields=a.call("crm.company.fields")["result"]
     region,source=code(fields,'Регион'),code(fields,'Источник')
     companies=a.listing('crm.company.list',{'select':['ID','TITLE','DATE_CREATE','INDUSTRY',
-        'COMPANY_TYPE','HAS_PHONE','HAS_EMAIL','WEB',region,source]})
-    if not all('HAS_PHONE' in c and 'HAS_EMAIL' in c for c in companies):
-        raise ValueError('Не выгружены признаки контактов компаний.')
+        'COMPANY_TYPE','WEB',region,source]})
     requisites=a.listing('crm.requisite.list',{'filter':{'ENTITY_TYPE_ID':4},
                         'select':['ID','ENTITY_TYPE_ID','ENTITY_ID','RQ_INN']})
     return company_audit(companies,requisites,region,source,client_types=client_type_ids(a))
@@ -482,17 +479,7 @@ def current_queue(reader,uid,local_depts):
             personal=str(x['ASSIGNED_BY_ID'])==str(uid)) for x in pending]
 
 def additional_checks(a,leads,companies,uid):
-    """Check links only for the exceptions. A company note cannot replace one on the lead."""
-    ids={l['company'] for l in leads if not l['excluded'] and l['company'] in companies
-         and not (companies[l['company']]['phone'] or companies[l['company']]['email'])}
-    linked=a.grouped('crm.company.contact.items.get',{k:{'id':k} for k in ids})
-    if any(v is None for v in linked.values()):
-        raise ValueError("Не все связанные контакты доступны")
-    refs={str(x['CONTACT_ID']) for items in linked.values() for x in items if x.get('CONTACT_ID')}
-    contacts=a.by_ids('crm.contact.list',refs,['ID','HAS_EMAIL','HAS_PHONE']) if refs else {}
-    related={k:any(contacts.get(str(x['CONTACT_ID']),{}).get('HAS_PHONE')=='Y'
-                   or contacts.get(str(x['CONTACT_ID']),{}).get('HAS_EMAIL')=='Y' for x in val)
-             for k,val in linked.items()}
+    """Only show whether there is a company note. No linked contact is required."""
     checks=[l for l in leads if not l['excluded'] and not l['investment']
             and not l['notes']['own']['nonempty'] and l['company'] in companies
             and in_window(l,companies[l['company']])]
@@ -509,7 +496,7 @@ def additional_checks(a,leads,companies,uid):
             raise ValueError('Не удалось сверить комментарии компаний')
         notes[l['id']]={'own':any(str(x.get('AUTHOR_ID'))==str(uid) and filled(x['COMMENT']) for x in rows),
                         'any':bool(rows),'field':bool(fields.get(coid,{}).get('COMMENTS'))}
-    return dict(linkdata=notes,connected=related)
+    return dict(linkdata=notes)
 
 
 def in_window(lead,company):
@@ -520,7 +507,7 @@ def in_window(lead,company):
 
 
 def classify(lead,company,extra):
-    """Collect all independently verifiable reasons. Website and keyword hints are optional."""
+    """A linked company suffices. Contact channels and the website are optional."""
     if lead["excluded"]:
         return dict(reason="non_target",missing=[])
     if lead["conflict"]:
@@ -536,8 +523,6 @@ def classify(lead,company,extra):
         elif not in_window(lead,company):
             reasons.append('after' if company["created"]>lead['created'] else 'old')
     missing=[k for k in ['name','inn','region','industry','source'] if not company[k]]
-    if not (company["phone"] or company["email"] or extra['connected'].get(lead['company'])):
-        missing.append("contacts")
     if company.get('duplicate'):
         missing.append("duplicate")
     if missing:

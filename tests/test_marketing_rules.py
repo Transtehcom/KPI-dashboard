@@ -76,6 +76,13 @@ class MarketingRules(unittest.TestCase):
         self.assertEqual(data["marketing_companies"]["candidates"],1)
         self.assertEqual(data["marketing_investments"]["candidates"],1)
 
+    def test_qualified_company_with_no_contact_person_or_contact_channels(self):
+        cos=[company(i,"Проект "+str(i)+", ООО",HAS_PHONE="N",HAS_EMAIL="N") for i in [1,2]]
+        report=self.calculate(cos,[lead(1,1,["Станки"]),lead(2,2,["Инвестиции"])])
+        for code in ("marketing_companies","marketing_investments"):
+            self.assertEqual(report["items"][code]["candidates"],1)
+            self.assertEqual(report["items"][code]["rows"][0]["missing"],[])
+
     def test_client_scope_branch_format_and_other_checks(self):
         rows=[company(1,"Северный ФИЛИАЛ «Тех»"),company(2,"Филиал «Восток»",S="",inn=""),
               company(3,"Предфилиальный"),company(4,"Филиал «Запад»","CUSTOMER",S=""),
