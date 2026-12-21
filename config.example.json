@@ -117,7 +117,14 @@
     "_comment": "Отдельное подключение к 1С ЗУП. Укажите адрес базы или OData, логин и пароль от ЗУП. Проверка — python manage.py check-zup.",
     "base_url": "https://onec.example.local/ZUP/",
     "user": "",
-    "password": ""
+    "password": "",
+    "hr_trial": {
+      "enabled": false,
+      "months": ["2026-11", "2026-12"],
+      "hr_user_id": null,
+      "supervisor_ids": [],
+      "allow_http_for": ""
+    }
   },
 
   "onec": {

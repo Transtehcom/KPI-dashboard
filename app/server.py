@@ -23,7 +23,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from .crm_links import employee_url, portal_origin
-from . import call_feedback, call_recheck, operations, operations_views, marketing
+from . import call_feedback, call_recheck, operations, operations_views, marketing, hr_trial
 from . import tender_followups, daily_calls
 from . import mail_credentials, workmail
 from . import supplier_directory
@@ -278,6 +278,7 @@ class App:
                               "kpi_bonus": v["kpi_bonus"], "doc": v.get("doc"),
                               "draft": bool(v.get("draft")), "setup_issues": v.get("setup_issues", []),
                               "items": [{**{x: i.get(x) for x in ("n", "title", "weight", "period", "target_text", "description")},
+                                         **({"code": i["code"]} if k == "hr" else {}),
                                          **({"draft_notes": i["draft_notes"]} if v.get("draft") and i.get("draft_notes") else {})}
                                         for i in Engine.items_for(v, cm)]}  # регламент текущего месяца
                           for k, v in self.rules["positions"].items() if is_mgr or k in allowed_positions},
@@ -289,6 +290,7 @@ class App:
             "department_kpi": department_kpi,
             "metric_kinds": metric_kinds,
             "marketing_funnel": "funnel" in visible_sections and marketing.author(self.config) is not None,
+            "hr_trial": is_mgr and hr_trial.enabled(self.config),
             "visible_sections": visible_sections + (["mail"] if own_mail else []),
             "mode": self.config.get("mode", "demo"),
             "payout_mode": self.rules.get("payout", {}).get("mode", "binary"),
@@ -1146,6 +1148,12 @@ class Handler(BaseHTTPRequestHandler):
                     return JsonResponse({"error":"Маршрут GPT не найден"},404)
                 if path == "/api/bootstrap":
                     return JsonResponse(app.bootstrap(me))
+                if path == "/api/hr-trial":
+                    if not is_mgr:
+                        return JsonResponse({"error": "Пробный отчёт HR доступен администраторам"}, 403)
+                    if method != "GET":
+                        return JsonResponse({"error": "Доступно только чтение"}, 405)
+                    return JsonResponse(hr_trial.report(app.con, app.config))
                 if path == "/api/overview":
                     if not is_mgr:
                         return JsonResponse({"error": "Доступно только руководителю"}, 403)

@@ -128,10 +128,14 @@ CREATE TABLE IF NOT EXISTS crm_deals (
   stage_id TEXT, stage TEXT, stage_sort INTEGER, semantic TEXT, title TEXT, client TEXT, amount REAL,
   created TEXT, stage_since TEXT, snapshot TEXT, entity TEXT);
 
--- «Воронки → Факт»: переходы лидов и сделок по стадиям (crm.stagehistory.list) и карточки этих записей, в том числе закрытых
+-- Сводка HR содержит только месячные количества без кадровых записей.
+CREATE TABLE IF NOT EXISTS hr_trial_report (
+ id INTEGER PRIMARY KEY CHECK(id=1), checked TEXT NOT NULL, updated TEXT, error TEXT, payload TEXT);
+
 CREATE TABLE IF NOT EXISTS marketing_months (
  login TEXT NOT NULL, author TEXT NOT NULL, month TEXT NOT NULL, updated TEXT NOT NULL,
  funnel TEXT NOT NULL, trial TEXT NOT NULL, PRIMARY KEY(login,author,month));
+-- «Воронки → Факт»: переходы лидов и сделок по стадиям (crm.stagehistory.list) и карточки этих записей, в том числе закрытых
 CREATE TABLE IF NOT EXISTS stage_moves (
   id TEXT PRIMARY KEY, entity TEXT, rid TEXT, category_id TEXT, category TEXT, stage_id TEXT, stage TEXT, stage_sort INTEGER,
   semantic TEXT, ts TEXT);

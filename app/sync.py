@@ -5,7 +5,7 @@ import traceback
 from functools import lru_cache
 from urllib.error import HTTPError
 
-from . import call_records, demo, employees, manual, workload, task_efficiency, supply_documents
+from . import call_records, demo, employees, manual, workload, task_efficiency, supply_documents, hr_trial
 from .bitrix24 import Bitrix24
 from .common import current_month, db_lock, load_rules, merge_rows, month_add, month_bounds, replace_rows, today
 from .engine import Engine
@@ -66,6 +66,14 @@ def _run_once(con, config, force_demo):
             counts = demo.generate(con, config)
             log.append("Демо-данные: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
         else:
+            if hr_trial.enabled(config):
+                log.append("ЗУП · приёмы и увольнения для пробного KPI HR")
+                try:
+                    updated = hr_trial.refresh(con, config)
+                except Exception:
+                    updated = False
+                log.append("ЗУП · отчёт HR обновлён" if updated else
+                           "ЗУП · обновление не удалось, предыдущие итоги сохранены")
             # Marketing uses its own B24 reader. Do not enrol it in the sales/1C imports.
             emps = [e for e in config["employees"] if e.get("position")
                     and not rules["positions"].get(e["position"], {}).get("draft")
