@@ -2091,7 +2091,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           if(filters.tags?.length)query.set("tag",filters.tags.join("|"));
           if(filters.managers?.length)query.set("manager",filters.managers.join(","));
           if(filters.department)query.set("department",filters.department);
-          const [module,report]=await Promise.all([import("/assets/marketing.js?v=6"),api("/api/funnel?"+query)]);
+          const [module,report]=await Promise.all([import("/assets/marketing.js?v=7"),api("/api/funnel?"+query)]);
           if(current())await paint(()=>module.funnel(main,report,filters,next=>{
             if(current()){state.marketingFilters=next;load()}
           }, {drawFunnel,periodHtml,bindPeriod,hbars,showReportSection}));
@@ -2123,7 +2123,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       if (view === "team") renderTeam(sideCache[month]);
       else if (who && !who.position) renderNoKpi(who, isMgr);
       else { const data = await api(`/api/employee?login=${encodeURIComponent(login)}&month=${month}`); if (current() && (data.marketing_trial || data.marketing_evidence)) {
-          const module=await import("/assets/marketing.js?v=6");
+          const module=await import("/assets/marketing.js?v=7");
           if(current())await paint(()=>renderEmp(data.marketing_evidence ? module.liveCard(data) : module.trial(data)));
         } else if (current()) await paint(() => renderEmp(data)); }
       if (isMgr && view !== "team" && !sideCache[month] && current()) {

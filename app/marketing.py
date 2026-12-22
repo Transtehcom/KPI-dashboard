@@ -21,6 +21,16 @@ def author(config):
     return people[0] if len(people)==1 else None
 
 
+def excluded_managers(cfg):
+    """IDs hidden from the marketing funnel only, independent of the inbound KPI."""
+    options=cfg.get("marketing",{})
+    creator=options.get("author_id") or (author(cfg) or {}).get("b24_user_id")
+    ids={str(i) for i in options.get("funnel_excluded_ids",[]) if str(i).isdigit() and int(i)>0}
+    if creator:
+        ids.add(str(creator))
+    return ids
+
+
 def sort_stage(move):
     number = str(move.get("id","")).rsplit(":",1)[-1]
     return move["ts"], (int(number) if number.isdigit() else 0)
@@ -109,9 +119,9 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
                    for e in cfg.get("employees",[]) if e.get("b24_user_id")}
     by_department, manager_counts, tag_counts = defaultdict(int), defaultdict(int), defaultdict(int)
     chosen_tags = set(tag) if isinstance(tag,(list,tuple)) else ({tag} if tag else set())
-    creator=str(cfg.get("marketing",{}).get("author_id") or (author(cfg) or {}).get("b24_user_id") or "")
+    excluded=excluded_managers(cfg)
     for r in raw:
-        if creator and str(r["owner"])==creator:
+        if str(r["owner"]) in excluded:
             continue
         if permitted is not None and r["owner"] not in permitted:
             continue
@@ -132,16 +142,20 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
         item = dict(r,url=object_url(cfg,"lead",r["id"]),
                     company_url=object_url(cfg,"company",r["company"]))
         for key in ("deals","check"):
-            item[key]=[dict(d,url=object_url(cfg,"deal",d["id"])) for d in r[key]
+            item[key]=[dict(d,url=object_url(cfg,"deal",d["id"]),
+                            owner=None if str(d["owner"]) in excluded else d["owner"]) for d in r[key]
                        if permitted is None or d["owner"] in permitted]
-        if permitted is not None and r.get("assignment") and r["assignment"]["owner"] not in permitted:
+        assignment=r.get("assignment")
+        if assignment and (str(assignment["owner"]) in excluded or
+                           (permitted is not None and assignment["owner"] not in permitted)):
             item["assignment"]=None
         first=r["first"]
         # Historical rows saved under the former stage-only rule can have a transition without an attempt.
         if not first or r["no_touch"]:
             item["taken"]=None
         if first:
-            if permitted is not None and first["owner"] not in permitted:
+            # Keep the actual attempt, without attributing its time to a different person.
+            if str(first["owner"]) in excluded or (permitted is not None and first["owner"] not in permitted):
                 item["first"] = dict(name="Другой сотрудник",kind="Касание",at=None)
                 item["seconds"] = item["exact_seconds"] = None
             else:
@@ -258,7 +272,8 @@ def report(con, config, *, start="", end="", tag="", managers=None, people=None,
             continue
         for item in json.loads(packed):
             timeline[item["id"]]=item
-    rows=[r for r in timeline.values() if str(r["owner"])!=identity[1]
+    excluded=excluded_managers(config)
+    rows=[r for r in timeline.values() if str(r["owner"]) not in excluded
           and (roster is None or r["owner"] in roster)]
     periods={r["created"][:7] for r in rows}
     periods.update(r[0] for r in months if not archive or r[0]>=archive[0])

@@ -51,6 +51,19 @@ class History(unittest.TestCase):
         self.assertNotIn("Чужой",json.dumps(own,ensure_ascii=False))
         self.assertEqual(m.report(self.db,self.cfg,managers=["13"],tag=["Чужой"])["steps"]["total"],1)
 
+    def test_excluded_owner_does_not_set_start_date_or_survive_archive_reload(self):
+        older=self.rows(lead(20,"2024-01-03T08:00:00",owner="13"),
+                        lead(21,"2025-02-04T08:00:00",owner="12"))
+        self.store(older,[])
+        self.cfg["marketing"]["funnel_excluded_ids"]=[13]
+        result=m.report(self.db,self.cfg)
+        self.assertEqual((result["start"],result["steps"]["total"]),("2025-02-04",1))
+        self.assertNotIn("2024-01",result["months"])
+        self.assertFalse(m.report(self.db,self.cfg,managers=["13"])["rows"])
+        self.assertFalse(m.report(self.db,self.cfg,department="ОС")["rows"])
+        self.cfg["marketing"]["funnel_excluded_ids"]=[]
+        self.assertEqual(m.report(self.db,self.cfg)["steps"]["total"],2)
+
     def test_author_isolation_newer_refresh_wins_and_deleted_leads_disappear(self):
         self.store(self.rows(lead(9)),[])
         self.store(self.rows(lead(10)),[],"2026-12-21T14:10:00")

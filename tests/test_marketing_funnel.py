@@ -43,6 +43,53 @@ class Funnel(unittest.TestCase):
         rows=m.enrich(**dict(params,**kw))
         return m.summarize(rows,self.cfg)
 
+    def test_excluded_first_caller_is_not_timed_or_reassigned_to_the_current_owner(self):
+        rows=m.enrich([lead(1,owner="11",semantic="S"),lead(2,owner="11")],7,
+            {"1":self.events,"2":self.events[:3]},
+            {"1":[src.attempt(call(RESPONSIBLE_ID="90")),src.attempt(call(2,START_TIME="2026-11-01T11:40:00+05:00"))],
+             "2":[src.attempt(call(3,START_TIME="2026-11-01T11:05:00+05:00"))]},
+            [],{"11":"Менеджер","90":"Директор"},"2026-12-18T12:10:00",
+            {"1":[dict(owner="90",at="2026-11-01T11:04:00")]})
+        before=m.summarize(rows,self.cfg)
+        self.assertEqual(before["exact_managers"][0]["seconds"],360)
+        cfg=dict(self.cfg,marketing={"funnel_excluded_ids":[90]})
+        for scope in (None,{"11"},{"11","90"}):
+            result=m.summarize(rows,cfg,permitted=scope)
+            self.assertEqual(result["managers"],[dict(id="11",name="Менеджер",count=1,seconds=300)])
+            self.assertEqual(result["exact_managers"],[])
+            self.assertEqual(result["assignments"],0)
+            self.assertEqual((result["steps"]["total"],result["steps"]["taken"],result["no_touch"]),(2,2,0))
+            one=next(row for row in result["rows"] if row["id"]=="1")
+            self.assertTrue(one["first"])
+            self.assertNotIn("owner",one["first"])
+            self.assertNotIn("url",one["first"])
+            self.assertIsNone(one["seconds"])
+            self.assertIsNone(one["exact_seconds"])
+            self.assertNotIn("Директор",str(result))
+        self.assertEqual(m.summarize(rows,self.cfg),before)
+
+    def test_excluded_owner_and_deal_are_out_before_filters_periods_and_conversions(self):
+        rows=m.enrich([lead(1,owner="90",semantic="S",tags=["Только директор"]),lead(2,owner="11")],7,
+            {"1":self.events},{"1":[],"2":[]},[deal(3,owner="90",won=True)],
+            {"11":"Менеджер","90":"Директор"},"2026-12-18T12:10:00")
+        cfg=dict(self.cfg,marketing={"funnel_excluded_ids":["90"]})
+        before=m.summarize(rows,self.cfg)
+        result=m.summarize(rows,cfg)
+        self.assertEqual((result["steps"]["total"],result["no_touch"]),(1,0))
+        self.assertEqual((result["steps"]["created"],result["steps"]["won"]),(0,0))
+        self.assertEqual((result["created_pct"],result["won_pct"]),(0,0))
+        self.assertEqual(result["filters"]["managers"],[dict(id="11",name="Менеджер",count=1)])
+        self.assertEqual(result["filters"]["tags"],["EPC"])
+        self.assertNotIn("Директор",str(result))
+        self.assertFalse(m.summarize(rows,cfg,managers=["90"])["rows"])
+        self.assertEqual(m.summarize(rows,cfg,managers=["90","11"])["steps"]["total"],1)
+        self.assertFalse(m.summarize(rows,cfg,permitted={"90"})["rows"])
+        self.assertEqual(m.summarize(rows,self.cfg),before)
+
+    def test_inbound_kpi_exclusions_do_not_change_funnel_by_default(self):
+        self.cfg["marketing"]={"inbound_excluded_ids":[11]}
+        self.assertEqual(self.calculate()["managers"][0]["seconds"],600)
+
     def test_qualified_cohort_dedup_skips_and_conversions(self):
         data=self.calculate()
         self.assertEqual(data["steps"],dict(total=2,taken=1,meeting=1,request=0,created=2,won=1))

@@ -9,7 +9,8 @@
     "author_id": null,
     "full_history": false,
     "processed_leads": false,
-    "inbound_excluded_ids": []
+    "inbound_excluded_ids": [],
+    "funnel_excluded_ids": []
   },
 
   "server": {
