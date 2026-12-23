@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-from .common import db_lock
+from .common import db_lock, month_bounds
 from .crm_links import object_url
 from .kpi_review import RecordReview
 
@@ -102,10 +102,39 @@ def candidate_tasks(con, cfg, params):
             continue
         closed=day(t.get('closed')) if t["status"]=="5" else None
         item=dict(id=t["id"],title=t.get("title",""),start=start,fallback=not day(t.get("started")),
-                  closed=closed,status=t["status"],url=object_url(cfg,"task",t["id"],t.get("uid")))
+                  closed=closed,deadline=day(t.get("deadline")),status=t["status"],
+                  url=object_url(cfg,"task",t["id"],t.get("uid")))
         item["version"]=_version(project,t["id"],t.get("title"),start,closed,t["status"]=="5")
         tasks[t["id"]]=item
     return stamp,tasks
+
+
+def open_searches(con, employee, month, stamp, tasks):
+    """Display recruiting work without a matching hire. This list never feeds payroll."""
+    first, last = month_bounds(month)
+    if not stamp or stamp[:10] < first.isoformat():
+        return None
+    cutoff = min(last, dt.date.fromisoformat(stamp[:10]))
+    asof = cutoff.isoformat()
+    # Automatic links require a same-day closing. An open task can only be linked
+    # explicitly. Check previous months too, without using future or removed hires.
+    linked = {ref for ref, hired in con.execute("""
+        SELECT l.task_choice, h.hired_on
+          FROM hr_hire_links l JOIN hr_hires h ON h.event=l.event
+         WHERE l.emp=? AND l.uid=? AND h.hired_on<=? AND l.task_choice IS NOT NULL
+    """, (employee["login"], employee["b24_user_id"], asof))
+              if ref in tasks and tasks[ref]["start"] <= hired}
+    rows = []
+    for task in tasks.values():
+        if task["id"] in linked or task["start"] > asof:
+            continue
+        if task["status"] == "5" and (not task["closed"] or task["closed"] <= asof):
+            continue
+        row = {k:task[k] for k in ("id","title","url","start","fallback","deadline")}
+        row["days"] = (cutoff - dt.date.fromisoformat(task["start"])).days
+        rows.append(row)
+    rows.sort(key=lambda t:(t["start"], t["id"]))
+    return {"asof":asof, "rows":rows}
 
 
 def resolve(row,tasks,choice,confirmation,unique_day):
@@ -157,6 +186,7 @@ def attach(con, cfg, employee, month, params, report, links, *, details):
                   mismatches=different,review_rows=review.rows)
     if details:
         report["tasks"]=sorted(tasks.values(),key=lambda t:(t["start"],t["id"]),reverse=True)
+        report["open_searches"]=open_searches(con,employee,month,stamp,tasks)
     return report
 
 

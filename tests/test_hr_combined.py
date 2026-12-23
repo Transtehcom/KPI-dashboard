@@ -240,3 +240,57 @@ class UpdatedHR(unittest.TestCase):
         q=self.card()["hr_controls"]["quality"]
         self.assertEqual((q["passed"],q["failed"],q["total"]),(1,0,1))
         self.assertTrue(any(x["no_trial"] and x["outcome"] is None for x in q["rows"]))
+
+    def test_open_recruitment_is_visible_without_hires_and_does_not_create_a_score(self):
+        self.feed([task(10, "2026-10-01", title="Тестовая вакансия"),
+                   task(11, "2026-11-03", start="2026-12-01", deadline=None),
+                   task(12, closed="2026-12-16"), task(13, status="7"),
+                   task(14, "2026-12-29"), task(15, "2026-12-21")])
+        self.feed([task(16, title="Посторонний проект")], "19")
+        for role in ("hr", "director"):
+            c = self.card(role=role)
+            h = c["hr_controls"]["hiring"]
+            waiting = h["open_searches"]
+            self.assertEqual(waiting["asof"], "2026-12-21")
+            self.assertEqual([(t["id"], t["days"]) for t in waiting["rows"]],
+                             [("10",81), ("11",20), ("15",0)])
+            self.assertTrue(waiting["rows"][0]["fallback"])
+            self.assertIsNone(waiting["rows"][1]["deadline"])
+            self.assertFalse(waiting["rows"][1]["fallback"])
+            self.assertEqual((h["total"], h["unresolved"], h["counted"], h["task_mean"]), (0,0,0,None))
+            self.assertEqual((c["items"][0]["payout"], c["items"][0]["pct"]), (0,None))
+            self.assertFalse(c["items"][0]["review_rows"])
+        self.app.user("other")["view_dept_kpi"] = True
+        self.assertNotIn("open_searches", str(self.card(role="other")))
+        self.assertNotIn("Тестовая вакансия", str(self.api("/api/overview")))
+
+    def test_search_period_end_unlinked_tasks_and_multi_hire_do_not_double_count(self):
+        self.recruit()
+        self.feed([task(1, "2026-11-03"), task(2, "2026-11-15", closed="2026-12-15"),
+                   task(3, "2026-11-30", closed="2026-11-30")])
+        def searches(period):
+            return self.card(period)["hr_controls"]["hiring"]["open_searches"]
+        nov = searches("2026-11")
+        self.assertEqual(nov["asof"], "2026-11-30")
+        self.assertEqual([(r["id"],r["days"]) for r in nov["rows"]], [("1",27),("2",15)])
+        self.assertEqual([x["id"] for x in searches("2026-12")["rows"]], ["1"])
+        self.set_link(1,"1",True)
+        self.assertEqual(searches("2026-12")["rows"], [])
+        self.assertEqual(searches("2026-11"), nov)
+        h = self.card()["hr_controls"]["hiring"]
+        self.assertIn("1",[t["id"] for t in h["tasks"]])
+        self.assertEqual((h["counted"],h["unresolved"],h["task_mean"]),(2,0,38))
+        self.set_link(0,"1",True)
+        self.assertEqual(searches("2026-12")["rows"], [])
+        self.set_link(0,"auto")
+        self.set_link(1,"review")
+        self.assertEqual([x["id"] for x in searches("2026-12")["rows"]], ["1"])
+
+    def test_earlier_recruitment_link_is_not_lost_after_month_change(self):
+        self.feed([task(1, "2026-10-15")])
+        self.set_link(0,"1",True,month="2026-11")
+        self.assertEqual(self.card()["hr_controls"]["hiring"]["open_searches"]["rows"], [])
+        with self.db:
+            self.db.execute("DELETE FROM hr_hires WHERE event IN (SELECT event FROM hr_hire_links)")
+        waiting = self.card()["hr_controls"]["hiring"]["open_searches"]
+        self.assertEqual([r["id"] for r in waiting["rows"]], ["1"])

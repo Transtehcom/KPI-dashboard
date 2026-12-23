@@ -108,3 +108,25 @@ assert.match(checkEarlier,/data-hr-month="2026-11"/);
 assert.match(checkEarlier,/привязк/iu);
 assert.doesNotMatch(app,/data-hr-approved|api\/hr-project/);
 console.log("Recruiting tasks, employee-only roster and IT task views OK");
+
+const vacancy = {id:"101", title:"<вакансия>", start:"2026-11-03", deadline:"2026-12-30",
+    url:"https://example.test/task/101", days:50, fallback:true};
+const waiting = {asof:"2026-12-23",rows:[vacancy,
+    {...vacancy,id:"102",title:"Вторая задача",fallback:false,deadline:null}]};
+const noHires = {hr_controls:{hiring:{rows:[],open_searches:waiting}}};
+for (const role of ["manager","employee"]) {
+  state.boot.me.role=role;
+  const html=ctx.hrSourceControls(noHires,hireItem);
+  for(const text of ["Открытые задачи без привязки","23.12.2026","№ 101","&lt;вакансия>","50 дн.",
+                   "03.11.2026","30.12.2026","Без срока","Дата создания","Фактический старт"])
+    assert.ok(html.includes(text),text);
+  assert.doesNotMatch(html,/<вакансия>|data-hr-confirm|data-review-kind|Сохранить привязки/);
+}
+const withBoth=ctx.hrSourceControls({hr_controls:{hiring:{...hrLinks.hr_controls.hiring,open_searches:waiting}}},hireItem);
+assert.match(withBoth,/Вторая задача/);
+assert.match(withBoth,/Сохранить привязки/);
+assert.match(withBoth,/Открытые задачи без привязки/);
+assert.equal(ctx.hrSourceControls({hr_controls:{hiring:{rows:[],open_searches:{rows:[]}}}},hireItem),"");
+ctx.PREVIEW={};
+assert.equal(ctx.hrSourceControls(noHires,hireItem),"");
+console.log("Vacancies before candidate and payroll separation OK");

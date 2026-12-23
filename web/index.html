@@ -634,6 +634,10 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .hr-match [data-hr-hint] {margin-top:5px;line-height:1.4;color:var(--fg-2)}
 .hr-pick .hr-apply,.hr-pending-months {display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px}
 .hr-pick .hr-project-rows {margin-top:10px}
+.hr-searches .hr-search {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;border-top:1px solid var(--line);padding:10px 0;line-height:1.55;overflow-wrap:anywhere}
+.hr-searches .hr-search:last-child {padding-bottom:0}
+.hr-searches .hr-search strong {font-size:13px;font-weight:600}
+.hr-searches .hr-search-days {padding:3px 8px;border-radius:6px;white-space:nowrap;background:var(--surface);color:var(--teal-ink);font-size:13px;font-variant-numeric:tabular-nums}
 .hr-values input[readonly] {background:var(--surface-2);color:var(--fg-2)}
 .hr-values input:focus {outline:2px solid var(--teal);outline-offset:1px}
 .weights .seg.observing {background:var(--info-soft);border-color:var(--info);color:var(--info)}
@@ -2593,10 +2597,26 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
          Подтверждаю связь и срок по дате приёма в ЗУП</label>`}`;
   }
 
+  function hrOpenSearches(searches) {
+    if (!searches?.rows?.length) return "";
+    const rows = searches.rows.map(task=>`<div class="hr-search">
+      <div><strong>${crmLink("№ "+task.id+" · "+task.title,task.url)}</strong>
+        <div class="small muted">${task.fallback?"Дата создания":"Фактический старт"} ${esc(hrDate(task.start))}
+          · ${task.deadline?"Срок "+esc(hrDate(task.deadline)):"Без срока"}</div></div>
+      <b class="hr-search-days">${nf(task.days)} дн.</b>
+    </div>`).join("");
+    return `<details class="manual hr-pick hr-searches" open>
+      <summary>Открытые задачи без привязки · ${nf(searches.rows.length)}</summary>
+      <p class="small muted">Дни подбора на ${esc(hrDate(searches.asof))}. До привязки к приёму в ЗУП эти задачи не влияют на средний срок и премию.</p>
+      ${rows}
+    </details>`;
+  }
+
   function hrHiring(controls, item) {
     const h = controls.hiring;
     const pending = hrMonthLinks(controls.pending_months,"Проверить привязки за другие месяцы");
-    if (!h?.rows?.length) return pending;
+    const searches = hrOpenSearches(h?.open_searches);
+    if (!h?.rows?.length) return searches + pending;
     const offers = new Map(h.offers.map(v=>[v.key,v]));
     const rows = h.rows.map((row,index)=>{
       const match = row.recruitment;
@@ -2623,7 +2643,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         ${hrVacancy(row,index,h.offers,offers)}
       </div>`;
     }).join("");
-    return `<details class="manual hr-pick" ${h.unresolved?"open":""}><summary>${esc(h.project_title)} · ${h.counted} из ${h.total}</summary>
+    return searches + `<details class="manual hr-pick" ${h.unresolved?"open":""}><summary>${esc(h.project_title)} · ${h.counted} из ${h.total}</summary>
       <form data-hr-source="hiring">
         <p class="small muted">Сверьте задачу с приёмом в ЗУП. Для нескольких приёмов можно выбрать одну задачу.</p>
         ${rows}

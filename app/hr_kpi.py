@@ -177,7 +177,7 @@ def calculate(engine, employee, ctx, code, params):
                 extra.extend(_extra(label,stats[key]) for key,label in (
                     ("counted","В расчёте"), ("unresolved","Нужно проверить"),
                     ("matched_dates","Даты совпадают"), ("mismatches","Даты расходятся"),
-                    ("open_count","Без закрытия в Б24")))
+                    ("open_count","Приёмы с открытой задачей")))
                 if stats["mean"] is not None:
                     extra.append(_extra("Справочно · от публикации до приёма, дн.",round(stats["mean"],2)))
                 if not stats["tasks_asof"]:
