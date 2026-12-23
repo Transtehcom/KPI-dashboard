@@ -355,6 +355,9 @@ CREATE TABLE IF NOT EXISTS hr_hire_links (
   emp TEXT NOT NULL, uid INTEGER NOT NULL, event TEXT NOT NULL, choice TEXT NOT NULL,
   author TEXT NOT NULL, updated TEXT NOT NULL, approved_on TEXT, task_choice TEXT, confirmed_version TEXT,
   PRIMARY KEY(emp,uid,event));
+CREATE TABLE IF NOT EXISTS hr_task_approvals (
+  emp TEXT NOT NULL, uid INTEGER NOT NULL, project TEXT NOT NULL, task TEXT NOT NULL,
+  dates TEXT NOT NULL, author TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(emp,uid,project,task));
 CREATE TABLE IF NOT EXISTS hr_project_feeds (
   project TEXT PRIMARY KEY, observed TEXT NOT NULL, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hr_probation_months (

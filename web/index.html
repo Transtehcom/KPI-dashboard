@@ -647,6 +647,17 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .hr-searches .hr-search:last-child {padding-bottom:0}
 .hr-searches .hr-search strong {font-size:13px;font-weight:600}
 .hr-searches .hr-search-days {padding:3px 8px;border-radius:6px;white-space:nowrap;background:var(--surface);color:var(--teal-ink);font-size:13px;font-variant-numeric:tabular-nums}
+.hr-candidates {grid-column:1/-1;min-width:0}
+.hr-pick .hr-candidates [data-hr-add-date] {font-size:12px;margin:6px 0 0}
+.hr-approval {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));align-items:end;gap:4px 14px;padding-top:8px}
+.hr-pick .hr-approval label {display:grid;gap:4px;line-height:1.45;color:var(--fg-2)}
+.hr-approval input[type=date] {width:100%;min-width:0;padding:5px 8px;min-height:34px;background:var(--surface);color:var(--fg)}
+.hr-approval input:invalid {border-color:var(--bad)}
+.hr-approval-result {display:flex;align-items:center;gap:3px 8px;flex-wrap:wrap;min-height:34px}
+.hr-approval-result [data-hr-elapsed] {color:var(--teal-ink);font-weight:600}
+.hr-approval-result [hidden] {display:none}
+.hr-transfer {display:flex;gap:4px 10px;flex-wrap:wrap;margin-top:8px}
+.hr-pick .hr-save {position:sticky;bottom:0;background:var(--surface);padding:10px 0;z-index:1}
 .hr-values input[readonly] {background:var(--surface-2);color:var(--fg-2)}
 .hr-values input:focus {outline:2px solid var(--teal);outline-offset:1px}
 .weights .seg.observing {background:var(--info-soft);border-color:var(--info);color:var(--info)}
@@ -2606,27 +2617,77 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
          Подтверждаю связь и срок по дате приёма в ЗУП</label>`}`;
   }
 
-  function hrOpenSearches(searches) {
-    if (!searches?.rows?.length) return "";
-    const rows = searches.rows.map(task=>`<div class="hr-search">
-      <div><strong>${crmLink("№ "+task.id+" · "+task.title,task.url)}</strong>
-        <div class="small muted">${task.fallback?"Дата создания":"Фактический старт"} ${esc(hrDate(task.start))}
-          · ${task.deadline?"Срок "+esc(hrDate(task.deadline)):"Без срока"}</div></div>
-      <b class="hr-search-days">${nf(task.days)} дн.</b>
-    </div>`).join("");
-    return `<details class="manual hr-pick hr-searches" open>
+  function hrApprovalText(date, end, pending=false) {
+    if (!date) return pending ? "Ожидает утверждения" : "Дата не указана";
+    if (date>end) return pending ? "Позже даты отчёта" : "Позже приёма в ЗУП";
+    const days=Math.round((Date.parse(end)-Date.parse(date))/86400000);
+    return pending ? "После утверждения · "+days+" дн." : "До приёма в ЗУП · "+days+" дн.";
+  }
+
+  function hrApprovalInput(value, end, label, index=null) {
+    const pending=index===null;
+    const attr=pending?"data-hr-candidate":`data-hr-approved="${index}"`;
+    return `<div class="hr-approval">
+      <label class="small">Дата утверждения
+        <input type="date" ${attr} max="${esc(end)}" value="${esc(value || "")}"
+          aria-label="Дата утверждения · ${esc(label)}" autocomplete="off">
+      </label>
+      <div class="hr-approval-result small">
+        <span data-hr-elapsed aria-live="polite">${esc(hrApprovalText(value,end,pending))}</span>
+        <button type="button" class="link-btn" data-hr-clear-date ${value?"":"hidden"}>Очистить</button>
+      </div>
+    </div>`;
+  }
+
+  function hrTakeButtons(dates, hired) {
+    const eligible=(dates || []).filter(date=>date<=hired);
+    if (!eligible.length) return "";
+    return `<div class="hr-transfer small">Перенести утверждение из задачи
+      ${eligible.map(date=>`<button type="button" class="link-btn" data-hr-use-date="${esc(date)}">${esc(hrDate(date))}</button>`).join("")}</div>`;
+  }
+
+  function hrOpenSearches(h) {
+    const searches=h?.open_searches;
+    if (!searches) return "";
+    const tasks=new Map((h.tasks || []).map(t=>[t.id,t]));
+    const active=new Set(searches.rows.map(t=>t.id));
+    const extra=[...tasks.values()].filter(t=>!active.has(t.id) && t.start<=searches.asof &&
+      (t.approval_dates?.length || t.status!=="5"));
+    const render=r=>{
+      const task=tasks.get(r.id) || r;
+      const dates=task.approval_dates || [];
+      const historic=task.later_hire_approvals || [];
+      const fields=dates.length || historic.length?dates:[""];
+      return `<div class="hr-search" data-hr-search="${esc(task.id)}">
+        <div><strong>${crmLink("№ "+task.id+" · "+task.title,task.url)}</strong>
+          <div class="small muted">${task.fallback?"Дата создания":"Фактический старт"} ${esc(hrDate(task.start))}
+            · ${task.closed && task.closed<=searches.asof?"Закрыта "+esc(hrDate(task.closed)):task.deadline?"Срок "+esc(hrDate(task.deadline)):"Без срока"}</div></div>
+        ${r.days!=null?`<b class="hr-search-days">${nf(r.days)} дн.</b>`:""}
+        <div class="hr-candidates">
+          ${historic.map(date=>`<p class="small">Дата утверждения ${esc(hrDate(date))} · есть приём в следующем периоде</p>`).join("")}
+          <div data-hr-dates>${fields.map(day=>hrApprovalInput(day,searches.asof,"задача № "+task.id)).join("")}</div>
+          <button type="button" class="link-btn" data-hr-add-date>+ Ещё кандидат</button>
+        </div>
+      </div>`;
+    };
+    const primary=searches.rows.length?`<details class="manual hr-pick hr-searches" open>
       <summary>Открытые задачи без привязки · ${nf(searches.rows.length)}</summary>
-      <p class="small muted">Дни подбора на ${esc(hrDate(searches.asof))}. До привязки к приёму в ЗУП эти задачи не влияют на средний срок и премию.</p>
-      ${rows}
-    </details>`;
+      <p class="small muted">На ${esc(hrDate(searches.asof))}. Укажите дату, когда утвердили кандидата. До приёма в ЗУП задача не влияет на премию.</p>
+      ${searches.rows.map(render).join("")}
+    </details>`:"";
+    const remaining=extra.length?`<details class="manual hr-pick hr-searches" ${extra.some(t=>t.approval_dates?.length)?"open":""}>
+      <summary>Другие задачи подбора · ${nf(extra.length)}</summary>
+      <p class="small muted">Здесь можно указать даты для других кандидатов по той же задаче или перенести сохранённую дату в запись приёма.</p>
+      ${extra.map(render).join("")}</details>`:"";
+    return primary+remaining;
   }
 
   function hrHiring(controls, item) {
     const h = controls.hiring;
     const pending = hrMonthLinks(controls.pending_months,"Проверить привязки за другие месяцы");
-    const searches = hrOpenSearches(h?.open_searches);
-    if (!h?.rows?.length) return searches + pending;
-    const offers = new Map(h.offers.map(v=>[v.key,v]));
+    const searches = hrOpenSearches(h);
+    if (!h?.rows?.length && !searches) return pending;
+    const offers = new Map((h.offers || []).map(v=>[v.key,v]));
     const rows = h.rows.map((row,index)=>{
       const match = row.recruitment;
       const available = h.tasks.filter(t=>t.start<=row.date);
@@ -2649,15 +2710,18 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           </select>
         </label>
         <div data-hr-time aria-live="polite">${hrTaskInfo(row,selected,match.choice)}</div>
+        ${hrApprovalInput(row.approved_on,row.date,title,index)}
+        <div data-hr-transfer>${hrTakeButtons(selected?.approval_dates,row.date)}</div>
         ${hrVacancy(row,index,h.offers,offers)}
       </div>`;
     }).join("");
-    return searches + `<details class="manual hr-pick" ${h.unresolved?"open":""}><summary>${esc(h.project_title)} · ${h.counted} из ${h.total}</summary>
-      <form data-hr-source="hiring">
-        <p class="small muted">Сверьте задачу с приёмом в ЗУП. Для нескольких приёмов можно выбрать одну задачу.</p>
-        ${rows}
-        <div class="hr-apply"><button type="submit" class="btn" disabled>Сохранить привязки</button><span role="status"></span></div>
-      </form></details>${pending}`;
+    const hires = rows ? `<details class="manual hr-pick" ${h.unresolved || h.missing_approvals?"open":""}>
+      <summary>${esc(h.project_title)} · ${h.counted} из ${h.total}</summary>
+      <p class="small muted">Сверьте задачу с приёмом в ЗУП. Для нескольких приёмов можно выбрать одну задачу. Дата утверждения учитывается отдельно и не меняет премию.</p>
+      ${rows}</details>` : "";
+    return `<div class="hr-pick"><form data-hr-source="hiring">${searches}${hires}
+      <div class="hr-apply hr-save"><button type="submit" class="btn" disabled>Сохранить даты и привязки</button><span role="status"></span></div>
+    </form></div>${pending}`;
   }
 
   function hrQuality(q, item) {
@@ -2738,50 +2802,135 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const offers = new Map(h.offers.map(v=>[v.key,v]));
     const button = form.querySelector('button[type="submit"]');
     const feedback = form.querySelector('[role="status"]');
+    const candidatePanels = [...form.querySelectorAll("[data-hr-search]")];
     const records = [...form.querySelectorAll("[data-hr-row]")].map(panel=>{
       const row = h.rows[Number(panel.dataset.hrRow)];
       const select = panel.querySelector("[data-hr-task]");
       const offer = panel.querySelector("[data-hr-match]");
+      const approved = panel.querySelector("[data-hr-approved]");
+      const selectedTask = () => tasks.get(select.value==="auto"?row.recruitment.automatic:select.value);
+      const record = {row,panel,select,offer,approved,selectedTask,take:null};
       select.addEventListener("change",()=>{
-        const id = select.value==="auto" ? row.recruitment.automatic : select.value;
-        panel.querySelector("[data-hr-time]").innerHTML = hrTaskInfo(row,tasks.get(id),select.value);
+        if (record.take) {
+          approved.value=record.take.previous;
+          record.take=null;
+        }
+        panel.querySelector("[data-hr-time]").innerHTML = hrTaskInfo(row,selectedTask(),select.value);
       });
       offer.addEventListener("change",()=>{
         panel.querySelector("[data-hr-hint]").textContent=hrSelectionText(row,offer.value,offers);
       });
-      return {row,panel,select,offer};
+      return record;
     });
-    const changes = () => records.flatMap(({row,panel,select,offer})=>{
-      const check = panel.querySelector("[data-hr-confirm]");
-      const changed = select.value!==row.recruitment.choice || (check && check.checked!==row.recruitment.confirmed);
-      const vacancy = offer.value!==row.choice;
-      if (!changed && !vacancy) return [];
-      const record = {event:row.event,revision:row.revision};
-      if (vacancy) record.choice=offer.value;
-      if (changed) Object.assign(record,{task_id:select.value,task_version:tasks.get(select.value)?.version || "",
-                                        confirm:!!check?.checked});
-      return [record];
-    });
-    const edit = () => {
-      button.disabled=!changes().length;
-      feedback.textContent=button.disabled ? "" : "Есть несохранённые изменения";
-      form.querySelectorAll("[data-review-kind],[data-review-exclude]").forEach(el=>el.disabled=!button.disabled);
+    const datesFor = panel => [...panel.querySelectorAll("[data-hr-candidate]")].map(el=>el.value).filter(Boolean).sort();
+    const changes = () => {
+      const links=records.flatMap(({row,panel,select,offer,approved,take})=>{
+        const check = panel.querySelector("[data-hr-confirm]");
+        const changed = select.value!==row.recruitment.choice || (check && check.checked!==row.recruitment.confirmed);
+        const vacancy = offer.value!==row.choice;
+        const dateChanged=approved.value!==(row.approved_on || "");
+        if (!changed && !vacancy && !dateChanged && !take) return [];
+        const record = {event:row.event,revision:row.revision};
+        if (dateChanged || take) record.approved_on=approved.value || null;
+        if (take) record.take_approval={task_id:take.task.id,revision:take.task.approval_revision};
+        if (vacancy) record.choice=offer.value;
+        if (changed) Object.assign(record,{task_id:select.value,task_version:tasks.get(select.value)?.version || "",
+                                          confirm:!!check?.checked});
+        return [record];
+      });
+      const task_approvals=candidatePanels.flatMap(panel=>{
+        const task=tasks.get(panel.dataset.hrSearch);
+        const dates=datesFor(panel);
+        if (JSON.stringify(dates)===JSON.stringify(task.approval_dates || [])) return [];
+        return [{task_id:task.id,task_version:task.version,revision:task.approval_revision,dates}];
+      });
+      return {links,task_approvals};
     };
+
+    const edit = () => {
+      const {links,task_approvals}=changes();
+      const dirty=links.length+task_approvals.length>0;
+      const invalid=!!form.querySelector('input[type=date]:invalid');
+      button.disabled=!dirty || invalid;
+      feedback.textContent=invalid ? "Проверьте даты" : dirty ? "Есть несохранённые изменения" : "";
+      form.querySelectorAll("[data-review-kind],[data-review-exclude]").forEach(el=>el.disabled=dirty || invalid);
+      for (const input of form.querySelectorAll("[data-hr-candidate],[data-hr-approved]")) {
+        const container=input.closest(".hr-approval");
+        container.querySelector("[data-hr-elapsed]").textContent=input.validity.badInput?"Проверьте дату":
+          hrApprovalText(input.value,input.max,input.hasAttribute("data-hr-candidate"));
+        container.querySelector("[data-hr-clear-date]").hidden=!input.value;
+      }
+      const available=new Map();
+      for (const panel of candidatePanels) {
+        const id=panel.dataset.hrSearch;
+        const reserved=records.filter(r=>r.take?.task.id===id);
+        const dates=datesFor(panel);
+        for (const record of reserved) {
+          const index=dates.indexOf(record.approved.value);
+          if (index!==-1) dates.splice(index,1);
+        }
+        available.set(id,dates);
+        panel.querySelectorAll("input,button").forEach(el=>el.disabled=reserved.length>0);
+      }
+      for (const record of records) {
+        const task=record.selectedTask();
+        const target=record.panel.querySelector("[data-hr-transfer]");
+        if (record.take) {
+          target.innerHTML=`<div class="hr-transfer small">Дата будет перенесена из задачи № ${esc(record.take.task.id)}
+            <button type="button" class="link-btn" data-hr-undo-transfer>Отменить перенос</button></div>`;
+        } else {
+          const changed=task && task_approvals.some(x=>x.task_id===task.id);
+          target.innerHTML=changed ? '<p class="small muted">Сохраните новые даты, чтобы перенести их в приём.</p>' :
+            hrTakeButtons(available.get(task?.id),record.row.date);
+        }
+      }
+    };
+    form.addEventListener("click",event=>{
+      const action=event.target.closest("[data-hr-add-date],[data-hr-clear-date],[data-hr-use-date],[data-hr-undo-transfer]");
+      if (!action) return;
+      const panel=action.closest("[data-hr-search]");
+      const record=records.find(r=>r.panel===action.closest("[data-hr-row]"));
+      if (action.hasAttribute("data-hr-add-date")) {
+        const list=panel.querySelector("[data-hr-dates]");
+        if (![...list.querySelectorAll("input")].some(input=>!input.value))
+          list.insertAdjacentHTML("beforeend",hrApprovalInput("",h.open_searches.asof,"задача № "+panel.dataset.hrSearch));
+        [...list.querySelectorAll("input")].find(input=>!input.value)?.focus();
+      } else if (action.hasAttribute("data-hr-clear-date")) {
+        const field=action.closest(".hr-approval");
+        if (record) record.take=null;
+        if (panel && panel.querySelectorAll("[data-hr-candidate]").length>1) field.remove();
+        else field.querySelector("input").value="";
+      } else if (action.hasAttribute("data-hr-use-date")) {
+        record.take={task:record.selectedTask(),previous:record.approved.value};
+        record.approved.value=action.dataset.hrUseDate;
+      } else if (record?.take) {
+        record.approved.value=record.take.previous;
+        record.take=null;
+      }
+      edit();
+    });
+    form.addEventListener("input",event=>{
+      const input=event.target;
+      if (!input.matches("[data-hr-candidate],[data-hr-approved]")) return;
+      const record=records.find(r=>r.approved===input);
+      if (record) record.take=null;
+      edit();
+    });
     form.addEventListener("change",evt=>{
-      if (evt.target.matches("[data-hr-task],[data-hr-match],[data-hr-confirm]")) edit();
+      if (evt.target.matches("[data-hr-task],[data-hr-match],[data-hr-confirm],[data-hr-candidate],[data-hr-approved]")) edit();
     });
     form.addEventListener("submit",async event=>{
       event.preventDefault();
       if (button.disabled || state.login!==d.login || state.month!==d.month) return;
-      const body = {emp:d.login,month:d.month,links:changes()};
-      if (!body.links.length) return;
+      const body = {emp:d.login,month:d.month,...changes()};
+      if (!body.links.length && !body.task_approvals.length) return;
       const fields=[...form.querySelectorAll("input,select,button")];
       fields.forEach(s=>s.disabled=true);
       feedback.textContent="Сохраняем…";
       try {
         await api("/api/hr-hire-link",body,["hr",d.login,d.month,"hiring"].join("|"));
         sideCache={};
-        toast("Привязки приёмов сохранены");
+        toast("Даты и привязки сохранены");
         await refreshKpi(d);
       } catch (e) {
         fields.forEach(s=>s.disabled=false);

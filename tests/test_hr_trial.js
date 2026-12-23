@@ -85,7 +85,13 @@ const hiring=ctx.hrSourceControls(hrLinks,hireItem);
 for(const expected of ["Найм без hh.ru","14 дн.","Подбор сотрудников","2 дн.","Сохранить","data-hr-task","data-hr-confirm",
   "раньше","Дата создания","data-review-kind","&lt;test-title>","&lt;name>"])assert.ok(hiring.includes(expected),expected);
 assert.match(hiring,/справочно/iu);
-assert.doesNotMatch(hiring,/<test-title>|<name>|<test-position>|future|<script>|Дата утверждения|type="date"/);
+assert.doesNotMatch(hiring,/<test-title>|<name>|<test-position>|future|<script>/);
+assert.match(hiring,/Дата утверждения/);
+assert.match(hiring,/type="date"[^>]+data-hr-approved[^>]+max="2026-12-01"/);
+assert.match(hiring,/Сохранить даты и привязки/);
+assert.match(ctx.hrApprovalText("2026-11-27","2026-12-01"),/4 дн/);
+assert.match(ctx.hrApprovalText("2026-12-01","2026-12-01"),/0 дн/);
+assert.match(ctx.hrApprovalText("2026-12-02","2026-12-01"),/позже/iu);
 assert.equal(ctx.kpiReviewList("hr",hireItem),"");
 const project=ctx.hrSourceControls(hrLinks,{code:"hr_automation"});
 assert.match(project,/IT-отдел/);
@@ -106,7 +112,13 @@ ctx.PREVIEW=null;
 const checkEarlier=ctx.hrSourceControls({hr_controls:{hiring:{rows:[]},pending_months:[{month:"2026-11",count:4}]}},hireItem);
 assert.match(checkEarlier,/data-hr-month="2026-11"/);
 assert.match(checkEarlier,/привязк/iu);
-assert.doesNotMatch(app,/data-hr-approved|api\/hr-project/);
+assert.doesNotMatch(app,/api\/hr-project/);
+assert.match(ctx.hrSourceControls(hrLinks,hireItem),/data-hr-approved/);
+const savedApproval=JSON.parse(JSON.stringify(hrLinks));
+savedApproval.hr_controls.hiring.rows[0].approved_on="2026-11-28";
+const edited=ctx.hrSourceControls(savedApproval,hireItem);
+assert.match(edited,/value="2026-11-28"/);
+assert.match(edited,/3 дн/);
 console.log("Recruiting tasks, employee-only roster and IT task views OK");
 
 const vacancy = {id:"101", title:"<вакансия>", start:"2026-11-03", deadline:"2026-12-30",
@@ -120,11 +132,20 @@ for (const role of ["manager","employee"]) {
   for(const text of ["Открытые задачи без привязки","23.12.2026","№ 101","&lt;вакансия>","50 дн.",
                    "03.11.2026","30.12.2026","Без срока","Дата создания","Фактический старт"])
     assert.ok(html.includes(text),text);
-  assert.doesNotMatch(html,/<вакансия>|data-hr-confirm|data-review-kind|Сохранить привязки/);
+  assert.doesNotMatch(html,/<вакансия>|data-hr-confirm|data-review-kind|data-hr-approved/);
+  assert.match(html,/data-hr-candidate/);
+  assert.match(html,/Сохранить даты и привязки/);
 }
+const approvedFirst=JSON.parse(JSON.stringify(noHires));
+approvedFirst.hr_controls.hiring.tasks=[{...vacancy,approval_dates:["2026-11-25"]}];
+const approvedHtml=ctx.hrSourceControls(approvedFirst,hireItem);
+for(const expected of ["Дата утверждения","28 дн.","2026-11-25","Ещё кандидат","data-hr-candidate"])assert.ok(approvedHtml.includes(expected),expected);
+assert.doesNotMatch(approvedHtml,/data-hr-approved=/);
+assert.match(ctx.hrTakeButtons(["2026-12-01","2026-12-15"],"2026-12-03"),/01.12.2026/);
+assert.doesNotMatch(ctx.hrTakeButtons(["2026-12-01","2026-12-15"],"2026-12-03"),/15.12.2026/);
 const withBoth=ctx.hrSourceControls({hr_controls:{hiring:{...hrLinks.hr_controls.hiring,open_searches:waiting}}},hireItem);
 assert.match(withBoth,/Вторая задача/);
-assert.match(withBoth,/Сохранить привязки/);
+assert.match(withBoth,/Сохранить даты и привязки/);
 assert.match(withBoth,/Открытые задачи без привязки/);
 assert.equal(ctx.hrSourceControls({hr_controls:{hiring:{rows:[],open_searches:{rows:[]}}}},hireItem),"");
 ctx.PREVIEW={};

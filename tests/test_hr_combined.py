@@ -294,3 +294,140 @@ class UpdatedHR(unittest.TestCase):
             self.db.execute("DELETE FROM hr_hires WHERE event IN (SELECT event FROM hr_hire_links)")
         waiting = self.card()["hr_controls"]["hiring"]["open_searches"]
         self.assertEqual([r["id"] for r in waiting["rows"]], ["1"])
+
+    def save_approval(self,index,day,*,role="hr",month="2026-12",expect=200,**fields):
+        row=self.card(month)["hr_controls"]["hiring"]["rows"][index]
+        data=dict(emp="hr",month=month,event=row["event"],revision=row["revision"],approved_on=day)
+        self.api("/api/hr-hire-link",role,month,{**data,**fields},expect)
+
+    def test_approval_is_independent_of_task_choice_and_survives_reload(self):
+        self.recruit()
+        self.feed([task(9,"2026-11-15")])
+        self.save_approval(0,"2026-12-15")
+        self.save_approval(1,"2026-11-30",role="director",choice="external")
+        h=self.card()["hr_controls"]["hiring"]
+        self.assertEqual([r["approval_days"] for r in h["rows"]],[0,19])
+        self.assertEqual((h["approved"],h["missing_approvals"],h["approval_mean"]),(2,0,9.5))
+        self.set_link(0,"9",True)
+        self.set_link(1,"9",True)
+        self.refresh()
+        c=self.card(role="hr")
+        entered=c["hr_controls"]["hiring"]["rows"]
+        self.assertEqual([r["approved_on"] for r in entered],["2026-12-15","2026-11-30"])
+        self.assertTrue(all(r["recruitment"]["confirmed"] for r in entered))
+        self.save_approval(1,"2026-12-05")
+        self.refresh()
+        current=self.card()["hr_controls"]["hiring"]["rows"][1]
+        self.assertEqual((current["approval_days"],current["choice"]),(14,"external"))
+        self.assertEqual(current["recruitment"],entered[1]["recruitment"])
+        self.save_approval(1,None)
+        current=self.card()["hr_controls"]["hiring"]["rows"][1]
+        self.assertIsNone(current["approved_on"])
+        self.assertIsNone(current["approval_days"])
+        self.assertEqual(current["recruitment"],entered[1]["recruitment"])
+        self.assertEqual(self.card()["hr_controls"]["hiring"]["rows"][0]["approved_on"],"2026-12-15")
+
+    def test_approval_requires_valid_dates_access_and_the_latest_revision(self):
+        self.recruit()
+        self.save_approval(0,"2026-12-01",role="other",expect=403)
+        self.save_approval(0,"2026-12-01",role=None,expect=401)
+        self.save_approval(0,"2026-12-01",role="director")
+        self.save_approval(0,"2026-12-02",revision="",expect=400)
+        for value in ("2026-12-16","2026-02-29","20261201","bad",[],True,0,{}):
+            self.save_approval(0,value,expect=400)
+        rows=self.card()["hr_controls"]["hiring"]["rows"]
+        self.assertEqual(rows[0]["approved_on"],"2026-12-01")
+        updates=[dict(event=r["event"],revision=r["revision"],approved_on=value)
+                 for r,value in zip(rows,["2026-12-03","2026-12-20"])]
+        self.api("/api/hr-hire-link","hr",data=dict(emp="hr",month="2026-12",links=updates),expect=400)
+        self.assertEqual(self.card()["hr_controls"]["hiring"]["rows"][0]["approved_on"],"2026-12-01")
+        self.app.user("other")["view_dept_kpi"]=True
+        self.assertNotIn("approved_on",str(self.card(role="other")))
+        self.assertNotIn("approved_on",str(self.api("/api/overview")))
+
+    def pending(self, task_id, dates, *, month="2026-12", role="hr", expect=200, **extra):
+        h=self.card(month)["hr_controls"]["hiring"]
+        t=next(t for t in h["tasks"] if t["id"]==task_id)
+        change=dict(task_id=task_id,task_version=t["version"],revision=t["approval_revision"],dates=dates)
+        body=dict(emp="hr",month=month,task_approvals=[{**change,**extra}])
+        self.api("/api/hr-hire-link",role,month,body,expect)
+
+    def test_candidate_dates_without_a_hire_roll_forward_and_are_not_payroll(self):
+        self.feed([task(9,"2026-11-10"), task(10,closed="2026-12-10")])
+        self.pending("9",["2026-11-25"],month="2026-11")
+        self.refresh()
+        c=self.card(role="hr")
+        h=c["hr_controls"]["hiring"]
+        self.assertEqual(h["total"],0)
+        t=next(t for t in h["tasks"] if t["id"]=="9")
+        self.assertEqual(t["approval_dates"],["2026-11-25"])
+        self.assertEqual((c["items"][0]["payout"],c["items"][0]["pct"]),(0,None))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hr_hire_links").fetchone()[0],0)
+        self.pending("9",["2026-12-05"],role="director")
+        self.pending("9",["2026-11-28"],revision=t["approval_revision"],expect=400)
+        h=self.card("2026-11")["hr_controls"]["hiring"]
+        self.assertEqual(h["tasks"][-1]["approval_dates"],[])
+        self.pending("9",["2026-11-27"],month="2026-11")
+        latest=self.card()["hr_controls"]["hiring"]["tasks"][-1]
+        self.assertEqual(latest["approval_dates"],["2026-11-27","2026-12-05"])
+        self.pending("9",[])
+        self.assertEqual(self.card()["hr_controls"]["hiring"]["tasks"][-1]["approval_dates"],[])
+        self.app.user("other")["view_dept_kpi"]=True
+        self.assertNotIn("approval_dates",str(self.card(role="other")))
+
+    def test_candidate_date_moves_to_one_hire_only_on_explicit_selection(self):
+        self.feed([task(9,"2026-11-10")])
+        self.pending("9",["2026-11-25","2026-12-10"])
+        self.recruit()
+        def info():
+            return self.card()["hr_controls"]["hiring"]
+        self.set_link(0,"9",True)
+        self.assertIsNone(info()["rows"][0]["approved_on"])
+        self.assertEqual(len(info()["tasks"][0]["approval_dates"]),2)
+        rev=info()["tasks"][0]["approval_revision"]
+        initial=self.card()["items"][0]["payout"]
+        self.save_approval(0,"2026-11-25",take_approval=dict(task_id="9",revision=rev))
+        self.assertEqual(info()["rows"][0]["approval_days"],20)
+        self.assertEqual(info()["tasks"][0]["approval_dates"],["2026-12-10"])
+        self.assertEqual(self.card()["items"][0]["payout"],initial)
+        self.set_link(1,"9",True,approved_on="2026-11-25",take_approval=dict(task_id="9",revision=rev),expect=400)
+        self.assertIsNone(info()["rows"][1]["recruitment"]["selected"])
+        rev=info()["tasks"][0]["approval_revision"]
+        self.set_link(1,"9",True,approved_on="2026-12-10",take_approval=dict(task_id="9",revision=rev))
+        self.assertEqual(info()["tasks"][0]["approval_dates"],[])
+        self.assertEqual([r["approval_days"] for r in info()["rows"]],[20,9])
+        self.assertEqual(info()["task_mean"],37)
+        self.assertEqual(self.card()["items"][0]["payout"],760)
+        self.assertEqual(self.card("2026-11")["hr_controls"]["hiring"]["tasks"][0]["later_hire_approvals"],["2026-11-25"])
+
+    def test_pending_dates_check_period_task_version_permissions_and_atomic_changes(self):
+        self.feed([task(9), task(10,closed="2026-12-20")])
+        self.pending("9",["2026-12-10"],role="other",expect=403)
+        self.pending("9",["2026-12-10"],task_version="old",expect=400)
+        for invalid in (["2026-12-22"],["bad"],[False],[None],"2026-12-12",{}):
+            self.pending("9",invalid,expect=400)
+        self.pending("10",["2026-12-10"],expect=400)
+        self.pending("9",["2026-12-10"])
+        self.feed([task(9,closed="2026-12-20")])
+        h=self.card()["hr_controls"]["hiring"]
+        self.assertEqual(h["tasks"][0]["approval_dates"],["2026-12-10"])
+        self.pending("9",["2026-12-11"])
+        self.assertEqual(self.card()["hr_controls"]["hiring"]["tasks"][0]["approval_dates"],["2026-12-11"])
+
+    def test_approval_on_a_late_closing_does_not_confirm_or_change_the_link(self):
+        self.hires=[source.Hire("office","A",date(2026,12,22),3,"Бухгалтер")]
+        self.refresh(date(2026,12,23))
+        self.feed([task(9,"2026-11-10",closed="2026-12-23")],at="2026-12-23T12:00:00")
+        self.set_link(0,"9")
+        before=self.card()
+        original=before["hr_controls"]["hiring"]["rows"][0]
+        self.assertFalse(original["recruitment"]["confirmed"])
+        self.save_approval(0,"2026-11-25",role="director")
+        after=self.card()
+        row=after["hr_controls"]["hiring"]["rows"][0]
+        self.assertEqual(row["recruitment"],original["recruitment"])
+        self.assertEqual((row["approval_days"],row["recruitment"]["days"]),(27,42))
+        self.assertEqual(after["items"][0]["payout"],0)
+        self.assertEqual(after["items"][0]["status"],"awaiting")
+        self.assertEqual(after["items"][0]["pct"],before["items"][0]["pct"])
+        self.assertEqual(self.card("2026-11")["hr_controls"]["hiring"]["tasks"][0]["later_hire_approvals"],["2026-11-25"])
