@@ -58,6 +58,11 @@ def _range(field, start, stop):
 
 
 class Reader:
+    projections = PROJECTIONS
+    orders = {HISTORY: "Period,Сотрудник_Key,LineNumber",
+              HIRE+"Списком_Сотрудники": "Ref_Key,LineNumber",
+              LEAVE+"Списком_Сотрудники": "Ref_Key,LineNumber"}
+
     def __init__(self, settings):
         scheme, self.host, self.port, self.path = zup.endpoint(settings.get("base_url"))
         if scheme == "http":
@@ -73,9 +78,8 @@ class Reader:
         self.headers = {"Accept":"application/json", "Connection":"close", "Authorization":"Basic " + auth}
 
     def rows(self, entity, where):
-        fields = PROJECTIONS[entity]
-        order = ("Period,Сотрудник_Key,LineNumber" if entity == HISTORY else
-                 "Ref_Key,LineNumber" if entity.endswith("Списком_Сотрудники") else "Ref_Key")
+        fields = self.projections[entity]
+        order = self.orders.get(entity, "Ref_Key")
         output = []
         last_page = None
         for _ in range(40):

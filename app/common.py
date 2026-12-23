@@ -425,6 +425,12 @@ CREATE TABLE IF NOT EXISTS employees (
   login TEXT PRIMARY KEY, name TEXT, department TEXT, title TEXT, position TEXT, b24_user_id INTEGER,
   onec_manager TEXT, visible INTEGER, admin INTEGER, absences TEXT, sort INTEGER, listen_dept INTEGER, view_dept_kpi INTEGER NOT NULL DEFAULT 0,
   view_personnel INTEGER NOT NULL DEFAULT 0);
+-- Keep auto-imported dates apart from employees.absences (the manager's own edits).
+CREATE TABLE IF NOT EXISTS zup_absence_profiles (
+  login TEXT PRIMARY KEY, profile TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS zup_absence_sync (
+  id INTEGER PRIMARY KEY CHECK(id=1), source TEXT NOT NULL, checked TEXT NOT NULL,
+  updated TEXT, error TEXT, info TEXT);
 -- Only aggregate vacancy counters and report labels. Never the imported files or candidate records.
 CREATE TABLE IF NOT EXISTS personnel_archived (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT, vacancy TEXT NOT NULL, published TEXT NOT NULL,

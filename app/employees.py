@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import re
 
+from . import zup_absences
 from .section_access import department_key
 from .common import db_lock
 from .crm_links import object_url
@@ -17,7 +18,7 @@ from .crm_links import object_url
 LOGIN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
 # категории отсутствия; прогул от норм не освобождает, остальные — освобождают (app/engine.py)
 ABSENCE_KINDS = {"vacation": "Отпуск", "sick": "Больничный", "maternity": "Декрет",
-                 "leave": "Отпросился(-лась)", "truancy": "Прогул"}
+                 "leave": "Отпросился(-лась)", "travel": "Командировка", "truancy": "Прогул"}
 
 
 class EmployeeError(ValueError):
@@ -74,7 +75,9 @@ def load(con, config, rules):
                             (*row.values(), i))
             con.commit()
         rows = con.execute("SELECT * FROM employees ORDER BY sort, name").fetchall()
-    return [_to_config(r) for r in rows]
+        people = [_to_config(r) for r in rows]
+        zup_absences.apply(con, config, people)
+    return people
 
 
 def apply(con, config, rules):
@@ -119,7 +122,7 @@ def parse_absences(items):
     return sorted(out, key=lambda x: (x["from"], x["to"]))
 
 
-def listing(con, rules):
+def listing(con, rules, config=None):
     """Сотрудники для раздела «Сотрудники» (без паролей) и варианты для выпадающих списков."""
     with db_lock():
         rows = [dict(r) for r in con.execute("SELECT * FROM employees ORDER BY sort, name")]
@@ -137,6 +140,8 @@ def listing(con, rules):
         r["has_password"] = r["login"] in has_pwd
         r["absences"] = json.loads(r["absences"] or "[]")
         r.pop("sort", None)
+    with db_lock():
+        synced = zup_absences.apply(con, config or {}, rows, editor=True)
     departments = sorted({p["department"] for p in rules["positions"].values()} | {r["department"] for r in rows if r["department"]})
     return {
         "employees": rows,
@@ -145,6 +150,7 @@ def listing(con, rules):
                        "draft": bool(p.get("draft"))}
                       for k, p in rules["positions"].items()],
         "absence_kinds": [{"key": k, "title": t} for k, t in ABSENCE_KINDS.items()],
+        **({"zup_absence_sync": synced, "zup_absence_labels": zup_absences.LABELS} if synced else {}),
     }
 
 
@@ -254,6 +260,7 @@ def delete(con, login, me):
         if con.execute("SELECT 1 FROM workmail_accounts WHERE login=?", (login,)).fetchone():
             raise EmployeeError("Перед удалением сотрудника попросите отладчика ttkGPT отключить его почту.")
         con.execute("INSERT INTO retired_logins(login) VALUES (?)", (login,))
+        con.execute("DELETE FROM zup_absence_profiles WHERE login=?", (login,))
         con.execute("DELETE FROM employees WHERE login=?", (login,))
         con.execute("DELETE FROM help_recipient WHERE login=?", (login,))
         con.execute("DELETE FROM users WHERE login=?", (login,))

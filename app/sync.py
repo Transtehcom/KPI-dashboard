@@ -66,6 +66,15 @@ def _run_once(con, config, force_demo):
             counts = demo.generate(con, config)
             log.append("Демо-данные: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
         else:
+            from . import zup_absences
+            if zup_absences.enabled(config):
+                log.append("ЗУП · отсутствия сотрудников")
+                try:
+                    updated = zup_absences.refresh(con, config, rules)
+                except Exception:
+                    updated = False
+                log.append("ЗУП · отсутствия обновлены" if updated else
+                           "ЗУП · не удалось загрузить отсутствия, проверьте данные в разделе «Сотрудники»")
             if hr_trial.enabled(config):
                 log.append("ЗУП · данные для KPI HR")
                 try:

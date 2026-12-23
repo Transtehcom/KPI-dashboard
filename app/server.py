@@ -1271,6 +1271,10 @@ class Handler(BaseHTTPRequestHandler):
                         trend = app.cached_report(("employee-trend", login, month), lambda: app.engine.trend(login, month))
                         return JsonResponse({"trend": trend})
                     result = app.employee(login, month)
+                    if not is_mgr and login != me["login"] and result.get("absence"):
+                        # Department reviewers see adjusted norms and day counts, not private reasons or dates.
+                        result["absence"].update(periods=[], truancy=[])
+                        result["absence"].pop("informational", None)
                     if (result.get("position") == "hr" and not result.get("draft") and not result.get("absent")
                             and (is_mgr or login == me["login"])):
                         result["hr_controls"] = hr_kpi.controls(app.engine, app.engine.employee(login), month,
@@ -1399,7 +1403,7 @@ class Handler(BaseHTTPRequestHandler):
                         except employees.EmployeeError as e:
                             raise BadRequest(str(e))
                         employees.apply(app.con, app.config, app.rules)
-                    listing = employees.listing(app.con, app.rules)
+                    listing = employees.listing(app.con, app.rules, app.config)
                     listing["section_labels"] = section_access.SECTIONS
                     listing["department_sections"] = {key: section_access.visible(app.con, key)
                         for key in {"", *(section_access.department_key(d["key"]) for d in listing["departments"])}}

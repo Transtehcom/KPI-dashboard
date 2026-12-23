@@ -525,6 +525,15 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .abs-row label.grow { flex: 1 1 200px; }
 .abs-row input[type=text] { width: 100%; }
 .staff-list .away { color: var(--warn); }
+.zup-source {border:1px solid var(--line);border-left:3px solid var(--teal);margin:0 0 14px}
+.abs-auto {border:1px solid var(--line);border-radius:8px;background:var(--surface-2);padding:11px 14px;line-height:1.55}
+.abs-head {display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;font-size:13px;margin:3px 0}
+.zup-badge {color:var(--teal-ink);background:var(--surface);font-size:12px;font-weight:650;padding:2px 8px;white-space:nowrap;border:1px solid var(--line);border-radius:5px}
+.abs-history {max-height:270px;overflow:auto;margin:8px 0}
+.abs-period {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,.8fr);align-items:center;gap:4px 12px;border-top:1px solid var(--line);padding:8px 0;font-size:13px;font-variant-numeric:tabular-nums}
+.abs-period b {font-weight:550}
+.abs-overlap {margin:8px 0;color:var(--warn)}
+@media(max-width:780px){.abs-period{grid-template-columns:minmax(0,1fr)}.abs-auto{padding:9px 10px}}
 .staff-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
 .staff-actions .err { color: var(--bad); font-size: 13px; }
 .btn.danger { color: var(--bad); border-color: var(--bad); }
@@ -3032,8 +3041,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           }).join("")}</div>
           <div class="legend"><span><i style="background:var(--good)"></i>выполнен</span><span><i style="background:rgba(245,158,11,.38);border:1px solid rgba(245,158,11,.7)"></i>частично выполнен</span><span><i style="border:1.5px solid var(--line-strong)"></i>нет выполнения</span>${zeroed ? `<span><i style="background:repeating-linear-gradient(135deg,var(--bad-soft) 0 3px,var(--surface) 3px 6px);border:1.5px solid var(--bad)"></i>обнулено</span>` : ""}${d.items.some(i=>i.status==="hr_observing")?'<span><i style="background:var(--info-soft);border:1px solid var(--info)"></i>наблюдение</span>':""}<span>ширина — вес пункта</span></div>
           ${zeroed ? d.zero_all.map((z) => `<div class="zero-note" style="margin-top:10px">${esc(z)}</div>`).join("") : ""}
-          ${d.absence && d.absence.days ? `<div class="muted small" style="margin-top:10px">${d.absent ? "Весь месяц не работал(а), KPI не считается" : `Не работал(а) ${d.absence.days} из ${d.working_days} рабочих дней`}: ${esc(d.absence.periods.join(", "))}</div>` : ""}
-          ${d.absence && d.absence.truancy_days ? `<div class="small" style="margin-top:6px;color:var(--bad)">Прогулы: ${d.absence.truancy_days} раб. дн. — от норм не освобождают (${esc(d.absence.truancy.join(", "))})</div>` : ""}
+          ${d.absence && d.absence.days ? `<div class="muted small" style="margin-top:10px">${d.absent ? "Весь месяц не работал(а), KPI не считается" : `Не работал(а) ${d.absence.days} из ${d.working_days} рабочих дней`}${d.absence.periods.length?" · "+esc(d.absence.periods.join(", ")):""}</div>` : ""}
+          ${d.absence && d.absence.truancy_days ? `<div class="small" style="margin-top:6px;color:var(--bad)">Прогулы · ${d.absence.truancy_days} раб. дн. Норма сохраняется${d.absence.truancy.length?" · "+esc(d.absence.truancy.join(", ")):""}</div>` : ""}
+          ${d.absence?.informational?.length ? `<div class="muted small" style="margin-top:6px">Справочно · ${esc(d.absence.informational.join(", "))}. Норма сохраняется.</div>` : ""}
           ${trial ? `<div class="kv"><div><span class="eyebrow">Норма достигнута</span><b>${scored.filter(i=>i.pct>=1).length} из ${scored.length}</b></div><div><span class="eyebrow">Нет оценки</span><b>${d.items.length-scored.length}</b></div><div><span class="eyebrow">Начисления</span><b>Отключены</b></div></div>` : `<div class="kv"><div><span class="eyebrow">Оклад</span><b>${rub(d.salary)}</b></div><div><span class="eyebrow">Пунктов выполнено</span><b>${d.met_count} из ${d.item_count}</b></div><div><span class="eyebrow">Итого с окладом</span><b>${rub(d.salary + d.payout)}</b></div></div>`}
         </div>
         ${trial ? trialTrend(d) : `<div id="payTrend"><div class="chart-heading"><div class="eyebrow">Выплата KPI за год, ₽</div><label class="muted small">Год <input type="number" data-chart-year aria-label="Год диаграммы выплат KPI" min="1" max="9999" step="1" value="${esc(chartYear)}"></label></div>
@@ -6416,6 +6426,53 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       finally { delete data.password; setBusy(false); }
     };
   }
+  function absenceSyncSummary(d) {
+    const z=d.zup_absence_sync;
+    if (!z || PREVIEW || state.boot.me.role!=="manager") return "";
+    const periods=z.updated ? `<span>Обновлено ${esc(operationsMoment(z.updated))}</span>
+      <span>Сопоставлено ${nf(z.matched)} из ${nf(z.total)}</span>
+      <span>Периодов ${nf(z.periods)}</span>
+      ${z.timesheet?`<span>Табель по ${esc(hrDate(z.timesheet))}</span>`:""}` : "";
+    const alert=z.error ? z.error+(z.updated?" Показаны последние загруженные данные.":"") :
+      !z.updated ? "Ожидается первая загрузка." : z.matched<z.total ? "Проверьте ФИО в карточках без совпадения." : "";
+    return `<div class="hr-source zup-source">
+      <b>Отсутствия из ЗУП</b>${periods}
+      ${z.travel==="excused"?"<span>Командировки уменьшают норму</span>":""}
+      ${alert?`<span class="hr-warn">${esc(alert)}</span>`:""}
+      ${z.warnings?`<span class="hr-warn">Требуют проверки в ЗУП · ${nf(z.warnings)}</span>`:""}
+    </div>`;
+  }
+
+  function staffImportedPeriods(d,e) {
+    const z=e.zup_absences;
+    if (!z || PREVIEW || state.boot.me.role!=="manager") return "";
+    const badge=`<span class="zup-badge">1С ЗУП</span>`;
+    if (z.status!=="matched") {
+      const note=z.status==="unmatched" ? "Не удалось однозначно сопоставить сотрудника. Проверьте имя и ФИО в 1С." :
+        "Сопоставление пройдёт при следующем обновлении.";
+      return `<div class="abs-auto small">${badge} ${esc(note)}</div>`;
+    }
+    const items=[...z.periods].sort((a,b)=>b.from.localeCompare(a.from));
+    const entries=items.map(p=>{
+      const dates=hrDate(p.from)+(p.to!==p.from?" — "+hrDate(p.to):"");
+      const policy=p.informational?"Справочно":p.kind==="truancy"?"Норма сохраняется":"Снижает норму";
+      return `<div class="abs-period">
+        <b>${esc(d.zup_absence_labels[p.kind] || "Отсутствие")}</b>
+        <span>${esc(dates)}${p.estimated?" · конец предварительный":""}</span>
+        <span class="muted small">${policy}</span>
+      </div>`;
+    }).join("");
+    return `<div class="abs-auto">
+      <div class="abs-head">${badge}<b>${items.length?"Загруженные периоды · "+nf(items.length):"Отсутствий нет"}</b>
+        ${d.zup_absence_sync?.start?`<span class="muted small">С ${esc(hrDate(d.zup_absence_sync.start))}</span>`:""}</div>
+      ${entries?`<div class="abs-history">${entries}</div>`:""}
+      ${z.overlap_days?`<p class="small abs-overlap">Пересечение с ручными записями · ${nf(z.overlap_days)} календ. дн. На эти даты действует ручная запись.</p>`:""}
+      ${z.warnings?`<p class="small abs-overlap">Проверьте неполные или неоднозначные отметки в ЗУП · ${nf(z.warnings)}</p>`:""}
+      <div class="hint">Данные обновляются автоматически. Периоды из ЗУП можно уточнить ручной записью на нужные даты.</div>
+    </div>
+    <div class="abs-head"><b>Вручную</b></div>`;
+  }
+
   function renderStaff(d, editLogin) {
     const main = document.getElementById("main");
     const isMgr = state.boot.me.role === "manager";
@@ -6428,6 +6485,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       <div class="head"><div><div class="eyebrow">${isMgr ? "Администрирование" : "Команда"}</div><h1>Сотрудники</h1>
         <div class="sub">${isMgr ? "Кто входит в дашборд, чей KPI считается и кто видит всю команду" : "Отделы, должности и профили сотрудников в Битрикс24"}</div></div>
         ${isMgr ? `<button class="btn primary" type="button" id="addEmp">+ Добавить сотрудника</button>` : ""}</div>
+      ${absenceSyncSummary(d)}
       ${isMgr && !PREVIEW ? `<label class="small">Отладчик для обращений в ТТКGPT <select id="helpRecipient"><option value="">Не назначен</option>${d.employees.filter(e => Number(e.b24_user_id)>0).map(e => `<option value="${esc(e.login)}" ${e.login===d.help_recipient ? "selected" : ""}>${esc(e.name)}</option>`).join("")}</select></label>` : ""}
       ${isMgr && d.section_labels ? '<details class="panel"><summary class="panel-h">Доступ отделов к разделам</summary><div class="panel-b" id="sectionEditor"></div></details>' : ""}
       ${editing || mailboxOwner ? `<section class="panel" id="empFormPanel"><div class="panel-h"><h2>${esc(editing?.name || mailboxOwner?.name || "Новый сотрудник")}</h2></div>
@@ -6497,7 +6555,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${mailSetupFields(mailboxOwner)}
     </div>
     <fieldset class="absences"><legend>Отсутствия</legend>
-      <div class="hint">Больничный, отпуск, декрет и «отпросился(-лась)» освобождают от норм на эти дни; месяц, где сотрудник не работал ни дня, не оценивается. Прогул от норм не освобождает.</div>
+      <div class="hint">Отпуск, больничный, декрет и согласованное отсутствие уменьшают норму за рабочие дни. Если пропущен весь месяц по уважительной причине, KPI за него не рассчитывается. Прогул норму не уменьшает.</div>
+      ${staffImportedPeriods(d,e)}
       <div id="absRows">${(e.absences || []).map((a, i) => absRow(d, a, i)).join("")}</div>
       <div><button class="btn" type="button" id="absAdd">+ Добавить период</button></div></fieldset>
     <div class="staff-actions"><button class="btn primary" type="submit">${isNew ? "Добавить" : "Сохранить"}</button>
@@ -6508,11 +6567,13 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
 
   function awayNow(d, e) {
     const t = new Date(), iso = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
-    const a = (e.absences || []).find((x) => x.from <= iso && iso <= (x.to || x.from));
-    if (!a) return "";
-    const kind = (d.absence_kinds.find((k) => k.key === a.kind) || {}).title || "Отсутствие";
+    const current=x=>x.from<=iso && iso<=(x.to || x.from);
+    const manual=(e.absences || []).find(current);
+    const a=manual || e.zup_absences?.periods?.find(current);
+    if (!a) return e.zup_absences?.status==="unmatched" ? '<div class="small away">Проверьте ФИО для ЗУП</div>' : "";
+    const kind = (manual ? d.absence_kinds.find(k=>k.key===a.kind)?.title : d.zup_absence_labels?.[a.kind]) || "Отсутствие";
     const endDate = (a.to || a.from).slice(0, 10).split("-").reverse().join(".");
-    return `<div class="small away">Сейчас: ${esc(kind)} до ${esc(endDate)}</div>`;
+    return `<div class="small away">${esc(kind)} по ${esc(endDate)}${a.estimated?" (предварительно)":""}${manual?"":" · ЗУП"}</div>`;
   }
 
   let absSeq = 0;

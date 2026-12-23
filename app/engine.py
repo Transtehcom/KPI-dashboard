@@ -9,6 +9,7 @@ from .common import (business_days_between, month_add, month_bounds, parse_date,
                      today, weeks_of_month, working_days)
 from .call_analysis import secretary_marks
 from .employees import ABSENCE_KINDS
+from .zup_absences import LABELS as ZUP_ABSENCE_KINDS
 from .onec_receivables import state_at
 from .onec_logistics import FORWARDER_STATUSES
 from .supply_purchases import qualifying_purchase_groups
@@ -151,7 +152,7 @@ class Engine:
         excused=True — уважительные (всё, кроме прогула), False — прогулы. Возвращает {дата: период}."""
         out = {}
         for a in e.get("absences") or []:
-            if (a.get("kind") != "truancy") != excused:
+            if a.get("informational") or (a.get("kind") != "truancy") != excused:
                 continue
             d = max(ctx["first"], dt.date.fromisoformat(a["from"]))
             end = min(ctx["last"], dt.date.fromisoformat(a["to"])) if a.get("to") else ctx["last"]
@@ -171,12 +172,19 @@ class Engine:
                 seen.append(a)
                 f = max(ctx["first"], dt.date.fromisoformat(a["from"]))
                 t = min(ctx["last"], dt.date.fromisoformat(a["to"])) if a.get("to") else ctx["last"]
-                label = ABSENCE_KINDS.get(a.get("kind"), "Отсутствие")
-                notes.append(f"{label} {f:%d.%m}–{t:%d.%m}" + (f" ({a['reason']})" if a.get("reason") else ""))
+                labels = ZUP_ABSENCE_KINDS if a.get("source")=="zup" else ABSENCE_KINDS
+                label = labels.get(a.get("kind"), "Отсутствие")
+                note = a.get("reason")
+                if a.get("source")=="zup":
+                    note = "ЗУП, конец предварительный" if a.get("estimated") else "ЗУП"
+                notes.append(f"{label} {f:%d.%m}–{t:%d.%m}" + (f" ({note})" if note else ""))
             return notes
         excused, truancy = self._absent_dates(e, ctx), self._absent_dates(e, ctx, excused=False)
+        info = {i:a for i,a in enumerate(e.get("absences") or []) if a.get("informational")
+                and a["from"] <= ctx["last"].isoformat() and a["to"] >= ctx["first"].isoformat()}
         return {"days": min(len(excused), ctx["wd"]), "periods": periods(excused),
-                "truancy_days": len(truancy), "truancy": periods(truancy)}
+                "truancy_days": len(truancy), "truancy": periods(truancy),
+                **({"informational":periods(info)} if info else {})}
 
     def _pace(self, ctx, target):
         if not ctx["in_progress"] or target is None or not ctx["wd"]:
@@ -1903,7 +1911,7 @@ class Engine:
             "items": items, "zero_all": zero_all, "warnings": warnings, "payout": total, "payout_before_zero": sum(i["payout"] for i in items),
             "share": total / bonus if bonus else 0,
             "met_count": len([i for i in items if i["status"] == "met"]), "item_count": len(items),
-            "absent": absent, "absence": absence if absence["days"] or absence["truancy_days"] else None,
+            "absent": absent, "absence": absence if absence["days"] or absence["truancy_days"] or absence.get("informational") else None,
         }
 
     @staticmethod

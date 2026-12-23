@@ -127,6 +127,11 @@
     "base_url": "https://onec.example.local/ZUP/",
     "user": "",
     "password": "",
+    "absences": {
+      "enabled": false,
+      "from_month": "2026-11",
+      "travel": "excused"
+    },
     "hr_trial": {
       "enabled": false,
       "months": ["2026-11", "2026-12"],
