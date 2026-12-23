@@ -47,8 +47,16 @@ class Reconcile(unittest.TestCase):
                 self.reader.data[source.HIRE+"Списком_Сотрудники"]=[line]
             _,hires,_=self.read()
             self.assertEqual(hires[0].position,"Инженер")
-        self.assertNotIn("Catalog_Сотрудники",source.PROJECTIONS)
+        self.assertEqual(source.PROJECTIONS[source.STAFF],"Ref_Key,Description")
         self.assertNotIn("Catalog_ФизическиеЛица",source.PROJECTIONS)
+
+    def test_scoped_name_lookup_resolves_only_the_confirmed_hires(self):
+        self.reader.data[source.STAFF]=[{"Ref_Key":PERSON,"Description":"Тестовый Сотрудник"}]
+        _,hires,_=self.read()
+        self.assertEqual(hires[0].name,"Тестовый Сотрудник")
+        self.reader.data[source.STAFF].append({"Ref_Key":EXTRA,"Description":"Чужие данные"})
+        with self.assertRaises(ValueError):
+            self.read()
 
     def test_orders_supply_dates_and_next_day_register_is_valid(self):
         _,hires,exits=self.read()
@@ -132,6 +140,19 @@ class Network(unittest.TestCase):
             with self.assertRaises(zup.ZupError):
                 client.rows(source.LEAVE,"Posted eq true")
             conn.request.assert_called_once()
+
+    def test_employee_catalog_order_is_not_a_document_line_order(self):
+        with patch("app.zup_hr.http.client.HTTPSConnection") as connector:
+            client=source.Reader(self.settings)
+            conn=connector.return_value
+            response=conn.getresponse.return_value
+            response.status=200
+            response.read.return_value=b'{"value":[]}'
+            for resource,order in ((source.STAFF,"Ref_Key"),
+                                   (source.HIRE+"Списком_Сотрудники","Ref_Key,LineNumber")):
+                client.rows(resource,"false")
+                params=parse_qs(urlsplit(conn.request.call_args.args[1]).query)
+                self.assertEqual(params["$orderby"],[order])
 
     def test_repeated_pages_fail_closed(self):
         with patch("app.zup_hr.http.client.HTTPSConnection") as connector:

@@ -1,4 +1,4 @@
-"""Read-only HR data source. Only aggregate values and reporting periods leave this module."""
+"""Read-only HR data. Keep the public aggregate separate from the protected roster."""
 import calendar
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -18,6 +18,7 @@ class Hire:
     day: date
     duration: float | None
     position: str = ""
+    name: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,8 +93,7 @@ def aggregate(months, asof, hires, exits):
             c["observing"] += 1
             observed[key] = max(observed.get(key, ""), month_of(boundary))
 
-        # ZUP supplies the planned duration. Neither a date nor continued employment
-        # confirms the result of a probation review.
+        # This cohort summary stays informational. Payment uses the outcome month in hr_quality.
         term = hire.duration
         if term == 0:
             c["no_trial"] += 1
@@ -161,6 +161,8 @@ def refresh(con, config):
         reader = zup_hr.Reader(settings)
         day, hires, exits = zup_hr.fetch(reader, months, started.date())
         result = aggregate(months, day, hires, exits)
+        from .hr_quality import snapshots
+        staff=snapshots(months,day,hires,exits,config)
         payload = json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",",":"))
     except zup.ZupError as exc:
         error = str(exc)
@@ -175,9 +177,13 @@ def refresh(con, config):
             if previous and previous[0] > stamp:
                 return False
             store_hires(con, months, hires, day)
+            con.executemany("""INSERT INTO hr_probation_months(month,updated,payload) VALUES(?,?,?)
+                ON CONFLICT(month) DO UPDATE SET updated=excluded.updated,payload=excluded.payload
+                WHERE excluded.updated>=hr_probation_months.updated""",
+                [(m,stamp,json.dumps(rows,ensure_ascii=False,allow_nan=False)) for m,rows in staff.items()])
             # Before a month leaves the rolling source, retain its latest ledger figures.
             try:
-                task_stamp, task_rows = _task_totals(con, options, months)
+                task_stamp, task_rows = _task_totals(con, options, months, details=True)
             except (TypeError, KeyError, ValueError, IndexError):
                 task_stamp, task_rows = None, {}
             for row in result["months"]:
@@ -203,7 +209,7 @@ def refresh(con, config):
     return payload is not None
 
 
-def _task_totals(con, options, months):
+def _task_totals(con, options, months, *, details=False):
     """Only tasks delegated by designated supervisors, from the existing B24 ledger."""
     employee = options.get("hr_user_id")
     supervisors = options.get("supervisor_ids")
@@ -233,10 +239,13 @@ def _task_totals(con, options, months):
         stats = task_efficiency.calculate(rows,employee,month,now=now)
         result[month] = {k:stats[k] for k in ("total","completed","violations")}
         result[month]["efficiency"] = stats["percent"] if stats["total"] else None
+        if details:
+            result[month]["rows"] = [dict(id=str(t["id"]), completed=t["completed"],
+                                          violations=len(t["violations"])) for t in stats["rows"]]
     return latest[0], result
 
 
-def report(con, config):
+def report(con, config, *, details=False):
     if not enabled(config):
         return {"available":False}
     entry = con.execute("SELECT checked,updated,error,payload FROM hr_trial_report WHERE id=1").fetchone()
@@ -257,7 +266,7 @@ def report(con, config):
     except ValueError:
         return result
     try:
-        task_time, tasks = _task_totals(con, settings, months)
+        task_time, tasks = _task_totals(con, settings, months, details=details)
     except (TypeError, KeyError, ValueError, IndexError):
         task_time, tasks = None, {}
     for row in data["months"]:

@@ -1,9 +1,13 @@
-"""HR approval dates and supplementary hh.ru links for individual ZUP hiring episodes."""
+"""Recruitment tasks and supplementary hh.ru links for each ZUP hiring episode."""
 from collections import Counter
 import datetime as dt
 import hashlib
 import re
 from .common import month_bounds
+
+
+def event_key(hire):
+    return hashlib.sha256("\0".join(("kpi-hire-v1",hire.org,hire.person,hire.day.isoformat())).encode()).hexdigest()
 
 
 def store_hires(con, months, hires, asof):
@@ -14,7 +18,7 @@ def store_hires(con, months, hires, asof):
         if day[:7] not in months or hire.day > asof:
             continue
         # The key identifies this employment episode only. Neither upstream key is stored.
-        key = hashlib.sha256("\0".join(("kpi-hire-v1",hire.org,hire.person,day)).encode()).hexdigest()
+        key = event_key(hire)
         events[key] = (key,day,hire.position.strip()[:200])
     first, last = month_bounds(months[0])[0], month_bounds(months[-1])[1]
     con.execute("DELETE FROM hr_hires WHERE hired_on BETWEEN ? AND ?",(first.isoformat(),last.isoformat()))
@@ -118,9 +122,9 @@ def _resolve(row, offers):
                 status=outcome, days=days)
 
 
-def report(con, employee, month, expected, *, details=False):
+def report(con, employee, month, expected, *, details=False, config=None, params=None):
     first,last = month_bounds(month)
-    hires = list(con.execute("""SELECT h.event,h.hired_on,h.position,l.choice,l.updated,l.approved_on FROM hr_hires h
+    hires = list(con.execute("""SELECT h.event,h.hired_on,h.position,l.choice,l.updated,l.approved_on,l.task_choice,l.confirmed_version FROM hr_hires h
               LEFT JOIN hr_hire_links l ON l.event=h.event AND l.emp=? AND l.uid=?
               WHERE h.hired_on BETWEEN ? AND ? ORDER BY h.hired_on,h.position,h.event""",
               (employee["login"], employee["b24_user_id"], first.isoformat(), last.isoformat())))
@@ -138,11 +142,23 @@ def report(con, employee, month, expected, *, details=False):
     if details:
         upper = max((r["date"] for r in rows),default="")
         result.update(rows=rows, offers=[v for v in offers.values() if v["published"]<=upper])
+    if params is not None:
+        from . import hr_projects,hr_quality
+        if details:
+            staff=hr_quality.read(con,month) or {}
+            names={r["event"]:r["name"] for r in staff.get("rows",[])}
+            for row in rows:
+                row["name"]=names.get(row["event"],"")
+        result["rows"]=rows
+        hr_projects.attach(con,config or {},employee,month,params,result,{r["event"]:r for r in hires},details=details)
+        if not details:
+            result.pop("rows")
     return result
 
 
-def save(con, employee, month, body, author, expected):
-    view = report(con,employee,month,expected,details=True)
+def save(con, employee, month, body, author, expected, *, config, params):
+    view = report(con,employee,month,expected,details=True,config=config,params=params)
+    tasks={r["id"]:r for r in view["tasks"]}
     changes = body.get("links",[body])
     if not isinstance(changes,list) or not 1 <= len(changes) <= len(view["rows"]):
         raise ValueError("Выберите приёмы за этот месяц.")
@@ -151,22 +167,39 @@ def save(con, employee, month, body, author, expected):
         event = change.get("event") if isinstance(change,dict) else None
         if not isinstance(event,str) or event not in indexed:
             raise ValueError("Приём отсутствует в расчёте за этот месяц. Обновите карточку.")
-        _store_link(con,employee,change,author,indexed.pop(event),view["offers"])
+        _store_link(con,employee,change,author,indexed.pop(event),view["offers"],tasks)
 
 
-def _store_link(con,employee,body,author,selected,offers):
+def _store_link(con,employee,body,author,selected,offers,tasks):
     if body.get("revision") != selected["revision"]:
         raise ValueError("Данные приёма уже изменены. Обновите карточку.")
-    if "choice" not in body and "approved_on" not in body:
-        raise ValueError("Укажите дату утверждения или измените привязку.")
-    approved = body.get("approved_on",selected["approved_on"])
-    if approved is not None and _approval_days(approved,selected["date"]) is None:
-        raise ValueError("Укажите корректную дату утверждения не позже даты приёма в ЗУП.")
+    if "choice" not in body and "task_id" not in body:
+        raise ValueError("Выберите задачу подбора или вакансию.")
+    if "approved_on" in body:
+        raise ValueError("Расчёт ведётся от старта задачи. Обновите карточку.")
     choice = body.get("choice",selected["choice"])
     if choice not in ("auto","external","review") and not any(
             x["key"] == choice and x["published"] <= selected["date"] for x in offers):
         raise ValueError("Выберите вакансию, опубликованную не позже даты приёма.")
-    con.execute("""INSERT OR REPLACE INTO hr_hire_links(emp,uid,event,choice,approved_on,author,updated)
-                   VALUES(?,?,?,?,?,?,?)""",
-                (employee["login"],employee["b24_user_id"],selected["event"],choice,approved,author,
+    current=selected["recruitment"]
+    task_id=current["choice"]
+    confirmed=current["version"] if current["confirmed"] and task_id not in ("auto","review") else None
+    if "task_id" in body:
+        task_id=body["task_id"]
+        if not isinstance(task_id,str) or type(body.get("confirm",False)) is not bool:
+            raise ValueError("Проверьте задачу подбора и подтверждение.")
+        confirmed=None
+        if task_id not in ("auto","review"):
+            task=tasks.get(task_id)
+            if not task or task["start"]>selected["date"]:
+                raise ValueError("Задача должна относиться к проекту подбора и начаться не позже приёма.")
+            if body.get("task_version")!=task["version"]:
+                raise ValueError("Задача изменилась в Б24. Обновите карточку и сверьте даты.")
+            if body.get("confirm"):
+                confirmed=task["version"]
+    con.execute("""INSERT INTO hr_hire_links(emp,uid,event,choice,task_choice,confirmed_version,author,updated)
+                  VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(emp,uid,event) DO UPDATE SET
+                  choice=excluded.choice,task_choice=excluded.task_choice,confirmed_version=excluded.confirmed_version,
+                  author=excluded.author,updated=excluded.updated""",
+                (employee["login"],employee["b24_user_id"],selected["event"],choice,task_id,confirmed,author,
                  dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")))

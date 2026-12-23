@@ -1,0 +1,242 @@
+"""Integration checks with synthetic HR events. Test fixtures never contact a live ERP or portal."""
+import json
+import unittest
+from datetime import date
+from unittest.mock import patch
+from app import common, hr_trial as source, hr_kpi
+import test_hr_live as legacy
+
+
+def task(n, created="2026-12-01", start=None, closed=None, deadline="2026-12-23", **changes):
+    data=dict(id=str(n),title="Тестовая задача "+str(n),created=created,started=start,closed=closed,
+              deadline=deadline,uid=20,creator=15,parent=None,status="5" if closed else "2",history=[])
+    return dict(data,**changes)
+
+
+class UpdatedHR(unittest.TestCase):
+    setUp=legacy.HRLive.setUp
+    refresh=legacy.HRLive.refresh
+    api=legacy.HRLive.api
+    card=legacy.HRLive.card
+    recruit=legacy.HRLive.recruit
+    save=legacy.HRLive.save
+
+    def feed(self, tasks, project="15", at="2026-12-21T11:00:00"):
+        with self.db:
+            self.db.execute("""INSERT OR REPLACE INTO hr_project_feeds(project,observed,payload)
+                               VALUES(?,?,?)""",(project,at,json.dumps(tasks)))
+
+    def decide(self, code, kind, ref, value, *, month="2026-12", role="director", exclude=False, expect=200):
+        self.api("/api/kpi-exclusion" if exclude else "/api/kpi-decision",role,month,
+                 dict(emp="hr",month=month,code=code,kind=kind,ref=ref,value=value),expect)
+
+    def set_link(self,index,task_id,confirm=False,month="2026-12",role="hr",expect=200,**override):
+        h=self.card(month)["hr_controls"]["hiring"]
+        row=h["rows"][index]
+        version=next((x["version"] for x in h["tasks"] if x["id"]==task_id),"")
+        body=dict(event=row["event"],revision=row["revision"],task_id=task_id,
+                  task_version=version,confirm=confirm,month=month,emp="hr")
+        self.api("/api/hr-hire-link",role,month,{**body,**override},expect)
+
+    def test_project_start_priority_ideal_match_and_confirmation_of_other_day(self):
+        self.recruit()
+        self.feed([task(1,"2026-10-12","2026-12-01","2026-12-15"),
+                   task(2,"2026-11-07",None,"2026-12-17")])
+        first=self.card()
+        v=first["hr_controls"]["hiring"]
+        self.assertEqual((v["project"],v["unresolved"],v["task_mean"]),("15",1,14))
+        self.assertEqual(v["rows"][0]["recruitment"]["difference"],0)
+        self.assertEqual(first["items"][0]["payout"],0)
+        self.set_link(1,"2")
+        c=self.card()
+        result=c["hr_controls"]["hiring"]["rows"][1]["recruitment"]
+        self.assertEqual((result["days"],result["difference"],result["needs_confirmation"]),(42,-2,True))
+        self.assertEqual(c["items"][0]["payout"],0)
+        self.set_link(1,"2",True)
+        self.refresh()
+        c=self.card()
+        self.assertEqual((c["items"][0]["components"][0]["fact"],c["items"][0]["payout"]),(28,1000))
+        self.assertEqual(self.api("/api/overview")["totals"]["payout"],1000)
+        self.assertEqual(c["trend"][11]["payout"],1000)
+        self.feed([task(1,"2026-10-12","2026-12-01","2026-12-15"),task(2,"2026-11-07",None,"2026-12-20")])
+        changed=self.card()
+        self.assertEqual(changed["items"][0]["payout"],0)
+        self.assertEqual(changed["hr_controls"]["hiring"]["rows"][1]["recruitment"]["difference"],1)
+
+    def test_one_open_task_may_be_confirmed_for_several_people(self):
+        self.recruit()
+        self.feed([task(8,"2026-12-03")])
+        self.set_link(0,"8",True)
+        self.set_link(1,"8",True)
+        c=self.card()
+        self.assertEqual(c["items"][0]["payout"],2000)
+        self.assertEqual(c["hr_controls"]["hiring"]["open_count"],2)
+        self.assertEqual(c["hr_controls"]["hiring"]["task_mean"],14)
+        self.assertEqual(c["items"][0]["components"][0]["source"],"Битрикс24 + 1С ЗУП")
+        row=c["items"][0]["review_rows"][0]
+        self.decide("hr_vacancy_time",row["kind"],row["ref"],0)
+        self.assertEqual(self.card()["items"][0]["payout"],0)
+        self.decide("hr_vacancy_time",row["kind"],row["ref"],True,exclude=True)
+        self.assertEqual(self.card()["items"][0]["payout"],1760)
+        self.decide("hr_vacancy_time",row["kind"],row["ref"],False,exclude=True)
+        self.assertEqual(self.card()["items"][0]["payout"],0)
+        self.decide("hr_vacancy_time",row["kind"],row["ref"],None)
+        self.assertEqual(self.card()["items"][0]["payout"],2000)
+
+    def test_no_guessing_duplicate_dates_and_invalid_task_choices_do_not_pay(self):
+        self.recruit()
+        self.feed([task(1,closed="2026-12-15"),task(2,closed="2026-12-15"),
+                   task(3,created="2026-12-20"),task(4,status="7")])
+        self.feed([task(5)],"19")
+        self.assertEqual(self.card()["hr_controls"]["hiring"]["unresolved"],2)
+        for key in ("3","4","5","600","-1"):
+            self.set_link(0,key,True,expect=400)
+        self.set_link(0,"1",role="other",expect=403)
+        self.set_link(0,"1",task_version="old",expect=400)
+        self.set_link(0,"1",True)
+        self.set_link(1,"2",True)
+        self.assertEqual(self.card()["items"][0]["payout"],1760)
+        self.feed([task(2,closed="2026-12-15")])
+        self.assertEqual(self.card()["items"][0]["payout"],0)
+
+    def test_results_in_decision_month_early_departures_and_privacy(self):
+        self.hires=[source.Hire("company",str(i),date(2026,9,10),3,"Инженер","Пример "+str(i)) for i in range(3)]
+        self.hires+=[source.Hire("company","late",date(2026,10,19),3,"Стажёр","Юный Тест"),
+                    source.Hire("company","active",date(2026,12,8),3,"Специалист","Новый Тест")]
+        self.leave=[source.Leave("company","late",date(2026,11,17),"excluded"),
+                    source.Leave("company","1",date(2026,12,1),"unknown")]
+        self.refresh()
+        nov=self.card("2026-11")
+        self.assertEqual((nov["hr_controls"]["quality"]["failed"],nov["items"][1]["payout"]),(1,0))
+        c=self.card(role="hr")
+        q=c["hr_controls"]["quality"]
+        self.assertEqual((q["passed"],q["failed"],q["total"]),(2,1,3))
+        self.assertEqual(c["items"][1]["payout"],2960)
+        self.assertEqual(next(r["value"] for r in c["items"][1]["extra"]
+                              if r["label"]=="Из них в первые три месяца"),1)
+        newcomer=next(r for r in q["rows"] if r["name"]=="Новый Тест")
+        self.assertEqual((newcomer["tenure"],newcomer["end"],newcomer["remaining"]),(13,"2027-03-08",77))
+        self.assertEqual(sum(r["active"] for r in q["rows"]),1)
+        self.assertNotIn("Пример",str(self.api("/api/overview")))
+        self.assertNotIn("Новый Тест",str(self.app.engine.compute("hr","2026-12")))
+        self.assertNotIn("Пример",str(self.api("/api/hr-trial")))
+        self.assertIn("Новый Тест", c["items"][2]["review_rows"][0]["label"])
+        self.app.user("other")["view_dept_kpi"]=True
+        other=self.card(role="other")
+        self.assertNotIn("hr_controls",other)
+        self.assertNotIn("review_rows",str(other))
+        self.assertNotIn("Новый Тест",str(other))
+        row=next(r for r in c["items"][1]["review_rows"] if r["auto"] is False)
+        self.decide("hr_probation",row["kind"],row["ref"],1,role="other",expect=403)
+        self.decide("hr_probation",row["kind"],row["ref"],1)
+        self.assertEqual(self.card()["items"][1]["payout"],4000)
+        self.decide("hr_probation",row["kind"],row["ref"],None)
+        self.decide("hr_probation",row["kind"],row["ref"],True,exclude=True)
+        self.refresh()
+        self.assertEqual(self.card()["items"][1]["payout"],4000)
+        self.decide("hr_probation",row["kind"],row["ref"],False,exclude=True)
+        self.assertEqual(self.card()["items"][1]["payout"],2960)
+
+    def test_it_only_owner_creator_month_and_deadline_manual(self):
+        rows=[task(1,creator=8),task(2,created="2026-11-20")]
+        self.feed(rows,"19")
+        self.assertEqual(self.card()["items"][3]["pct"],0)
+        rows.extend([task(3,parent="1"),task(4,deadline="2026-12-08",closed="2026-12-10")])
+        self.feed(rows,"19")
+        self.assertEqual(self.card()["items"][3]["payout"],500)
+        rows.extend([task(5,deadline="2026-12-11"),task(6,closed="2026-12-20"),task(7,deadline=None)])
+        self.feed(rows,"19")
+        c=self.card()
+        self.assertEqual(c["items"][3]["payout"],1000)
+        self.assertEqual({r["ref"] for r in c["items"][3]["review_rows"]},{"3","4","5","6","7"})
+        self.assertEqual(c["hr_controls"]["automation"]["no_deadline"],1)
+        self.feed(rows,"19","2026-12-24T11:00:00")
+        self.assertEqual(self.card()["items"][3]["payout"],500)
+        manual=next(r for r in c["items"][3]["review_rows"] if r["ref"]=="7")
+        self.assertIsNone(manual["auto"])
+        self.decide("hr_automation",manual["kind"],"7",1)
+        self.assertEqual(self.card()["items"][3]["payout"],1000)
+        self.decide("hr_automation",manual["kind"],"7",True,exclude=True)
+        self.assertEqual(self.card()["items"][3]["payout"],500)
+        self.decide("hr_automation",manual["kind"],"7",False,exclude=True)
+        self.assertEqual(self.card()["items"][3]["payout"],1000)
+        self.decide("hr_automation",manual["kind"],"1",1,expect=400)
+
+    def test_staff_reviews_change_reference_counts_not_manually_awarded_points(self):
+        self.recruit()
+        now="2026-12-19T10:00:00"
+        self.db.execute("INSERT INTO sync_log(started,finished,status,message) VALUES (?,?,?,?)",
+                        (now, now, "ok", "Б24 → task_ledger"))
+        self.db.execute("""INSERT INTO task_ledger(id,uid,creator,title,status,created,deadline,closed,history)
+                        VALUES('123',15,1,'test','5','2026-12-01','2026-12-12','2026-12-10','[]')""")
+        self.save("discipline",7.5,10)
+        self.save("productivity",120,2)
+        prod,disc=self.card()["items"][2::2]
+        self.assertEqual(len(prod["review_rows"]),2)
+        self.assertEqual([r["ref"] for r in disc["review_rows"]],["123"])
+        ref=prod["review_rows"][0]["ref"]
+        self.decide("hr_productivity","productivity",ref,1,role="hr",expect=403)
+        self.decide("hr_productivity","productivity",ref,1)
+        self.decide("hr_discipline","assignment","123",0)
+        prod,disc=self.card()["items"][2::2]
+        self.assertEqual((prod["payout"],disc["payout"]),(1000,750))
+        self.assertEqual(disc["components"][1]["fact"],0)
+        self.assertTrue(any(x["label"]=="Согласовано приёмов" and x["value"]==1 for x in prod["extra"]))
+        self.decide("hr_discipline","assignment","123",True,exclude=True)
+        self.assertIsNone(self.card()["items"][4]["components"][1]["fact"])
+        self.decide("hr_discipline","assignment","123",False,exclude=True)
+        self.decide("hr_discipline","assignment","123",None)
+        self.assertEqual(self.card()["items"][4]["components"][1]["fact"],1)
+        self.assertNotIn("rows", source.report(self.db,self.config)["months"][-1]["tasks"])
+
+    def test_scoped_project_import_timezone_and_failed_refresh_hold_last_good_records(self):
+        from app import hr_projects
+        self.config["bitrix24"]={"webhook":"https://example.test/invalid/"}
+        failing=[]
+        def fetch(method, params, key):
+            self.assertEqual((method,key),("tasks.task.list","tasks"))
+            self.assertIn("DATE_START",params["select"])
+            self.assertNotIn("START_DATE_PLAN",params["select"])
+            group=params["filter"]["GROUP_ID"]
+            if group in failing:
+                raise RuntimeError("private-error")
+            base=dict(id="777",groupId=group,createdBy=15,responsibleId=12,status="2",
+                      title="Тест",createdDate="2026-11-30T23:15:00+03:00",
+                      deadline="2026-12-03T11:00:00+05:00",dateStart=None)
+            if group==15:
+                return [dict(base,dateStart="2026-12-01T22:30:00+03:00",createdBy=11)]
+            if group==19:
+                self.assertEqual(params["filter"]["CREATED_BY"],15)
+                return [base,dict(base,createdBy=99,id="123",title="Задача стороннего отдела")]
+            raise AssertionError(group)
+        with patch("app.marketing_source.Reader.list_all", side_effect=fetch):
+            self.assertTrue(hr_projects.refresh(self.db,self.config,self.app.rules))
+            observed,rows=hr_projects.read(self.db,"19")
+            self.assertEqual([x["id"] for x in rows],["777"])
+            self.assertEqual(rows[0]["created"],"2026-12-01T01:15:00")
+            self.assertEqual(hr_projects.read(self.db,"15")[1][0]["started"],"2026-12-02T00:30:00")
+            failing.append(19)
+            with patch("builtins.print") as log:
+                self.assertFalse(hr_projects.refresh(self.db,self.config,self.app.rules))
+            self.assertNotIn("private-error",str(log.call_args_list))
+            self.assertEqual(hr_projects.read(self.db,"19"),(observed,rows))
+        with self.db:
+            self.db.execute("UPDATE hr_project_feeds SET observed='2026-12-21T11:00:00'")
+        self.assertEqual(self.card("2026-11")["hr_controls"]["automation"]["plan"],0)
+        self.assertEqual(self.card()["hr_controls"]["automation"]["plan"],1)
+
+    def test_time_of_day_and_exact_termination_date(self):
+        limit="2026-12-21T11:00:00"
+        self.feed([task(1,deadline=limit),task(2,deadline=limit,closed=limit),
+                   task(3,deadline=limit,closed="2026-12-21T11:00:01")],"19",limit)
+        self.assertEqual(self.card()["hr_controls"]["automation"]["done"],2)
+        with self.db:
+            self.db.execute("UPDATE hr_project_feeds SET observed='2026-12-21T11:00:01' WHERE project='19'")
+        self.assertEqual(self.card()["hr_controls"]["automation"]["done"],1)
+        self.hires=[source.Hire("demo","1",date(2026,9,15),3),
+                    source.Hire("demo","2",date(2026,10,31),0)]
+        self.leave=[source.Leave("demo","1",date(2026,12,15),"excluded")]
+        self.refresh()
+        q=self.card()["hr_controls"]["quality"]
+        self.assertEqual((q["passed"],q["failed"],q["total"]),(1,0,1))
+        self.assertTrue(any(x["no_trial"] and x["outcome"] is None for x in q["rows"]))

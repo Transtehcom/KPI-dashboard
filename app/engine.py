@@ -414,9 +414,6 @@ class Engine:
     def calc_hr_productivity(self, employee, ctx, params):
         return hr_kpi.calculate(self, employee, ctx, "hr_productivity", params)
 
-    def calc_hr_turnover(self, employee, ctx, params):
-        return hr_kpi.calculate(self, employee, ctx, "hr_turnover", params)
-
     def calc_hr_automation(self, employee, ctx, params):
         return hr_kpi.calculate(self, employee, ctx, "hr_automation", params)
 
@@ -427,7 +424,9 @@ class Engine:
         # One consistent snapshot per calculation. Never look up other authors by name.
         if "marketing" not in ctx:
             from .marketing import read_snapshot
+            from .marketing_review import apply
             ctx["marketing"] = read_snapshot(self.con, self.config, employee["login"], ctx["month"])
+            ctx["marketing_reviews"] = apply(self.con, self.config, employee["login"], ctx["month"], ctx["marketing"])
         snapshot = ctx["marketing"]
         return snapshot["items"].get(code) if snapshot else None
 
@@ -467,7 +466,8 @@ class Engine:
         if queue and (queue["overdue"] or (queue["recent"] and not queue["unknown"])):
             overdue = len(queue["overdue"])
         return {"components": [comp("Просрочено вне отдела продаж", overdue, params["target"],
-                                    op="<=", source=SRC_B24)]}
+                                    op="<=", source=SRC_B24)],
+                "review_rows": ctx["marketing_reviews"].get("marketing_inbound", [])}
 
     def _marketing_review(self, employee, ctx, params, code):
         from .marketing import author
@@ -477,7 +477,9 @@ class Engine:
                       employee["login"], ctx["month"], code) if can_score else []
         score = rows[0] if rows else {"score": None, "comment": ""}
         value = score["score"] / 100 if score["score"] is not None else None
-        result = {"components": [comp(CRITERIA_TITLES[code], value, params["target"], "%",
+        self._marketing_facts(employee, ctx, code)
+        result = {"review_rows": ctx["marketing_reviews"].get(code, []),
+                  "components": [comp(CRITERIA_TITLES[code], value, params["target"], "%",
                                        source=SRC_MAN if can_score else SRC_B24)]}
         if can_score:
             result["manual"] = {"period": "month", "month": ctx["month"], "criteria": [code],
@@ -499,7 +501,8 @@ class Engine:
     def calc_marketing_discipline(self, employee, ctx, params):
         tasks = self._marketing_facts(employee, ctx, "marketing_discipline")
         rate = tasks["ontime"] / tasks["due"] if tasks and tasks["due"] else None
-        return {"components": [comp("Задачи, закрытые в срок", rate, params["target"], "%", source=SRC_B24)]}
+        return {"components": [comp("Задачи, закрытые в срок", rate, params["target"], "%", source=SRC_B24)],
+                "review_rows": ctx["marketing_reviews"].get("marketing_discipline", [])}
 
     def calc_logistics_delivery(self, e, ctx, p):
         from .supply_delivery import delivery_deviation
@@ -1947,8 +1950,8 @@ class Engine:
                 alerts.append({"login": e["login"], "name": e["name"], "level": "warning", "text": w})
             for i in r["items"]:
                 if i["status"] == "awaiting":
-                    reason = {"hr_vacancy_time":"заполните даты утверждения кандидатур",
-                              "hr_automation":"выберите проект автоматизации Б24"}.get(
+                    reason = {"hr_vacancy_time":"проверьте привязки задач подбора к приёмам",
+                              "hr_automation":"проверьте задачи автоматизации"}.get(
                                   i["code"], "нет оценки руководителя за месяц")
                     alerts.append({"login": e["login"], "name": e["name"], "level": "info",
                                    "text": f"KPI {i['n']} «{i['title']}»: {reason}"})

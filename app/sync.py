@@ -95,6 +95,14 @@ def _run_once(con, config, force_demo):
 
             if config.get("bitrix24", {}).get("webhook") and "ВАШ-ПОРТАЛ" not in config["bitrix24"]["webhook"]:
                 b24 = Bitrix24(config["bitrix24"], log=log.append)
+                if hr_trial.enabled(config):
+                    from . import hr_projects
+                    try:
+                        refreshed=hr_projects.refresh(con,config,rules)
+                    except Exception:
+                        refreshed=False
+                    log.append("Б24 · проекты HR обновлены" if refreshed else
+                               "Б24 · часть проектов HR не обновлена, сохранены предыдущие данные")
                 by_uid = {int(e["b24_user_id"]): e["login"] for e in emps if e.get("b24_user_id")}
                 # воронки и данные для KPI выгружаются независимо: ошибка в одном не мешает обновить другое
                 try:
@@ -366,14 +374,6 @@ def _run_once(con, config, force_demo):
             except Exception:
                 con.rollback()
                 raise
-    if status == "ok" and not force_demo and hr_trial.enabled(config) and any("task_ledger" in line for line in log):
-        # Persist only the count projection of the ledger already collected above.
-        try:
-            from . import hr_automation, hr_kpi
-            with db_lock(), con:
-                hr_automation.store_recent(con, config, hr_kpi.owner(config))
-        except Exception as exc:
-            print("Не удалось сохранить итоги проекта HR", type(exc).__name__, flush=True)
     return {"status": status, "message": "\n".join(log), "finished": finished}
 
 

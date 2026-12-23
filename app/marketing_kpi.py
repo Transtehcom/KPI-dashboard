@@ -55,7 +55,7 @@ def backlog(pending, day, cfg):
     """Snapshot count, not the share of correctly handled leads received during the month."""
     asof = dt.date.fromisoformat(day[:10])
     skip_ids = excluded_owners(cfg)
-    result = dict(asof=day, total=0, sales=0, excluded=0, unknown=0, recent=0, overdue=[])
+    result = dict(asof=day, total=0, sales=0, excluded=0, unknown=0, recent=0, overdue=[], rows=[])
     for record in pending:
         if norm(record.get("stage")) != "не обработан":
             continue
@@ -71,9 +71,11 @@ def backlog(pending, day, cfg):
             result["unknown"] += 1
         else:
             days = common.business_days_between(created, asof, cfg.get("holidays"), cfg.get("workdays"))
+            current = dict(id=str(record["id"]).removeprefix("lead"),
+                           created=created.isoformat(), department=department, days=days)
+            result["rows"].append(current)
             if days > 2:
-                result["overdue"].append(dict(id=str(record["id"]).removeprefix("lead"),
-                                              created=created.isoformat(), department=department, days=days))
+                result["overdue"].append(current)
             else:
                 result["recent"] += 1
     result["overdue"].sort(key=lambda r:r["created"])
@@ -241,7 +243,7 @@ def build(con, cfg, person, month, evidence, people):
     if queue is not None:
         if cfg.get("marketing",{}).get("processed_leads") is True:
             queue["processed"]=processed_leads(v.get("processed"),uid,month,cfg)
-        for record in queue["overdue"]:
+        for record in queue.get("rows", queue["overdue"]):
             record["url"]=object_url(cfg,"lead",record["id"])
     data["items"]["marketing_inbound"]=queue
     # Current CRM cards do not establish the previous month's audit. Always date this separately.
@@ -257,6 +259,7 @@ def build(con, cfg, person, month, evidence, people):
     tasks=_tasks(v,uid,month,end,cfg)
     groups=tasks["groups"]
     data["items"]["marketing_crm"]=dict(audit=v["companies"]["summary"],audit_date=asof,
+        client_ids=[str(k) for k,c in companies.items() if c["client"]],
         issues=review,instructions=groups["instructions"],crm=groups["crm"],unknown=tasks["unknown"])
     data["items"]["marketing_materials"]=dict(groups["materials"],unknown=tasks["unknown"])
     data["items"]["marketing_discipline"]=tasks["all"]

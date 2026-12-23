@@ -18,10 +18,12 @@ LEAVE = "Document_Увольнение"
 HISTORY = "InformationRegister_КадроваяИсторияСотрудников_RecordType"
 GROUNDS = "Catalog_ОснованияУвольнения"
 POSITIONS = "Catalog_Должности"
+STAFF = "Catalog_Сотрудники"
 PROJECTIONS = {
     HISTORY: "Period,Active,Сотрудник_Key,Организация_Key,ВидСобытия",
     GROUNDS: "Ref_Key,ТекстОснования",
     POSITIONS: "Ref_Key,Description",
+    STAFF: "Ref_Key,Description",
 }
 for document, columns in (
     (HIRE, "Сотрудник_Key,ДатаПриема,ДлительностьИспытательногоСрока,Должность_Key"),
@@ -73,7 +75,7 @@ class Reader:
     def rows(self, entity, where):
         fields = PROJECTIONS[entity]
         order = ("Period,Сотрудник_Key,LineNumber" if entity == HISTORY else
-                 "Ref_Key,LineNumber" if entity.endswith("_Сотрудники") else "Ref_Key")
+                 "Ref_Key,LineNumber" if entity.endswith("Списком_Сотрудники") else "Ref_Key")
         output = []
         last_page = None
         for _ in range(40):
@@ -180,17 +182,19 @@ def fetch(reader, months, today):
     hires = []
     appointments = list(_orders(reader, HIRE, "ДатаПриема", start, stop))
     position_ids = {row["Должность_Key"] for _,_,day,row in appointments
-                    if months[0] <= day.isoformat()[:7] <= months[-1] and row.get("Должность_Key")
+                    if row.get("Должность_Key")
                     and row["Должность_Key"].strip("0-")}
     positions = {_guid(r["Ref_Key"]): str(r.get("Description") or "").strip()[:200]
                  for r in _refs(reader, POSITIONS, position_ids)}
+    names={_guid(r["Ref_Key"]): str(r.get("Description") or "").strip()[:180]
+           for r in _refs(reader,STAFF,{person for _,person,_,_ in appointments})}
     for org, person, day, row in appointments:
         raw = row["ДлительностьИспытательногоСрока"]
         duration = float(raw) if raw is not None else None
         if duration is not None and (not math.isfinite(duration) or duration<0):
             raise ValueError("Invalid duration")
         position = positions.get(str(row.get("Должность_Key") or "").lower(), "")
-        hires.append(Hire(org, person, day, duration, position))
+        hires.append(Hire(org, person, day, duration, position,names.get(person,"")))
 
     orders = list(_orders(reader, LEAVE, "ДатаУвольнения", start, stop))
     # Resolve only the standard directory. Never load a personal statement or a free-text reason.

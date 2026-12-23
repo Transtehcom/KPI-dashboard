@@ -139,7 +139,7 @@ class Dashboard(unittest.TestCase):
         bootstrap = self.app.bootstrap(self.app.user("admin"))
         self.assertIsNone(bootstrap["hr_login"])
         self.assertEqual([i["code"] for i in bootstrap["positions"]["hr"]["items"]],
-                         ["hr_vacancy_time","hr_probation","hr_productivity","hr_turnover",
+                         ["hr_vacancy_time","hr_probation","hr_productivity",
                           "hr_automation","hr_discipline"])
         self.assertIsNone(self.app.bootstrap(self.app.user("member"))["hr_login"])
         self.fresh()

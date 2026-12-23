@@ -1275,6 +1275,13 @@ class Handler(BaseHTTPRequestHandler):
                             and (is_mgr or login == me["login"])):
                         result["hr_controls"] = hr_kpi.controls(app.engine, app.engine.employee(login), month,
                                                                 manager=is_mgr)
+                        hires = (result["hr_controls"].get("hiring") or {}).get("rows", [])
+                        names = {h["event"]: h["name"] for h in hires if h.get("name")}
+                        for item in result["items"]:
+                            if item["code"] == "hr_productivity":
+                                for row in item.get("review_rows", []):
+                                    if row["ref"] in names:
+                                        row["label"] = names[row["ref"]] + " · " + row["label"]
                     if result.get("position") == "hr" and not is_mgr:
                         if login != me["login"]:
                             result.pop("hr_summary", None)
@@ -1283,6 +1290,7 @@ class Handler(BaseHTTPRequestHandler):
                             if login != me["login"]:
                                 item.pop("extra", None)
                                 item.pop("hr_note", None)
+                                item.pop("review_rows", None)
                     if result.get("position") == "marketing":
                         if is_mgr or login == me["login"]:
                             evidence = marketing.read_snapshot(app.con, app.config, login, month)
@@ -1293,6 +1301,8 @@ class Handler(BaseHTTPRequestHandler):
                                     app.con, app.config, login,
                                     before=app.rules["positions"]["marketing"].get("active_from"))
                             elif evidence and not result["absent"]:
+                                from . import marketing_review
+                                marketing_review.apply(app.con, app.config, login, month, evidence)
                                 result["marketing_evidence"] = {k: v for k, v in evidence.items()
                                                                 if k in ("month", "asof", "cutoff", "items")}
                         else:

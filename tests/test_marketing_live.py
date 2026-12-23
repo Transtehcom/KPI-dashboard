@@ -66,6 +66,62 @@ class LiveMarketingTest(unittest.TestCase):
         self.request(who, dict(emp="test",month=self.month,code=code,kind="leads",ref=ref,value=value),
                      endpoint, status)
 
+    def test_record_controls_for_inbound_crm_materials_and_discipline(self):
+        def set_row(code,kind,ref,value,remove=False,who="boss",status=200):
+            self.request(who,dict(emp="test",month=self.month,code="marketing_"+code,
+                                  kind=kind,ref=ref,value=value),
+                         "/api/kpi-exclusion" if remove else "/api/kpi-decision",status)
+        def group():
+            return dict(total=3,due=2,ontime=1,late=1,open=0,future=1,
+                        rows=[dict(id=str(n),status=status,brief=False)
+                              for n,status in enumerate(("ok","late","future"),1)])
+        self.items["marketing_inbound"].update(
+            recent=1,rows=[dict(id="33",days=3),dict(id="34",days=4),dict(id="35",days=1)],
+            processed=dict(total=2,converted=[dict(id="36")],rejected=[dict(id="37")],unknown=0))
+        self.items["marketing_crm"].update(client_ids=["555","666"],audit={"total":2},
+                                           instructions=group(),crm=group())
+        self.items["marketing_materials"]=group()
+        self.items["marketing_discipline"]=group()
+        self.update()
+        self.score("marketing_crm",80)
+        self.score("marketing_materials",70)
+        card=self.request()
+        inbound,crm,materials,disc=card["items"][2:]
+        self.assertEqual([len(x["review_rows"]) for x in (inbound,crm,materials,disc)],[5,8,3,3])
+        self.assertEqual(inbound["payout"],0)
+        set_row("inbound","incoming","33",1,who="test",status=403)
+        set_row("inbound","incoming","33",1)
+        set_row("inbound","incoming","34",True,remove=True)
+        set_row("inbound","converted","36",0)
+        set_row("inbound","rejected","37",True,remove=True)
+        set_row("crm","company","555",1)
+        set_row("crm","company","666",True,remove=True)
+        set_row("crm","instructions","2",1)
+        set_row("crm","crm","1",False,remove=True)
+        set_row("materials","materials","1",0)
+        set_row("discipline","discipline","2",1)
+        set_row("discipline","discipline","404",1,status=400)
+        self.update()
+        reviewed=self.request()
+        q,c,m,d=reviewed["items"][2:]
+        self.assertEqual(q["payout"],1500)
+        self.assertEqual(c["payout"],crm["payout"])
+        self.assertEqual(m["payout"],materials["payout"])
+        self.assertEqual(d["pct"],1)
+        details=reviewed["marketing_evidence"]["items"]
+        self.assertEqual(details["marketing_inbound"]["processed"]["total"],0)
+        self.assertEqual(details["marketing_crm"]["audit"]["total"],1)
+        self.assertEqual(details["marketing_crm"]["issues"],[])
+        self.assertEqual(details["marketing_crm"]["instructions"]["ontime"],2)
+        self.assertEqual(details["marketing_crm"]["crm"]["ontime"],1)
+        self.assertEqual(details["marketing_materials"]["ontime"],0)
+        self.assertEqual(details["marketing_discipline"]["due"],2)
+        set_row("inbound","incoming","34",False,remove=True)
+        set_row("discipline","discipline","2",None)
+        q,c,m,d=self.request()["items"][2:]
+        self.assertEqual(q["payout"],0)
+        self.assertEqual(d["pct"],disc["pct"])
+
     def test_scored_month_matches_all_surfaces(self):
         card = self.request()
         self.assertFalse(card["draft"])

@@ -17,13 +17,14 @@ class DraftProfileTest(unittest.TestCase):
             dict(login="seller", name="Продажи", role="employee", position="pm", department="ОП")]}
         app.engine = Engine(app.con, app.rules, app.config)
 
-    def test_hr_regulation_has_six_paid_items_only_from_the_effective_month(self):
+    def test_hr_regulation_has_five_paid_items_only_from_the_effective_month(self):
         app = self.app
         profile = app.rules["positions"]["hr"]
         self.assertFalse(profile["draft"])
         self.assertEqual((profile["salary"],profile["kpi_bonus"]),(100000,10000))
-        self.assertEqual([round(x["weight"]*100) for x in profile["items"]],[20,20,20,20,10,10])
-        self.assertEqual(len({x["code"] for x in profile["items"]}),6)
+        self.assertEqual([round(x["weight"]*100) for x in profile["items"]],[20,40,20,10,10])
+        self.assertEqual(len({x["code"] for x in profile["items"]}),5)
+        self.assertEqual([x["n"] for x in profile["items"]],list(range(1,6)))
         self.assertTrue(all(i["description"] and not i.get("draft_notes") for i in profile["items"]))
         self.assertNotIn("hr",{p["key"] for p in employees.listing(app.con,app.rules)["positions"] if p['draft']})
         self.assertIn("hr",app.bootstrap(app.user("boss"))["positions"])

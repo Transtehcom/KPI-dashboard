@@ -265,12 +265,12 @@ export function liveCard(d) { return marketingCard(d, true); }
 
 function marketingCard(d, live) {
   const snapshot = live ? d.marketing_evidence : d.marketing_trial;
-  const fields={name:'наименование',company_type:'тип компании',source:'источник',website:'сайт',contacts:'контакты',industry:'отрасль',region:'регион',inn:'ИНН',format:'формат названия',duplicate:'возможный дубль'};
+  const fields={manual:'отклонено руководителем',name:'наименование',company_type:'тип компании',source:'источник',website:'сайт',contacts:'контакты',industry:'отрасль',region:'регион',inn:'ИНН',format:'формат названия',duplicate:'возможный дубль'};
   const reasons={non_target:'Лид закрыт как «Не целевой»',conflict:'К лиду привязаны разные компании',no_link:'К лиду не привязана компания',unavailable:'Компания недоступна',
     unknown_date:'Неизвестна дата создания компании',after:'Компания создана позже лида',old:'Компания создана более чем за пять суток до лида',field_issues:'Замечания к карточке компании',
     review:live?'Засчитан автоматически':'Прошёл проверку',outside:'Комментарий автора оставлен в другом месяце',no_note:'В лиде нет комментария автора',
     repeat:'Эта компания уже учтена по другому лиду',project_repeat:'По компании уже есть проект. Нужна проверка руководителя'};
-  const states={ok:'В срок',late:'С опозданием',open:'Не закрыта',future:'Срок впереди'};
+  const states={declined:'Не согласована',ok:'В срок',late:'С опозданием',open:'Не закрыта',future:'Срок впереди'};
   const crmNote=v=>v.audit.total==null?'Не удалось определить тип «Клиент» в Битрикс24. Проверка карточек временно недоступна.':
     'Проверены только клиенты на '+date(v.audit_date)+'. У филиалов пропускаем проверку формата названия. Замечания показаны для справки.';
   const namesOf=values=>(values||[]).map(k=>fields[k]||k).join(', ');
@@ -398,8 +398,8 @@ function marketingCard(d, live) {
         if(v.processed)marketingNote+=' Обработанные лиды считаются по последнему переводу в конечную стадию самим маркетологом. На премию этот счётчик не влияет.';
         if(v.processed===null)marketingNote+=' Данные об авторе перехода на конечную стадию недоступны.';
       }
-      if (item.code==='marketing_crm') marketingNote=crmNote(v);
-      if (item.code==='marketing_materials') marketingNote='При приёмке 90% плана и выше начисляется вся сумма за этот KPI.';
+      if (item.code==='marketing_crm') marketingNote=crmNote(v)+' Согласование карточек и задач меняет справочные показатели. Для выплаты используется оценка руководителя.';
+      if (item.code==='marketing_materials') marketingNote='Выплату определяет оценка руководителя. При приёмке 90% плана и выше начисляется вся сумма. Согласование отдельных задач показано справочно.';
       if (item.code==='marketing_discipline') marketingNote='В срок закрыто '+v.ontime+' из '+v.due+' задач. Будущие сроки исключены.';
       return {...item, extra, details, marketingNote};
     }
