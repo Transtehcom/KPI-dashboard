@@ -13,7 +13,7 @@ def department_key(value):
     return 'ОЛ' if value in LOGISTICS_ALIASES else value or ''
 
 ENDPOINTS = {path: section for section, paths in {
-    'kpi': ('employee', 'employee-trend', 'kpi-records', 'hr-hire-link', 'hr-project'),
+    'kpi': ('employee', 'employee-trend', 'kpi-records', 'hr-hire-link', 'hr-project', 'hr-adaptation'),
     'funnel': ('funnel', 'call-funnel', 'calendar'),
     'calls': ('calls', 'call-audio', 'call-transcript', 'call-feedback'),
     'metrics': ('metrics', 'operations'),

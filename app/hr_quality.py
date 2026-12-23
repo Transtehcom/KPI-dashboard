@@ -60,6 +60,7 @@ def snapshots(months,asof,hires,exits,config):
         if at<first:
             continue
         rows=[]
+        adaptation_only=[]
         for h,e in periods:
             if h.day>at:
                 continue
@@ -70,6 +71,11 @@ def snapshots(months,asof,hires,exits,config):
             outcome=left if failed else due
             decided=bool(outcome and first<=outcome<=at)
             if not (active or decided or first<=h.day<=at):
+                # Longer trials still need the adaptation deadline month. Keep the two rosters separate.
+                if (due and first<=shift(h.day,3)<=at and (not left or left>=first)):
+                    adaptation_only.append(dict(event=event_key(h),name=h.name or "",position=h.position,
+                       hire=h.day.isoformat(),end=due.isoformat(),no_trial=False,
+                       left=left.isoformat() if left else None))
                 continue
             rows.append(dict(event=event_key(h),name=h.name or "",position=h.position,
                 hire=h.day.isoformat(),end=due.isoformat() if due else None,
@@ -79,7 +85,8 @@ def snapshots(months,asof,hires,exits,config):
                 remaining=max(0,(due-at).days) if due and not left else None,
                 active=active,outcome=(not failed) if decided else None,
                 result_on=outcome.isoformat() if decided else None))
-        result[month]=dict(at=at.isoformat(),rows=sorted(rows,key=lambda r:(r["hire"],r["event"])))
+        result[month]=dict(at=at.isoformat(),observed=asof.isoformat(),adaptation_only=adaptation_only,
+                           rows=sorted(rows,key=lambda r:(r["hire"],r["event"])))
     return result
 
 

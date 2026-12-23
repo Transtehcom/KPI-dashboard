@@ -3,13 +3,12 @@ from datetime import datetime, timezone
 import json
 import math
 
-from . import hr_hiring, hr_projects, hr_quality, hr_trial as source
-from .common import db_lock, month_add
+from . import hr_adaptation, hr_hiring, hr_projects, hr_quality, hr_trial as source
+from .common import db_lock
 from .crm_links import object_url
 
 # The saved pair is the source numerator and denominator, never a precomputed payout.
 INPUTS = {
-    "hr_productivity": ("Сумма рабочих дней", "Вышли на норму"),
     "hr_discipline": ("Баллов набрано", "Максимум баллов"),
 }
 
@@ -117,14 +116,6 @@ def _ratio(value):
     return value["numerator"] / value["denominator"] if value else None
 
 
-def _previous_days(engine, employee, month):
-    prev = month_add(month, -1)
-    row = engine.con.execute("""SELECT numerator, denominator FROM hr_kpi_inputs
-        WHERE emp=? AND uid=? AND month=? AND code='hr_productivity'""",
-        (employee["login"],employee["b24_user_id"],prev)).fetchone()
-    return row[0]/row[1] if row else None
-
-
 def _review_assignments(engine, employee, ctx, tasks, result):
     if "rows" not in tasks:
         return tasks  # Earlier archives have totals only.
@@ -187,24 +178,24 @@ def calculate(engine, employee, ctx, code, params):
                 elif not stats["counted"]:
                     result.update(hr_state="nodata",hr_note="Все приёмы исключены из расчёта.")
     elif code == "hr_productivity":
-        components.append(comp("До выхода на норму", fact, target, "дн", op="<=", source=SRC_MAN))
-        if snap["editable"]:
-            review = engine._record_review(employee, ctx, code, "productivity")
-            hires = engine.con.execute("""SELECT event, position FROM hr_hires WHERE substr(hired_on,1,7)=?
-                                          ORDER BY hired_on, event""", (ctx["month"],))
-            agreed = 0
-            for i, (event, position) in enumerate(hires, 1):
-                agreed += int(bool(review.apply(event, f"Приём № {i} · {position or 'Должность не указана'}", None)))
-            if review.rows:
-                result["review_rows"] = review.rows
-                extra.append(_extra("Приёмов для проверки", review.included_count))
-                extra.append(_extra("Согласовано приёмов", agreed))
-            previous = _previous_days(engine,employee,ctx["month"])
-            extra.append(_extra("Среднее за прошлый месяц, раб. дн.",previous))
-            if previous is not None and fact is not None:
-                extra.append(_extra("Изменение, раб. дн.",round(fact-previous,2)))
-            if not saved:
-                result["hr_note"] = "Учитываются сотрудники, которые вышли на норму в этом месяце."
+        adaptation=hr_adaptation.report(engine.con,employee,ctx["month"]) if snap["editable"] and row else None
+        ratio=None
+        if adaptation:
+            result["review_rows"]=adaptation["review_rows"]
+            extra.extend(_extra(label,adaptation[key]) for key,label in (
+                ("plan","В плане на месяц"), ("passed","Прошли адаптацию"),
+                ("pending","Продолжают адаптацию"), ("expired","Без отметки к концу срока"),
+                ("dismissed","Уволены без адаптации")))
+            if adaptation["plan"]:
+                ratio=adaptation["passed"]/adaptation["plan"]
+            elif not snap["summary"].get("error") and not row.get("unknown_trial"):
+                ratio=1.0
+                result["hr_note"]="На этот месяц нет сотрудников на адаптации. KPI выполнен полностью."
+            else:
+                result.update(hr_state="nodata",hr_note="Проверьте данные об испытательных сроках в ЗУП.")
+        elif snap["editable"]:
+            result.update(hr_state="nodata",hr_note="Ждём сведения об испытательных сроках из ЗУП.")
+        components.append(comp("Прошли адаптацию из плана месяца",ratio,target,"%",source="1С ЗУП + отметки HR"))
     elif code == "hr_probation":
         quality=hr_quality.report(engine.con,employee,ctx["month"]) if snap["editable"] else None
         total=quality["total"] if quality else 0
@@ -277,6 +268,7 @@ def controls(engine, employee, month, *, manager):
     result={"hiring":hr_hiring.report(engine.con,employee,month,snapshot["data"].get("hired"),
                                         details=True,config=engine.config,params=hiring),
             "quality":hr_quality.report(engine.con,employee,month,details=True),
+            "adaptation":hr_adaptation.report(engine.con,employee,month,details=True),
             "automation":hr_projects.automation(engine.con,engine.config,employee,month,
                          hr_projects.definition(engine.rules,"hr_automation"),details=True)}
     # Each review is already part of its KPI. Do not send duplicate lists.

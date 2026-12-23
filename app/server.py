@@ -1279,13 +1279,13 @@ class Handler(BaseHTTPRequestHandler):
                             and (is_mgr or login == me["login"])):
                         result["hr_controls"] = hr_kpi.controls(app.engine, app.engine.employee(login), month,
                                                                 manager=is_mgr)
-                        hires = (result["hr_controls"].get("hiring") or {}).get("rows", [])
-                        names = {h["event"]: h["name"] for h in hires if h.get("name")}
+                        adaptation = result["hr_controls"].get("adaptation") or {}
+                        names = {p["event"]:p["name"] for p in adaptation.get("rows",[]) if p.get("name")}
                         for item in result["items"]:
                             if item["code"] == "hr_productivity":
                                 for row in item.get("review_rows", []):
                                     if row["ref"] in names:
-                                        row["label"] = names[row["ref"]] + " · " + row["label"]
+                                        row["label"] = names[row["ref"]]
                     if result.get("position") == "hr" and not is_mgr:
                         if login != me["login"]:
                             result.pop("hr_summary", None)
@@ -1424,7 +1424,7 @@ class Handler(BaseHTTPRequestHandler):
                         return JsonResponse({"feedback": call_feedback.save(app.con, row["id"], me["login"], b)})
                     except ValueError as e:
                         raise BadRequest(str(e))
-                if path in ("/api/hr-hire-link", "/api/hr-project"):
+                if path in ("/api/hr-hire-link", "/api/hr-project", "/api/hr-adaptation"):
                     if method != "POST":
                         return JsonResponse({"error": "Метод недоступен"}, 405)
                     project = path == "/api/hr-project"
@@ -1432,8 +1432,12 @@ class Handler(BaseHTTPRequestHandler):
                         return JsonResponse({"error": "Нет доступа к настройкам KPI HR"}, 403)
                     emp, period = self.employee_param(b.get("emp")), self.month_param(b.get("month"))
                     try:
-                        hr_kpi.save_source(app.engine, app.engine.employee(emp), period, b,
-                                           me["login"], project=project)
+                        if path == "/api/hr-adaptation":
+                            from . import hr_adaptation
+                            hr_adaptation.save(app.engine, app.engine.employee(emp), period, b, me["login"])
+                        else:
+                            hr_kpi.save_source(app.engine, app.engine.employee(emp), period, b,
+                                               me["login"], project=project)
                     except (ValueError,TypeError) as exc:
                         raise BadRequest(str(exc)) from None
                     return JsonResponse({"ok": True})
@@ -1479,8 +1483,13 @@ class Handler(BaseHTTPRequestHandler):
                     if not employee or employee.get("position") not in app.rules["positions"]:
                         raise BadRequest("Сотруднику не назначен KPI")
                     item = next((row for row in app.engine.compute(emp, month)["items"] if row["code"] == code), {})
-                    if not any(row["kind"] == kind and str(row["ref"]) == ref for row in item.get("review_rows", [])):
+                    record = next((row for row in item.get("review_rows", [])
+                                   if row["kind"] == kind and str(row["ref"]) == ref), None)
+                    if record is None:
                         raise BadRequest("Запись не входит в этот KPI сотрудника за выбранный месяц")
+                    if (code == "hr_productivity" and path == "/api/kpi-decision"
+                            and b["value"] == 1 and not record.get("dated")):
+                        raise BadRequest("Сначала укажите и сохраните дату прохождения адаптации.")
                     try:
                         with app.con:
                             write = manual.set_kpi_decision if path == "/api/kpi-decision" else manual.set_kpi_exclusion

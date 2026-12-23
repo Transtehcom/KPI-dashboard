@@ -25,7 +25,7 @@ const summary=ctx.hrSummary(data);
 for (const part of ["1С ЗУП","Б24","50%","2000 ₽"]) assert.ok(summary.includes(part),part);
 assert.ok(!summary.includes("Пробный"));
 assert.match(ctx.hrSummary({...data,outside_fund:true}),/не входит в итог команды/);
-const item={code:"hr_productivity",hr_input:{labels:["Сумма рабочих дней","Вышли на норму"],numerator:0,denominator:4,
+const item={code:"hr_discipline",hr_input:{labels:["Баллов набрано","Максимум баллов"],numerator:0,denominator:4,
     comment:"<script>",fixed:false,revision:"revision"}};
 const form=ctx.hrInputForm(data,item);
 assert.doesNotMatch(form,/readonly/);
@@ -151,3 +151,48 @@ assert.equal(ctx.hrSourceControls({hr_controls:{hiring:{rows:[],open_searches:{r
 ctx.PREVIEW={};
 assert.equal(ctx.hrSourceControls(noHires,hireItem),"");
 console.log("Vacancies before candidate and payroll separation OK");
+
+ctx.PREVIEW=null;
+const track={event:"demo",name:"<Новый сотрудник>",position:"Тест",hire:"2026-10-05",
+  deadline:"2027-01-05",limit:"2026-12-20",remaining:16,state:"pending",revision:""};
+const pCard={hr_controls:{adaptation:{plan:4,passed:1,pending:1,expired:1,dismissed:1,
+  at:"2026-12-20",previous:[],rows:[track,{...track,event:"expired",state:"expired",name:"Завершён срок"},
+    {...track,event:"left",state:"dismissed",name:"Уволен",left:"2026-12-18"},
+    {...track,event:"passed",state:"passed",passed_on:"2026-12-17",name:"Завершил"}]}}};
+const pItem={code:"hr_productivity",review_rows:[
+  {ref:"demo",label:"Тест",kind:"productivity",auto:null,value:null,dated:false}]};
+for (const role of ["manager","employee"]) {
+  state.boot.me.role=role;
+  const html=ctx.hrSourceControls(pCard,pItem);
+  for(const label of ["&lt;Новый сотрудник>","Адаптация не отмечена","Уволен","Дата прохождения",
+                      "05.10.2026","05.01.2027",'min="2026-10-05"','max="2026-12-20"',
+                      'value="2026-12-17"',"Сохранить даты адаптации"])
+    assert.ok(html.includes(label),label);
+  assert.doesNotMatch(html,/<Новый сотрудник>|Сумма рабочих дней/);
+  assert.equal(html.includes("data-review-kind="),role==="manager");
+}
+assert.equal(ctx.kpiReviewList("hr",pItem),"");
+assert.equal(ctx.hrSourceControls({},pItem),"");
+assert.ok(app.includes('api("/api/hr-adaptation"'));
+assert.match(ctx.hrSourceControls({hr_controls:{adaptation:{rows:[],previous:[],plan:0}}},pItem),/никого|нет сотрудников|план пуст/i);
+assert.ok(!profile.items[2].description.includes("30 рабочих дней"));
+assert.equal(profile.items[2].params.target,1);
+ctx.PREVIEW={};
+assert.equal(ctx.hrSourceControls(pCard,pItem),"");
+console.log("Monthly HR adaptation roster, deadlines and editing access verified");
+
+assert.ok(hiring.includes('id="hr-hire-e"'));
+assert.ok(withBoth.includes('id="hr-search-101"'));
+ctx.PREVIEW=null;
+const roster=ctx.hrSourceControls(pCard,pItem);
+assert.ok(roster.includes('id="hr-adaptation-demo"'));
+const submitted=[];
+ctx.DashboardUI={saved:(field,value,checked)=>submitted.push([field.name,value,checked])};
+ctx.hrCommitted({querySelectorAll:()=>[{name:"passed",value:"2026-10-25",checked:false},
+                                       {name:"confirm",value:"on",checked:true}]});
+assert.deepEqual(submitted,[["passed","2026-10-25",false],["confirm","on",true]]);
+for(const endpoint of ["hr-adaptation","hr-hire-link","hr-input"]){
+  const block=app.slice(app.indexOf('await api("/api/'+endpoint+'"'));
+  assert.ok(block.includes("hrCommitted(form)") && block.indexOf("hrCommitted(form)")<block.indexOf("refreshKpi(d)"),endpoint);
+}
+console.log("HR date restoration cannot move a submitted date to another employee");

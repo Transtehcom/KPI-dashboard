@@ -120,7 +120,7 @@ class UpdatedHR(unittest.TestCase):
         self.assertNotIn("Пример",str(self.api("/api/overview")))
         self.assertNotIn("Новый Тест",str(self.app.engine.compute("hr","2026-12")))
         self.assertNotIn("Пример",str(self.api("/api/hr-trial")))
-        self.assertIn("Новый Тест", c["items"][2]["review_rows"][0]["label"])
+        self.assertIn("Новый Тест",[r["label"] for r in c["items"][2]["review_rows"]])
         self.app.user("other")["view_dept_kpi"]=True
         other=self.card(role="other")
         self.assertNotIn("hr_controls",other)
@@ -170,7 +170,10 @@ class UpdatedHR(unittest.TestCase):
         self.db.execute("""INSERT INTO task_ledger(id,uid,creator,title,status,created,deadline,closed,history)
                         VALUES('123',15,1,'test','5','2026-12-01','2026-12-12','2026-12-10','[]')""")
         self.save("discipline",7.5,10)
-        self.save("productivity",120,2)
+        self.save("productivity",120,2,expect=400)
+        row=self.card()["hr_controls"]["adaptation"]["rows"][0]
+        self.api("/api/hr-adaptation","hr",data=dict(emp="hr",month="2026-12",changes=[
+            dict(event=row["event"],revision="",passed_on="2026-12-17")]))
         prod,disc=self.card()["items"][2::2]
         self.assertEqual(len(prod["review_rows"]),2)
         self.assertEqual([r["ref"] for r in disc["review_rows"]],["123"])
@@ -181,7 +184,7 @@ class UpdatedHR(unittest.TestCase):
         prod,disc=self.card()["items"][2::2]
         self.assertEqual((prod["payout"],disc["payout"]),(1000,750))
         self.assertEqual(disc["components"][1]["fact"],0)
-        self.assertTrue(any(x["label"]=="Согласовано приёмов" and x["value"]==1 for x in prod["extra"]))
+        self.assertTrue(any(x["label"]=="Прошли адаптацию" and x["value"]==1 for x in prod["extra"]))
         self.decide("hr_discipline","assignment","123",True,exclude=True)
         self.assertIsNone(self.card()["items"][4]["components"][1]["fact"])
         self.decide("hr_discipline","assignment","123",False,exclude=True)

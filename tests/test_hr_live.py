@@ -77,7 +77,10 @@ class HRLive(unittest.TestCase):
         # Totals entered under the former HR 1 and 5 rules must not bypass either new source.
         self.save("vacancy_time",56,2,expect=400)
         self.save("automation",1,2,expect=400)
-        self.save("productivity",120,2)
+        self.save("productivity",120,2,expect=400)
+        group=self.card()["hr_controls"]["adaptation"]["rows"]
+        changes=[dict(event=r["event"],revision="",passed_on="2026-12-01") for r in group[:2]]
+        self.api("/api/hr-adaptation","hr",data=dict(emp="hr",month="2026-12",changes=changes))
         self.save("discipline",2,3)
         self.refresh()
         card=self.card()
@@ -86,7 +89,9 @@ class HRLive(unittest.TestCase):
         self.assertEqual(card["trend"][11]["payout"],1670)
         self.assertEqual(self.api("/api/employee-trend")["trend"][-1]["payout"],1670)
         self.assertEqual(card["items"][4]["hr_input"]["comment"],"Проверено")
-        self.save("productivity",0,2)
+        self.save("productivity",0,2,expect=400)
+        changes=[dict(event=r["event"],revision="",passed_on="2026-12-02") for r in group[2:]]
+        self.api("/api/hr-adaptation","director",data=dict(emp="hr",month="2026-12",changes=changes))
         self.assertEqual(self.card()["items"][2]["payout"],2000)
         self.save("discipline",0,2)
         self.assertEqual(self.card()["items"][4]["pct"],0)
@@ -180,8 +185,10 @@ class HRLive(unittest.TestCase):
         conf=self.config["zup"]["hr_trial"]
         self.assertEqual(source.periods(conf,date(2027,1,1)),["2026-11","2026-12","2027-01"])
         self.assertEqual(source.periods(conf,date(2027,3,7)),["2026-12","2027-01","2027-02","2027-03"])
-        self.save("productivity",40,1,month="2026-11")
-        self.save("productivity",30,1)
+        group=self.card("2026-11")["hr_controls"]["adaptation"]["rows"]
+        changes=[dict(event=r["event"],revision="",passed_on="2026-11-25") for r in group[:3]]
+        self.api("/api/hr-adaptation","hr",month="2026-11",data=dict(emp="hr",month="2026-11",changes=changes))
+        self.save("discipline",3,4,month="2026-11")
         self.refresh(date(2027,2,28))
         with patch("app.hr_trial.periods", wraps=source.periods) as original:
             # Explicitly simulate a later snapshot without altering the machine clock.
@@ -193,7 +200,8 @@ class HRLive(unittest.TestCase):
         self.assertTrue(archived["hr_summary"]["archived"])
         self.assertEqual(archived["items"][2]["payout"],1500)
         self.assertEqual(archived["items"][1]["payout"],0)
-        self.assertIn(-10,[i["value"] for i in self.card()["items"][2]["extra"]])
+        self.assertEqual(archived["items"][4]["payout"],750)
+        self.assertEqual(self.card()["hr_controls"]["adaptation"]["plan"],1)
 
     def test_probation_reloads_changed_outcomes_and_rejects_old_manual_counts(self):
         self.hires=[source.Hire("office",str(i),date(2026,9,10),3) for i in range(10)]

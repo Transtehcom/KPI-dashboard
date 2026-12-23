@@ -2438,7 +2438,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   function kpiReviewList(position, item) {
     const reviewedInCriteria = (position === "pm" && item.code === "operational_activity")
       || (position === "tender" && item.code === "base_development");
-    const hrInline = position==="hr" && ["hr_vacancy_time","hr_probation","hr_automation"].includes(item.code);
+    const hrInline = position==="hr" && ["hr_vacancy_time","hr_probation","hr_productivity","hr_automation"].includes(item.code);
     if (hrInline || reviewedInCriteria || (position === "marketing" && item.details?.lead_approval) || !item.review_rows?.length) return "";
     return `<details class="more" data-review-list><summary>Согласование записей · ${nf(item.review_rows.length)}</summary><div class="more-b"><input type="search" placeholder="Найти запись" aria-label="Поиск по записям KPI"><div data-review-page></div></div></details>`;
   }
@@ -2450,7 +2450,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const key = `data-ref="${esc(row.ref)}" data-kind="${esc(row.kind)}"`;
     if (row.excluded) return `<span class="small muted">Исключено</span> <button type="button" class="link-btn" data-review-exclude="0" ${key}>Вернуть</button>`;
     return `<span class="kpi-review-controls"><select class="kpi-decision" data-review-kind="${esc(row.kind)}" ${key} title="Автоматический расчёт: ${autoText}" aria-label="Согласование: ${esc(row.label)}">
-      ${[["", "Авто " + auto], ["1", "Да"], ["0", "Нет"]].map(([v, label]) => `<option value="${v}" ${String(row.value ?? "") === v ? "selected" : ""}>${label}</option>`).join("")}</select>
+      ${[["", "Авто " + auto], ["1", "Да"], ["0", "Нет"]].map(([v, label]) => `<option value="${v}" ${String(row.value ?? "") === v ? "selected" : ""} ${v==="1" && row.kind==="productivity" && row.dated===false?'disabled title="Сначала сохраните дату адаптации"':""}>${label}</option>`).join("")}</select>
       <button type="button" class="kpi-remove" data-review-exclude="1" ${key} data-label="${esc(row.label)}" title="Исключить из расчёта" aria-label="Исключить из расчёта: ${esc(row.label)}">×</button></span>`;
   }
 
@@ -2658,7 +2658,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const dates=task.approval_dates || [];
       const historic=task.later_hire_approvals || [];
       const fields=dates.length || historic.length?dates:[""];
-      return `<div class="hr-search" data-hr-search="${esc(task.id)}">
+      return `<div class="hr-search" id="hr-search-${esc(task.id)}" data-hr-search="${esc(task.id)}">
         <div><strong>${crmLink("№ "+task.id+" · "+task.title,task.url)}</strong>
           <div class="small muted">${task.fallback?"Дата создания":"Фактический старт"} ${esc(hrDate(task.start))}
             · ${task.closed && task.closed<=searches.asof?"Закрыта "+esc(hrDate(task.closed)):task.deadline?"Срок "+esc(hrDate(task.deadline)):"Без срока"}</div></div>
@@ -2697,7 +2697,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const option = (v,text) => `<option value="${esc(v)}" ${match.choice===v?"selected":""}>${esc(text)}</option>`;
       const title = row.name || "Приём № "+(index+1);
       const rejected = item.review_rows?.find(r=>r.ref===row.event && !r.excluded && r.value===0);
-      return `<div class="hr-match" data-hr-row="${index}">
+      return `<div class="hr-match" id="hr-hire-${esc(row.event)}" data-hr-row="${index}">
         <div class="hr-head"><div><strong>${esc(title)}</strong><div class="small muted">${esc(row.position || "Должность не указана")}</div></div>
           ${hrDecision(item,row.event,title)}</div>
         ${rejected?'<p class="small hr-compare">Связь отклонена. После исправления администратору нужно вернуть «Авто» или выбрать «Да».</p>':""}
@@ -2758,6 +2758,115 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${hrMonthLinks(q.previous,"Не прошли в другие месяцы")}`;
   }
 
+  function hrAdaptation(q,item) {
+    if (!q) return "";
+    const status={pending:"Идёт адаптация",passed:"Адаптация пройдена",
+      expired:"Адаптация не отмечена",dismissed:"Увольнение без отметки"};
+    const people=[...q.rows,...q.previous];
+    const person=(row,previous=false)=>{
+      const name=row.name || "Имя не загружено";
+      const index=people.indexOf(row);
+      const note=row.excluded?"Исключено из расчёта":previous?"Пройдена в предыдущем месяце":
+        row.state==="pending"?`Осталось ${nf(row.remaining)} дн.`:status[row.state];
+      const label=row.later_month?`<button type="button" class="link-btn" data-hr-month="${esc(row.later_month)}">
+        Открыть отметку за ${esc(mLabel(row.later_month))}</button>`:row.excluded?"":
+        `<div class="hr-approval">
+          <label class="small">Дата прохождения
+            <input type="date" data-adaptation-date="${index}" min="${esc(row.hire)}" max="${esc(row.limit)}"
+              aria-label="Дата прохождения адаптации · ${esc(name)}" value="${esc(row.passed_on || "")}" autocomplete="off">
+          </label>
+          <div class="hr-approval-result small">
+            <span class="hr-compare ${row.state==="passed"||previous?"is-ok":row.state==="pending"?"is-info":""}">${esc(note)}</span>
+            <button type="button" class="link-btn" data-adaptation-clear ${row.passed_on?"":"hidden"}>Очистить</button>
+          </div>
+        </div>`;
+      return `<div class="hr-match" id="hr-adaptation-${esc(row.event)}">
+        <div class="hr-head"><div><strong>${esc(name)}</strong>
+          <div class="small muted">${esc(row.position || "Должность не указана")}</div></div>
+          ${previous?"":hrDecision(item,row.event,name)}</div>
+        <div class="small">Приём ${esc(hrDate(row.hire))} · Адаптация по ${esc(hrDate(row.deadline))} включительно</div>
+        ${row.left?`<div class="small hr-compare">Увольнение ${esc(hrDate(row.left))}</div>`:""}
+        ${row.rejected?'<p class="small hr-compare">Отметка отклонена. Для зачёта администратору нужно проверить дату и вернуть «Авто» или выбрать «Да».</p>':""}
+        ${label}
+      </div>`;
+    };
+    const group=(title,rows,open=false,previous=false)=>rows.length?`<details class="manual hr-pick" ${open?"open":""}>
+      <summary>${esc(title)} · ${nf(rows.length)}</summary>${rows.map(r=>person(r,previous)).join("")}</details>`:"";
+    const active=state=>q.rows.filter(r=>!r.excluded && r.state===state);
+    const empty=!q.plan?'<p class="small muted">В плане на этот месяц нет сотрудников.</p>':"";
+    if (!people.length) return empty;
+    return `<div class="hr-pick"><form data-hr-adaptation>
+      <p class="small muted">На ${esc(hrDate(q.at))}. Укажите дату прохождения. Со следующего месяца сотрудник выйдет из плана. Испытательный срок в KPI 2 сохранится.</p>
+      ${empty}
+      ${group("Адаптация не отмечена",active("expired"),true)}
+      ${group("Уволены без отметки",active("dismissed"),true)}
+      ${group("Идёт адаптация",active("pending"),true)}
+      ${group("Прошли в этом месяце",active("passed"))}
+      ${group("Исключены из расчёта",q.rows.filter(r=>r.excluded))}
+      ${group("Исправить ранее внесённые даты",q.previous,false,true)}
+      <div class="hr-apply hr-save"><button type="submit" class="btn" disabled>Сохранить даты адаптации</button>
+        <span role="status"></span></div>
+    </form></div>`;
+  }
+
+  function hrCommitted(form) {
+    // Committed controls must not be replayed as unsaved drafts after the roster is reordered.
+    for (const input of form.querySelectorAll("input,select,textarea"))
+      globalThis.DashboardUI?.saved(input,input.value,input.checked);
+  }
+
+  function bindHRAdaptation(main,d) {
+    const form=main.querySelector("form[data-hr-adaptation]");
+    if (!form) return;
+    const q=d.hr_controls.adaptation;
+    const people=[...q.rows,...q.previous];
+    const button=form.querySelector('button[type="submit"]');
+    const status=form.querySelector('[role="status"]');
+    const dates=[...form.querySelectorAll("[data-adaptation-date]")];
+    const changes=()=>dates.flatMap(input=>{
+      const row=people[Number(input.dataset.adaptationDate)];
+      if (input.value===(row.passed_on || "")) return [];
+      return [{event:row.event,revision:row.revision,passed_on:input.value || null}];
+    });
+    const edit=()=>{
+      const count=changes().length;
+      const invalid=dates.some(field=>!field.validity.valid);
+      button.disabled=!count || invalid;
+      status.textContent=invalid ? "Проверьте даты приёма и окончания адаптации" : count?"Есть несохранённые изменения":"";
+      form.querySelectorAll("[data-review-kind],[data-review-exclude]").forEach(el=>el.disabled=!!count || invalid);
+      for (const field of dates) {
+        field.closest(".hr-approval").querySelector("[data-adaptation-clear]").hidden=!field.value;
+      }
+    };
+    for (const field of dates) {
+      field.addEventListener("input",edit);
+      field.addEventListener("change",edit);
+      field.closest(".hr-approval").querySelector("[data-adaptation-clear]").addEventListener("click",()=>{
+        field.value=""; edit();
+      });
+    }
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();
+      if (button.disabled || state.login!==d.login || state.month!==d.month) return;
+      const body={emp:d.login,month:d.month,changes:changes()};
+      if (!body.changes.length) return;
+      const fields=[...form.querySelectorAll("input,select,button")];
+      fields.forEach(s=>s.disabled=true);
+      status.textContent="Сохраняем…";
+      try {
+        await api("/api/hr-adaptation",body,["hr",d.login,d.month,"adaptation"].join("|"));
+        hrCommitted(form);
+        sideCache={};
+        toast("Даты адаптации сохранены");
+        await refreshKpi(d);
+      } catch (e) {
+        fields.forEach(s=>s.disabled=false);
+        edit();
+        if (e.message!=="auth") status.textContent=e.message;
+      }
+    });
+  }
+
   function hrIT(project, item) {
     if (!project || project.plan==null) return "";
     const labels = {done:"Закрыта в срок",open:"Открыта в срок",late:"Просрочена",
@@ -2786,12 +2895,14 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     if (!controls || PREVIEW) return "";
     if (item.code==="hr_vacancy_time") return hrHiring(controls,item);
     if (item.code==="hr_probation") return hrQuality(controls.quality,item);
+    if (item.code==="hr_productivity") return hrAdaptation(controls.adaptation,item);
     if (item.code==="hr_automation") return hrIT(controls.automation,item);
     return "";
   }
 
   function bindHRSources(main,d) {
     if (!d.hr_controls || PREVIEW) return;
+    bindHRAdaptation(main,d);
     main.querySelectorAll("[data-hr-month]").forEach(button=>{
       button.addEventListener("click",()=>selectKpiMonth(button.dataset.hrMonth));
     });
@@ -2929,6 +3040,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       feedback.textContent="Сохраняем…";
       try {
         await api("/api/hr-hire-link",body,["hr",d.login,d.month,"hiring"].join("|"));
+        hrCommitted(form);
         sideCache={};
         toast("Даты и привязки сохранены");
         await refreshKpi(d);
@@ -2984,6 +3096,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         feedback.textContent = "Сохраняем…";
         try {
           await api("/api/hr-input",body,["hr",d.login,d.month,code].join("|"));
+          hrCommitted(form);
           sideCache = {};
           toast(clear ? "Оценка снята" : "Данные HR сохранены");
           await refreshKpi(d);
@@ -3142,7 +3255,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const ending = new Intl.PluralRules("ru-RU").select(n);
       return nf(n) + " " + (ending === "one" ? "запись" : ending === "few" ? "записи" : "записей");
     };
-    const restoreView = globalThis.DashboardUI?.keepView(document.getElementById("main"), "renderEmp") || (() => {});
+    const restoreView = globalThis.DashboardUI?.keepView(document.getElementById("main"), d.position==="hr"?`hr:${d.login}:${d.month}`:"renderEmp") || (() => {});
     const main = document.getElementById("main");
     const save = (path, body) => api(path, body, [path,body.table,body.ref,body.field,body.emp,body.week,body.criterion].join("|"));
     const b = state.boot, isMgr = b.me.role === "manager", inProg = d.in_progress;
