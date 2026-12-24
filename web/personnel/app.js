@@ -32,7 +32,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     opened:'Просмотрено откликов, %',answered:'Получили ответ, %',delay:'Среднее время ответа, дни',
     politeness:'Индекс вежливости, %',unread:'Не просмотрены',calls:'Звонки через hh.ru',
     connections:'Соединения',expenses:'Затраты на публикации, ₽'};
-  const tabNames={cards:'Подбор',detail:'Отклики',loss:'Отказы',hr:'Работа HR',data:'Сравнение',catalog:'Показатели',guide:'Источники'};
+  const tabNames={cards:'Подбор',detail:'Отклики',loss:'Отказы',data:'Сравнение',catalog:'Показатели',guide:'Источники'};
   if (!offline) tabNames.load='Загрузка данных';
   let hhInfo=offline?null:initial.hh,hhPreview=null,hhMessage='';
   if (hhInfo) tabNames.connection='Подключение hh.ru';
@@ -112,24 +112,24 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
   }
   function vacancy(r,j,prior) {
     const overview=tab==='cards', refusals=tab==='loss', one=pick!==-1;
-    const keys=overview?['views','responses','rate',r.calls!=null?'calls':r.invites!=null?'invites':'progress']:
-      refusals?reasons:['responses','invites','progress','unread'];
-    const values=keys.map(k=>k==='rate'?metric('Конверсия',pct(r.responses,r.views),
+    const incoming=overview?['views','responses','rate','calls']:['responses','unread'];
+    const outgoing=['invites','progress'];
+    const keys=refusals?reasons:[...incoming,...outgoing];
+    const tiles=group=>group.map(k=>k==='rate'?metric('Конверсия',pct(r.responses,r.views),
       prior && ratio(r.responses,r.views)!=null && ratio(prior.responses,prior.views)!=null
         ?diff(ratio(r.responses,r.views),ratio(prior.responses,prior.views))+' п. п.':''):
       metric(names[k],nf(r[k]),diff(r[k],prior?.[k]))).join('');
-    const series=overview?stages.slice(1):refusals?reasons:[...reasons,'progress','hires'];
+    const flow=(direction,title,group)=>'<div class="hh-flow hh-flow-'+direction+'">'+
+      '<h3>'+title+'</h3><div class="hh-nums'+(group.length===2?' hh-pair':'')+'">'+tiles(group)+'</div></div>';
+    const values=refusals?'<div class="hh-nums">'+tiles(keys)+'</div>':
+      flow('in','Входящий поток',incoming)+flow('out','Исходящий поток',outgoing);
+    // Invitations and resumes in progress are independent of inbound responses.
+    const series=overview?['interviews','offers','hires']:refusals?reasons:[...reasons,'hires'];
     const barKeys=series.filter(k=>r[k]!=null||prior?.[k]!=null);
-    const heading=overview?'Воронка подбора':refusals?'Кто отказался':'Исходы откликов';
+    const heading=overview?'Этапы подбора':refusals?'Кто отказался':'Исходы откликов';
     let chart=barKeys.length?'<div class="hh-band">'+heading+' · '+nf(r.responses)+' откл.</div>'+bars(r,barKeys):'';
-    if(overview&&r.views!=null&&r.responses!=null&&!barKeys.length){
-      chart='<div class="hh-band">Доля откликов от просмотров</div>'+bars(r,['responses'],r.views);
-    }
     if(!barKeys.length&&!overview){
       chart='<div class="hh-tip">'+(refusals?'Нет разбивки по инициатору отказа.':'В отчёте нет исходов откликов.')+'</div>';
-    }
-    if(overview&&r.invites&&r.interviews!=null){
-      chart+='<div class="hh-tip">Интервью прошли '+pct(r.interviews,r.invites)+' приглашённых.</div>';
     }
     if(refusals&&r.responses&&r.refused!=null){
       chart+='<div class="hh-tip">Доля отказов кандидатов от всех откликов — '+pct(r.refused,r.responses)+
@@ -143,7 +143,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     return '<section class="panel vacancy"><div class="panel-h"><h2>'+esc(r.name)+'</h2>'+
       (cur.closed_ids?.includes(r.id)?'<span class="chip s-nodata">Закрыта</span>':'')+action+'</div><div class="panel-b">'+
       '<div class="muted small">'+esc([r.city,r.id&&r.id.toString().startsWith("sample-")?"":r.id?'№ '+r.id:'',cur.title].filter(Boolean).join(' / '))+'</div>'+
-      '<div class="hh-nums">'+values+'</div>'+chart+
+      values+chart+
       extra.map(([k,l])=>'<div class="hh-extra">'+esc(l)+'<b>'+nf(r[k])+'</b>'+(prior?'<small>'+diff(r[k],prior[k])+'</small>':'')+'</div>').join('')+
       (one&&barKeys.length?metricTable(r,prior,barKeys):'')+note+unmatched+'</div></section>';
   }
@@ -245,7 +245,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       '<div class="hh-scroll"><table class="matrix hh-hand"><thead><tr>'+hand.map(k=>'<th>'+esc(fields.find(f=>f[0]===k)[1])+'</th>').join('')+
       '</tr></thead><tbody id="manualRows">'+Array.from({length:4},()=>manualRow()).join('')+'</tbody></table></div><div class="hh-tools">'+
       button('id="addRow"','Ещё строка')+button('id="useRows"','Проверить строки')+'</div></details>'+
-      '<details class="hh-input"><summary>Сводка компании, работа HR и расходы · по желанию</summary><p>Укажите показатели компании за тот же период. Если сведений нет, оставьте поле пустым.</p>'+
+      '<details class="hh-input"><summary>Сводка компании и расходы · по желанию</summary><p>Укажите показатели компании за тот же период. Если сведений нет, оставьте поле пустым.</p>'+
       '<div class="fieldsMap">'+Object.entries(summaryLabels).map(([k,l])=>'<label>'+esc(l)+'<input data-summary="'+k+'" inputmode="decimal" value="'+esc(summaryInput[k])+'"></label>').join('')+
       '</div></details><div role="alert" id="notice"></div>')+
       '<div id="mapView"></div>'+
@@ -267,14 +267,19 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       '<span>'+(page*pageSize+1)+'–'+Math.min(count,(page+1)*pageSize)+' из '+count+'</span>'+
       button('data-step="1" '+((page+1)*pageSize>=count?'disabled':''),'Далее →')+'</div>';
   }
+  function hasQualitySource() {
+    return cur && (cur.has_hh || cur.quality30 || ['hh','hh-demo'].includes(cur.source));
+  }
   function period30(quality) {
     if(!quality)return panel('Работа HR за 30 дней','hh.ru','Нет доступа к этой сводке. Отсутствующие показатели не приняты за нулевые.');
     const part=k=>quality[k]==null?'—':nf(quality[k])+'%';
+    const day={one:'день',few:'дня',many:'дней',other:'дня'};
+    const delay=quality.delay==null?'нет данных':nf(quality.delay)+' '+day[new Intl.PluralRules('ru').select(quality.delay)];
     return panel('Работа HR за 30 дней','Все доступные вакансии работодателя',
       '<div class="hh-nums">'+metric('Отклики',nf(quality.received))+
       metric('Прочитано',part('opened'))+metric('Ответили',part('answered'))+
       metric('Индекс вежливости',part('politeness'))+'</div>'+
-      '<p>Среднее время ответа — '+(quality.delay==null?'нет данных':nf(quality.delay)+' дн.')+
+      '<p>Среднее время ответа — '+delay+
       '. Показатели работодателя рассчитаны за последние 30 дней. Счётчики активных вакансий показаны за всё время публикации.</p>');
   }
 
@@ -463,7 +468,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     if (!cur) return panel('Добавьте первый отчёт','Нет сохранённых данных',
       '<p>Выберите выгрузку из hh.ru, вставьте таблицу или заполните показатели вручную. Для знакомства с разделом можно открыть пример.</p>'+
       '<div class="hh-tools">'+button('data-open="cur"','Загрузить отчёт',true)+button('id="sample"','Открыть пример')+'</div>');
-    if (tab==='hr') return (cur.has_hh||['hh','hh-demo'].includes(cur.source)?period30(cur.quality30):hrSummary())+companySummary();
+
     if (tab==='data'&&!prev&&monthly())return panel("Сравнение месяцев","По одному отчёту за месяц",
       snapshot.months.length>1?'<p>Выберите месяц в поле «Сравнить с».</p>':'<p>Сравнение появится, когда будут данные за второй месяц.</p>');
     if (tab==='data'&&!prev) return panel("Второй период ещё не выбран","Нужны два отчёта",
@@ -488,6 +493,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     const missing=dimensions.filter(([k])=>rows.every(r=>r[k]==null)).map(d=>d[1].toLowerCase());
     return body+(total&&tab!=='data'?panel("Вакансии в отчёте","Сумма только по заполненным показателям",companyRows()):'')+
       (all||total?makePager(cur.rows.length):'')+(tab==='cards'?companySummary():'')+
+      (tab==='cards'&&!hasQualitySource()?'<details class="hh-input"><summary>Обработка откликов и расходы за период</summary>'+hrSummary()+'</details>':'')+
       (missing.length?'<div class="hh-tip">Нет данных в показанных строках · '+esc(missing.join(', '))+'</div>':'')+method();
   }
   // Hourly snapshots remain available in the archive. The main view navigates calendar months.
@@ -583,15 +589,59 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     return '<label>'+(key==='cur'?'Период':'Сравнить с')+'<select data-period="'+key+'">'+
       (key==='prev'?'<option value="">Без сравнения</option>':'')+options+'</select></label>';
   }
+  function tabs() {
+    const navButton=key=>button('data-section="'+key+'" aria-pressed="'+(tab===key)+'"',tabNames[key]);
+    const settings=['catalog','guide','load','connection'].filter(key=>has(tabNames,key));
+    return ['cards','detail','loss','data'].map(navButton).join('')+
+      '<details class="hh-settings" id="hh-settings">'+
+        '<summary class="btn'+(settings.includes(tab)?' is-current':'')+'">Настройки</summary>'+
+        '<div class="hh-settings-list" role="group" aria-label="Настройки персонала">'+
+          settings.map(navButton).join('')+
+        '</div></details>';
+  }
+
+  let releaseSettings=()=>{};
+  function bindSettings() {
+    const menu=$('#hh-settings');
+    if(!menu)return;
+    const toggle=menu.querySelector('summary');
+    const outside=event=>{if(!menu.contains(event.target))menu.open=false;};
+    const release=()=>document.removeEventListener('pointerdown',outside,true);
+    releaseSettings=()=>{release();menu.ontoggle=null;};
+    menu.ontoggle=()=>{
+      if(menu.open&&menu.isConnected)document.addEventListener('pointerdown',outside,true);
+      else release();
+    };
+    menu.addEventListener('focusout',event=>{
+      if(event.relatedTarget&&!menu.contains(event.relatedTarget))menu.open=false;
+    });
+    menu.addEventListener('keydown',event=>{
+      if(event.key==='Escape'&&menu.open) {
+        event.preventDefault();
+        menu.open=false;
+        toggle.focus();
+      } else if(event.key==='ArrowDown'||event.key==='ArrowUp') {
+        event.preventDefault();
+        const options=[...menu.querySelectorAll('button')];
+        const from=options.indexOf(event.target), step=event.key==='ArrowDown'?1:-1;
+        menu.open=true;
+        const to=from<0?(step===1?0:options.length-1):(from+step+options.length)%options.length;
+        options[to]?.focus();
+      }
+    });
+  }
+
   function show() {
+    releaseSettings();
     nowIndex=indexOf(cur); oldIndex=indexOf(prev);
     const reportTab=!['catalog','guide','load','connection'].includes(tab);
     const controls=reportTab&&cur?
       '<div class="hh-tools hh-filters">'+(monthly()?'':selector('cur',cur,prev))+
       (!monthly()||(tab==='data'&&snapshot.months.length>1)?selector('prev',prev,cur):'')+
       (prev&&(!monthly()||tab==='data')?button('id="swap" title="Поменять периоды местами" aria-label="Поменять периоды местами"','⇄'):'')+
-      (tab==='hr'?'':'<label>Вакансия<select id="vac"><option value="-1">Все вакансии</option><option value="-2" '+(pick===-2?'selected':'')+'>Сводка компании</option>'+
-      cur.rows.map((r,i)=>'<option value="'+i+'" '+(pick===i?'selected':'')+'>'+esc(label(r))+'</option>').join('')+'</select></label>')+'</div>':'';
+      '<label>Вакансия<select id="vac"><option value="-1">Все вакансии</option><option value="-2" '+(pick===-2?'selected':'')+'>Сводка компании</option>'+
+      cur.rows.map((r,i)=>'<option value="'+i+'" '+(pick===i?'selected':'')+'>'+esc(label(r))+'</option>').join('')+'</select></label></div>':'';
+    const quality=tab==='cards'&&hasQualitySource()?period30(cur.quality30):'';
     const schedule=hhInfo?.hourly;
     const tools= tab==='connection'?'':(!offline&&!sample&&reportTab&&snapshot.revision?
       button('id="hh-history"',monthly()?'История загрузок':'По месяцам'):'')+(schedule?.available&&reportTab&&!sample?
@@ -607,9 +657,10 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     root.innerHTML='<div class="head"><div><div class="eyebrow">hh.ru · Аналитика подбора</div><h1>Персонал</h1><div class="sub">'+note+
       '</div></div><div class="hh-tools hh-actions">'+tools+'</div></div>'+
       '<div id="hh-status" role="status"></div><nav class="hh-tabs" aria-label="Аналитика подбора">'+
-      Object.entries(tabNames).map(([v,n])=>button('data-section="'+v+'" aria-pressed="'+(v===tab)+'"',n)).join('')+
-      '</nav>'+(reportTab?calendarPanel():'')+controls+(cur&&reportTab&&['hh','hh-demo'].includes(cur.source)?'<div class="hh-warning">'+(cur.source==='hh-demo'?'Учебные данные. ':'')+'Снимок активных вакансий на дату выгрузки. Сравнение снимков показывает изменение накопительных счётчиков.</div>':'')+(sample?'<div class="hh-warning">Пример на вымышленных вакансиях. Исход отклика показан на 14-й день. Данные не сохраняются.</div>':'')+
+      tabs()+
+      '</nav>'+(reportTab?calendarPanel():'')+controls+quality+(cur&&reportTab&&['hh','hh-demo'].includes(cur.source)?'<div class="hh-warning">'+(cur.source==='hh-demo'?'Учебные данные. ':'')+'Снимок активных вакансий на дату выгрузки. Сравнение снимков показывает изменение накопительных счётчиков.</div>':'')+(sample?'<div class="hh-warning">Пример на вымышленных вакансиях. Исход отклика показан на 14-й день. Данные не сохраняются.</div>':'')+
       '<div class="hh-content" data-current-tab="'+tab+'">'+contents()+'</div>';
+    bindSettings();
     paintMonthChart();
     root.removeAttribute('aria-busy');
     if(tab==='catalog')results();
@@ -833,6 +884,7 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     let probing=false;
     const check=async()=>{
       if(!root.isConnected||!current()) {
+        releaseSettings();
         clearInterval(timer);
         clearInterval(fast);
         window.removeEventListener('focus',check);
