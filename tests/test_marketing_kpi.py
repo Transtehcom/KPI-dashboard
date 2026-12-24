@@ -122,6 +122,20 @@ class DisplayTest(unittest.TestCase):
         self.assertIsNone(m.indicators({"items":items})["marketing_inbound"])
         self.assertIsNone(m.indicators({"items":items})["marketing_discipline"])
 
+    def test_inbound_zero_is_not_missing_but_incomplete_or_unknown_is_not_success(self):
+        for evidence, score in (
+            (dict(overdue=[],unknown=0,recent=0),1.0),
+            (dict(overdue=[],unknown=0,recent=1),1.0),
+            (dict(overdue=[],unknown=2,recent=0),None),
+            (dict(overdue=[{"id":"100"}],unknown=2,recent=0),0.0),
+            (dict(overdue=[],recent=0),None),
+            (dict(unknown=0,recent=0),None),
+            (dict(overdue=[],unknown=0,recent=0,total=1,sales=0),None),
+            ({},None), (None,None)
+        ):
+            with self.subTest(queue=evidence):
+                self.assertEqual(m.indicators({"items":{"marketing_inbound":evidence}})["marketing_inbound"],score)
+
     def test_tag_selection_and_department_are_applied_within_permissions(self):
         rows=[dict(id=str(n),created="2026-12-03",tags=[tag],owner=str(n),manager="Name "+str(n),
                    company=None,taken=None,meeting=None,request=None,first=None,no_touch=False,

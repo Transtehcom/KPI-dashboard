@@ -469,10 +469,8 @@ class Engine:
         return self._marketing_leads(employee, ctx, params, "marketing_investments", "Зачтено инвестпроектов")
 
     def calc_marketing_inbound(self, employee, ctx, params):
-        queue = self._marketing_facts(employee, ctx, "marketing_inbound")
-        overdue = None
-        if queue and (queue["overdue"] or (queue["recent"] and not queue["unknown"])):
-            overdue = len(queue["overdue"])
+        from .marketing_kpi import inbound_overdue
+        overdue = inbound_overdue(self._marketing_facts(employee, ctx, "marketing_inbound"))
         return {"components": [comp("Просрочено вне отдела продаж", overdue, params["target"],
                                     op="<=", source=SRC_B24)],
                 "review_rows": ctx["marketing_reviews"].get("marketing_inbound", [])}

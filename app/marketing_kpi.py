@@ -82,6 +82,21 @@ def backlog(pending, day, cfg):
     return result
 
 
+def inbound_overdue(queue):
+    """Zero overdue leads is a verified success even when no eligible leads remain."""
+    if not isinstance(queue, dict) or not isinstance(queue.get("overdue"), list):
+        return None
+    if queue["overdue"]:
+        return len(queue["overdue"])
+    recent = queue.get("recent")
+    if queue.get("unknown") != 0 or type(recent) is not int or recent < 0:
+        return None
+    # Totals exclude skipped owners. Older snapshots may have only the three counters.
+    if "total" in queue and "sales" in queue and queue["total"] != queue["sales"] + recent:
+        return None
+    return 0
+
+
 def historical_backlog(con, month, people, cfg, cutoff):
     """Use the last successful observation. A missing historical snapshot is not an empty queue."""
     stamp = con.execute("""SELECT MAX(observed_at) FROM operations_source_history

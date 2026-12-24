@@ -101,6 +101,11 @@ def apply(con, config, login, month, snapshot):
             groups.setdefault(code, []).append(review)
             return review
         if code == "marketing_inbound":
+            if (not isinstance(data, dict) or not isinstance(data.get("overdue"), list)
+                    or ("rows" in data and not isinstance(data["rows"], list))
+                    or ("rows" not in data and "recent" not in data)):
+                snapshot["items"][code] = None
+                continue
             _inbound(data, reviewer)
         elif code == "marketing_crm":
             for key in ("instructions", "crm"):

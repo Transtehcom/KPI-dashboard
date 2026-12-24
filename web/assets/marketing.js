@@ -343,9 +343,9 @@ function marketingCard(d, live) {
         break;
       }
       case 'marketing_inbound':{
-        component('Просрочено вне отдела продаж',v.overdue.length,0,'',{op:'<='});
+        component('Просрочено вне отдела продаж',score==null?null:v.overdue.length,0,'',{op:'<='});
         group('Не обработаны более двух рабочих дней',v.overdue,r=>({label:'Лид № '+r.id+' · '+r.department+' · '+r.days+' раб. дн.',url:r.url}));
-        extra.push({label:'В пределах срока',value:v.recent},{label:'Отдел продаж',value:v.sales},{label:'Отдел не определён',value:v.unknown});
+        extra.push({label:'В пределах срока',value:v.recent},{label:'Отдел продаж',value:v.sales},{label:'Не определён отдел или срок',value:v.unknown});
         if(v.excluded)extra.push({label:'Исключено по ответственному',value:v.excluded});
         if(v.processed){
           const p=v.processed;
@@ -356,7 +356,7 @@ function marketingCard(d, live) {
           if(p.unknown)extra.push({label:'Вне подсчёта · отдел неизвестен',value:p.unknown});
         }
         details={columns:['Лид','Создан','Отдел','Рабочих дней'],rows:v.overdue.map(r=>['№ '+r.id,date(r.created),r.department,r.days]),links:v.overdue.map(r=>[r.url])};
-        notes=['Очередь «Не обработан» на '+date(v.asof)+'. День создания не входит в срок. Пробная норма выполнена, если есть проверенные лиды вне продаж и нет просроченных.'];
+        notes=['Очередь «Не обработан» на '+date(v.asof)+'. День создания не входит в срок. Ноль просроченных лидов вне отдела продаж означает 100% выполнения, даже если очередь пуста.'];
         break;
       }
       case 'marketing_crm':{
@@ -394,7 +394,11 @@ function marketingCard(d, live) {
     }
     if (live) {
       if (item.code==='marketing_inbound') {
-        marketingNote='Очередь на '+date(v.asof)+'. День создания в срок не входит.';
+        marketingNote='Очередь на '+date(v.asof)+'. ';
+        if(item.pct===1)marketingNote+='Просроченных лидов нет. KPI выполнен на 100%.';
+        else if(item.pct===0)marketingNote+='Есть просроченные лиды. Норма — ноль.';
+        else marketingNote+='Недостаточно данных для проверки просрочки.';
+        marketingNote+=' День создания в срок не входит.';
         if(v.processed)marketingNote+=' Обработанные лиды считаются по последнему переводу в конечную стадию самим маркетологом. На премию этот счётчик не влияет.';
         if(v.processed===null)marketingNote+=' Данные об авторе перехода на конечную стадию недоступны.';
       }

@@ -123,3 +123,22 @@ ctx.funnel(box,{...data,history_complete:true,start:"2023-02-01",end:"2026-12-21
 assert.doesNotMatch(box.element.innerHTML,/загружена не полностью/iu);
 assert.match(box.element.innerHTML,/01\.02\.2023/);
 assert.match(box.element.innerHTML,/попытк[ауи] связи/iu);
+
+const mzero={code:'marketing_inbound',status:'met',pct:1,payout:1500,components:[
+  {name:'Просрочено вне отдела продаж',source:'Битрикс24',fact:0,target:0,op:'<=',unit:'',pct:1}]};
+const emptyEvidence={overdue:[],sales:21,recent:0,excluded:2,unknown:0,asof:'2026-12-24T10:27:13'};
+const zeroQueue=ctx.liveCard({items:[mzero],marketing_evidence:{items:{marketing_inbound:emptyEvidence}}}).items[0];
+assert.match(zeroQueue.marketingNote,/просроченных лидов нет/iu);
+assert.equal(zeroQueue.payout,1500);
+assert.equal(zeroQueue.pct,1);
+const incomplete=ctx.liveCard({items:[{...mzero,pct:null,components:[{...mzero.components[0],fact:null,pct:null}]}],
+  marketing_evidence:{items:{marketing_inbound:{...emptyEvidence,unknown:1}}}}).items[0];
+assert.doesNotMatch(incomplete.marketingNote,/просроченных лидов нет/iu);
+const part=(start)=>html.slice(html.indexOf("  function "+start+"("),html.indexOf("\n  }",html.indexOf("  function "+start+"("))+4);
+vm.runInContext(["fmtVal","fmtTarget","compRow"].map(part).join("\n"),ctx);
+const renderScore=(fact,pct,code="marketing_inbound")=>ctx.compRow({...mzero.components[0],fact,pct},true,code);
+assert.match(renderScore(0,1),/width:100\.0%/);
+assert.match(renderScore(0,1),/0 <span class="t">норма ≤ 0/);
+assert.match(renderScore(1,0),/width:0\.0%/);
+assert.match(renderScore(null,null),/width:0\.0%/);
+assert.match(renderScore(0,1,"other"),/width:0\.0%/);

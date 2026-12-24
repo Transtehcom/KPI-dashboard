@@ -2128,7 +2128,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           if(filters.tags?.length)query.set("tag",filters.tags.join("|"));
           if(filters.managers?.length)query.set("manager",filters.managers.join(","));
           if(filters.department)query.set("department",filters.department);
-          const [module,report]=await Promise.all([import("/assets/marketing.js?v=8"),api("/api/funnel?"+query)]);
+          const [module,report]=await Promise.all([import("/assets/marketing.js?v=9"),api("/api/funnel?"+query)]);
           if(current())await paint(()=>module.funnel(main,report,filters,next=>{
             if(current()){state.marketingFilters=next;load()}
           }, {drawFunnel,periodHtml,bindPeriod,hbars,showReportSection}));
@@ -2160,7 +2160,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       if (view === "team") renderTeam(sideCache[month]);
       else if (who && !who.position) renderNoKpi(who, isMgr);
       else { const data = await api(`/api/employee?login=${encodeURIComponent(login)}&month=${month}`); if (current() && (data.marketing_trial || data.marketing_evidence)) {
-          const module=await import("/assets/marketing.js?v=8");
+          const module=await import("/assets/marketing.js?v=9");
           if(current())await paint(()=>renderEmp(data.marketing_evidence ? module.liveCard(data) : module.trial(data)));
         } else if (current()) await paint(() => renderEmp(data)); }
       if (isMgr && view !== "team" && !sideCache[month] && current()) {
@@ -2387,7 +2387,10 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     // шкала: норма в точке 100%/scale; для «меньше — лучше» показываем долю нормы
     let fillW = 0, goalX = null, paceX = null;
     if (c.fact != null && c.target != null) {
-      if (c.op === "<=" || c.op === "<") {
+      if (code === "marketing_inbound" && c.op === "<=" && c.target === 0) {
+        // The bar represents fulfilment. More overdue leads cannot mean more progress.
+        fillW = c.pct === 1 ? 100 : 0;
+      } else if (c.op === "<=" || c.op === "<") {
         const max = Math.max(c.target * 1.5, c.fact, 1e-9);
         fillW = (c.fact / max) * 100; goalX = (c.target / max) * 100;
       } else {

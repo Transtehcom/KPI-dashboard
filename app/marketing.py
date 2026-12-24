@@ -8,7 +8,7 @@ import threading
 from . import common
 from .crm_directions import normalize_tags
 from .crm_links import object_url
-from .marketing_kpi import norm
+from .marketing_kpi import inbound_overdue, norm
 
 _refresh_lock = threading.Lock()
 
@@ -422,13 +422,8 @@ def indicators(trial):
     for code in ("marketing_companies", "marketing_investments"):
         v=items.get(code)
         scores[code]=min(1.0, v["candidates"]/v["goal"]) if v and v.get("goal") else None
-    incoming=items.get("marketing_inbound")
-    if incoming and incoming.get("overdue"):
-        scores["marketing_inbound"]=0.0
-    elif incoming and not incoming.get("unknown") and incoming.get("recent"):
-        scores["marketing_inbound"]=1.0
-    else:
-        scores["marketing_inbound"]=None
+    overdue=inbound_overdue(items.get("marketing_inbound"))
+    scores["marketing_inbound"]=None if overdue is None else float(overdue==0)
     # Neither a company quality check nor a count of tagged tasks establishes plan acceptance.
     scores["marketing_crm"]=None
     scores["marketing_materials"]=None

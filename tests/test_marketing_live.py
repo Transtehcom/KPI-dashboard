@@ -223,14 +223,53 @@ class LiveMarketingTest(unittest.TestCase):
         self.assertEqual(self.app.engine.overview("2026-11")["totals"]["fund"],0)
         self.assertTrue(self.app.engine.compute("test","2026-11")["draft"])
 
+    def test_confirmed_zero_without_recent_inbound_leads_is_full_credit_everywhere(self):
+        from app.marketing_kpi import backlog
+        cfg = {"marketing":{"inbound_excluded_ids":[90]}}
+        sales = [dict(id=str(n), owner_id=11, department="ОП", stage="Не обработан",
+                      created="2026-12-01") for n in range(21)]
+        skipped = [dict(id=str(30+n), owner_id=90, department="ОС", stage="Не обработан",
+                        created="2026-12-01") for n in range(2)]
+        for rows in (sales + skipped, [], sales, skipped):
+            with self.subTest(count=len(rows)):
+                queue = backlog(rows, "2026-12-18T10:27:00", cfg)
+                self.assertEqual((queue["recent"],queue["unknown"],len(queue["overdue"])),(0,0,0))
+                self.items["marketing_inbound"] = queue
+                self.update()
+                card = self.request()
+                point = card["items"][2]
+                component = point["components"][0]
+                self.assertEqual((component["fact"],component["target"],component["pct"]),(0,0,1))
+                self.assertEqual((point["pct"],point["status"],point["payout"]),(1,"met",1500))
+                self.assertEqual(card["payout"],4370)
+                self.assertEqual(self.request("test")["payout"],4370)
+                self.assertEqual(self.request(path="/api/overview")["totals"]["payout"],4370)
+                self.assertEqual(self.request(path="/api/employee-trend")["trend"][-1]["payout"],4370)
+                self.assertEqual(card["trend"][11]["payout"],4370)
+                self.assertEqual(marketing.indicators({"items":self.items})["marketing_inbound"],1)
+
+    def test_last_overdue_lead_can_be_excluded_and_restored_without_affecting_processed_counts(self):
+        from app.marketing_kpi import backlog
+        queue=backlog([dict(id="98",owner_id=8,department="ОС",stage="Не обработан",
+                            created="2026-12-14")],"2026-12-18",{})
+        queue["processed"]=dict(total=1,converted=[dict(id="100")],rejected=[],unknown=3)
+        self.items["marketing_inbound"]=queue
+        self.update()
+        for excluded,expected in ((False,0),(True,1500),(False,0)):
+            self.request("boss",dict(emp="test",month=self.month,code="marketing_inbound",kind="incoming",
+                                     ref="98",value=excluded),"/api/kpi-exclusion")
+            card=self.request()
+            self.assertEqual(card["items"][2]["payout"],expected)
+            self.assertEqual(card["marketing_evidence"]["items"]["marketing_inbound"]["processed"]["total"],1)
+
     def test_missing_data_does_not_create_a_full_payment(self):
-        self.items["marketing_inbound"].update(overdue=[], recent=0)
+        self.items["marketing_inbound"]=None
         self.items["marketing_discipline"].update(ontime=0,due=0)
         self.update()
         card=self.request()
         self.assertIsNone(card["items"][2]["pct"])
         self.assertIsNone(card["items"][5]["pct"])
-        self.items["marketing_inbound"].update(unknown=1,recent=1)
+        self.items["marketing_inbound"]=dict(overdue=[],unknown=1,recent=1)
         self.update()
         self.assertIsNone(self.request()["items"][2]["pct"])
         self.app.config["marketing"]["author_id"]=90
