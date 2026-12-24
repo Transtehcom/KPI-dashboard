@@ -607,14 +607,6 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .draft-list .panel-b { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:12px; }
 .hr-source {display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;font-size:13px;line-height:1.55;border-left:3px solid var(--teal);background:var(--surface);padding:11px 16px;border-radius:6px}
 .hr-source .hr-warn {color:var(--warn);flex-basis:100%}
-.hr-values {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;align-items:end}
-.hr-values label,.hr-values input {display:block;width:100%;min-width:0}
-.hr-values label {font-size:12px;line-height:1.45;color:var(--fg-2)}
-.hr-values input {margin-top:5px}
-.hr-values .hr-wide {grid-column:1/-1}
-.hr-values .hr-actions {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.hr-values .hr-result {font-size:13px;font-weight:600;color:var(--teal-ink)}
-.hr-values .hr-result:empty {display:none}
 .hr-pick, .hr-pick form, .hr-pick label {min-width:0;max-width:100%}
 .hr-pick form,.hr-match label {display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .hr-pick select {width:100%;max-width:100%;min-width:0;text-overflow:ellipsis;margin-top:5px}
@@ -660,8 +652,6 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .hr-approval-result [hidden] {display:none}
 .hr-transfer {display:flex;gap:4px 10px;flex-wrap:wrap;margin-top:8px}
 .hr-pick .hr-save {position:sticky;bottom:0;background:var(--surface);padding:10px 0;z-index:1}
-.hr-values input[readonly] {background:var(--surface-2);color:var(--fg-2)}
-.hr-values input:focus {outline:2px solid var(--teal);outline-offset:1px}
 .weights .seg.observing {background:var(--info-soft);border-color:var(--info);color:var(--info)}
 .draft-person { display:inline-block; font-size:12px; color:var(--accent); margin:9px 14px 0 2px; text-decoration:underline; text-underline-offset:3px; }
 .draft-link { width:100%; display:flex; text-align:left; justify-content:space-between; align-items:center; gap:12px; background:var(--surface-2); color:var(--fg); border:1px solid var(--line); border-left:3px solid var(--teal); padding:14px 16px; cursor:pointer; font:inherit; border-radius:8px; }
@@ -3070,68 +3060,6 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     });
   }
 
-  function hrInputForm(d, item) {
-    const f = item.hr_input;
-    if (!f || PREVIEW || state.boot.me.role !== "manager") return "";
-    const fields = f.labels.map((label, index) => {
-      const field = index ? "denominator" : "numerator";
-      const fixed = index && f.fixed;
-      return `<label>${esc(label)}<input type="number" name="${field}" required
-        min="${index ? f.decimal ? "0.01" : "1" : "0"}" step="${f.decimal ? "0.01" : "1"}" max="1000000"
-        value="${esc(f[field] ?? "")}" ${fixed ? "readonly" : ""} autocomplete="off"></label>`;
-    }).join("");
-    return `<details class="manual" ${f.revision ? "" : "open"}><summary>Данные за ${esc(mLabel(d.month).toLocaleLowerCase("ru"))}</summary>
-      <form class="hr-values" data-hr-input="${esc(item.code)}">
-        ${fields}
-        <label class="hr-wide">Комментарий<input name="comment" type="text" maxlength="500" value="${esc(f.comment || "")}" placeholder="Без персональных данных" autocomplete="off"></label>
-        <div class="hr-wide hr-actions">
-          <button type="submit" class="btn">Сохранить</button>
-          ${f.revision ? '<button type="button" class="link-btn" data-hr-clear>Снять оценку</button>' : ""}
-          <span class="hr-result" role="status"></span>
-        </div>
-      </form></details>`;
-  }
-
-  function bindHRInputs(main, d) {
-    if (PREVIEW || state.boot.me.role !== "manager") return;
-    main.querySelectorAll("form[data-hr-input]").forEach(form => {
-      const code = form.dataset.hrInput, item = d.items.find(row => row.code === code);
-      const feedback = form.querySelector(".hr-result");
-      const submit = form.querySelector('button[type="submit"]');
-      const clearButton = form.querySelector("[data-hr-clear]");
-      async function change(clear) {
-        if (submit.disabled || state.login !== d.login || state.month !== d.month) return;
-        const values = new FormData(form);
-        const body = {emp:d.login, month:d.month, code, revision:item.hr_input.revision};
-        if (clear) body.clear = true;
-        else {
-          const a = values.get("numerator"), b = values.get("denominator");
-          if (a == null || b == null || !a.trim() || !b.trim()) {feedback.textContent = "Заполните оба поля."; return;}
-          Object.assign(body, {numerator:Number(a), denominator:Number(b),comment:values.get("comment") || ""});
-        }
-        submit.disabled = true;
-        if (clearButton) clearButton.disabled = true;
-        feedback.textContent = "Сохраняем…";
-        try {
-          await api("/api/hr-input",body,["hr",d.login,d.month,code].join("|"));
-          hrCommitted(form);
-          sideCache = {};
-          toast(clear ? "Оценка снята" : "Данные HR сохранены");
-          await refreshKpi(d);
-        } catch (e) {
-          if (e.message !== "auth") feedback.textContent = e.message;
-        } finally {
-          submit.disabled = false;
-          if (clearButton) clearButton.disabled = false;
-        }
-      }
-      form.addEventListener("submit", event=>{event.preventDefault();change(false);});
-      clearButton?.addEventListener("click",()=> {
-        if (confirm(`Снять оценку KPI ${item.n} за ${mLabel(d.month)}?`)) change(true);
-      });
-    });
-  }
-
   function manualBlock(d, it) {
     const isMgr = state.boot.me.role === "manager";
     const crit = it.manual.criteria, titles = state.boot.criteria_titles;
@@ -3347,7 +3275,6 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${i.hr_note ? `<p class="small muted">${esc(i.hr_note)}</p>` : ""}
             ${i.estimated_payout != null ? `<p class="small"><b>По текущим данным ${rub(i.estimated_payout)}</b> · в выплату пока не входит.</p>` : ""}
             ${d.hr_controls ? hrSourceControls(d,i) : ""}
-            ${i.hr_input ? hrInputForm(d,i) : ""}
             ${i.manual ? manualBlock(d, i) : ""}
             ${i.entry ? i.entry.table === "supply_contracts"
               ? `<details class="more"><summary>${esc(i.entry.title)} · ${nf(i.entry.rows.length)}</summary><div class="more-b">${entryBlock(d, i)}</div></details>`
@@ -3385,7 +3312,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     else bindPayoutYear(document.getElementById("payTrend"), d);
     bindAudits(main, d);
     bindKpiExtra(main, d);
-    if (d.position === "hr") { bindHRInputs(main, d); bindHRSources(main, d); }
+    if (d.position === "hr") bindHRSources(main, d);
     const reviewScope = JSON.stringify([d.login,d.month]);
     if (state.kpiReviewScope !== reviewScope) {
       state.kpiReviewScope = reviewScope;

@@ -73,7 +73,7 @@ class HRLive(unittest.TestCase):
         self.assertEqual(self.api("/api/bootstrap")["hr_login"],"hr")
         self.assertFalse(self.api("/api/bootstrap")["positions"]["hr"]["draft"])
 
-    def test_persist_manual_totals_run_standard_rounding_and_clear(self):
+    def test_auto_totals_and_monthly_rounding_reject_old_grades(self):
         # Totals entered under the former HR 1 and 5 rules must not bypass either new source.
         self.save("vacancy_time",56,2,expect=400)
         self.save("automation",1,2,expect=400)
@@ -81,22 +81,22 @@ class HRLive(unittest.TestCase):
         group=self.card()["hr_controls"]["adaptation"]["rows"]
         changes=[dict(event=r["event"],revision="",passed_on="2026-12-01") for r in group[:2]]
         self.api("/api/hr-adaptation","hr",data=dict(emp="hr",month="2026-12",changes=changes))
-        self.save("discipline",2,3)
+        self.save("discipline",2,3,expect=400)
+        self.task_feed(3,1)
         self.refresh()
         card=self.card()
         self.assertEqual([x["payout"] for x in card["items"]],[0,0,1000,0,670])
         self.assertEqual(card["payout"],1670)
         self.assertEqual(card["trend"][11]["payout"],1670)
         self.assertEqual(self.api("/api/employee-trend")["trend"][-1]["payout"],1670)
-        self.assertEqual(card["items"][4]["hr_input"]["comment"],"Проверено")
+        self.assertNotIn("hr_input",card["items"][4])
         self.save("productivity",0,2,expect=400)
         changes=[dict(event=r["event"],revision="",passed_on="2026-12-02") for r in group[2:]]
         self.api("/api/hr-adaptation","director",data=dict(emp="hr",month="2026-12",changes=changes))
         self.assertEqual(self.card()["items"][2]["payout"],2000)
-        self.save("discipline",0,2)
-        self.assertEqual(self.card()["items"][4]["pct"],0)
-        self.save("discipline",None,None,clear=True)
-        self.assertIsNone(self.card()["items"][4]["pct"])
+        self.save("discipline",0,2,expect=400)
+        self.save("discipline",None,None,clear=True,expect=400)
+        self.assertEqual(self.card()["items"][4]["pct"],.67)
 
     def test_turnover_by_hiring_month_is_information_only(self):
         self.hires=[source.Hire("office",str(i),date(2026,11,2),3) for i in range(10)]
@@ -126,7 +126,8 @@ class HRLive(unittest.TestCase):
         self.save("discipline",11,10,expect=400)
         self.save("productivity",1,1,month="2027-01",expect=400)
         self.save("productivity",1,1,month="2026-10",expect=400)
-        self.save("discipline",1,2)
+        self.save("discipline",1,2,expect=400)
+        self.task_feed(2,1)
         self.app.user("other")["view_dept_kpi"]=True
         peer=self.card(role="other")
         self.assertNotIn("hr_input",str(peer))
@@ -159,27 +160,57 @@ class HRLive(unittest.TestCase):
         self.assertEqual((final["payout"],final["status"]),(0,"hr_empty"))
         self.assertNotIn("estimated_payout",final)
 
-    def test_superseded_revision_and_zero_restoration(self):
-        self.save("discipline",1,2)
-        self.save("discipline",0,2,revision="",expect=400)
-        self.assertEqual(self.card()["items"][4]["payout"],500)
-        self.save("discipline",0,2)
-        self.assertEqual(self.card()["items"][4]["payout"],0)
-        self.assertEqual(self.card()["items"][4]["hr_input"]["numerator"],0)
+    def task_feed(self, count, late, month="2026-12", status="ok"):
+        now=month+"-19T10:00:00"
+        with self.db:
+            self.db.execute("INSERT INTO sync_log(started,finished,status,message) VALUES (?,?,?,?)",
+                            (now, now, status, "Б24 → task_ledger"))
+            self.db.executemany("""INSERT INTO task_ledger(id,uid,creator,title,status,created,deadline,closed,history)
+                           VALUES(?,15,1,'test','5',?,?,?,'[]')""",
+                         [(str(n+1),month+"-01",month+"-12",month+("-14" if n<late else "-10"))
+                          for n in range(count)])
 
-    def test_known_task_efficiency_does_not_replace_overall_points(self):
-        now="2026-12-19T10:00:00"
-        self.db.execute("INSERT INTO sync_log(started,finished,status,message) VALUES (?,?,?,?)",
-                        (now, now, "ok", "Б24 → task_ledger"))
-        self.db.execute("""INSERT INTO task_ledger(id,uid,creator,title,status,created,deadline,closed,history)
-                        VALUES('x',15,1,'test','5','2026-12-01','2026-12-12','2026-12-10','[]')""")
+    def test_discipline_ignores_saved_points_and_disallows_new_grades(self):
+        with self.db:
+            self.db.execute("""INSERT INTO hr_kpi_inputs
+                (emp,uid,month,code,numerator,denominator,pending_review,comment,author,updated)
+                VALUES ('hr',15,'2026-12','hr_discipline',9,10,0,'legacy-score','director','v1')""")
+        self.save("discipline",0,2,revision="v1",expect=400)
+        self.save("discipline",None,None,clear=True,expect=400)
+        self.assertIsNone(self.card()["items"][4]["pct"])
+        self.assertNotIn("legacy-score",str(self.card()))
+        self.task_feed(14,3)
         item=self.card()["items"][4]
-        self.assertEqual(item["status"],"awaiting")
-        self.assertEqual(item["payout"],0)
-        self.assertTrue(item["components"][1]["informative"])
-        self.assertEqual(item["components"][1]["fact"],1)
-        self.save("discipline",7.5,10)
-        self.assertEqual(self.card()["items"][4]["payout"],750)
+        self.assertEqual((item["pct"],item["payout"]),(.79,790))
+        self.assertEqual(len(item["components"]),1)
+        self.assertNotIn("hr_input",item)
+        self.assertNotIn("Доля набранных баллов",str(item))
+        self.assertEqual(item["components"][0]["source"],"Битрикс24")
+        self.assertFalse(item["components"][0]["informative"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hr_kpi_inputs").fetchone()[0],1)
+
+    def test_completed_load_with_no_assignments_pays_but_unknown_or_failed_load_does_not(self):
+        self.assertIsNone(self.card()["items"][4]["pct"])
+        self.task_feed(0,0,status="error")
+        self.assertEqual(self.card()["items"][4]["payout"],0)
+        self.task_feed(0,0)
+        item=self.card()["items"][4]
+        self.assertEqual((item["pct"],item["payout"],item["status"]),(1,1000,"met"))
+        self.assertIn("поручений",item["hr_note"].lower())
+        self.assertEqual(self.card()["trend"][11]["payout"],1000)
+        self.assertEqual(self.api("/api/overview")["totals"]["payout"],1000)
+        self.config["zup"]["hr_trial"]["supervisor_ids"]=[]
+        self.db.execute("UPDATE sync_log SET message='new version'")
+        self.assertEqual(self.card()["items"][4]["payout"],0)
+
+    def test_discipline_uses_verified_ledger_scope_and_standard_rounding(self):
+        self.task_feed(19,1,month="2026-11")
+        item=self.card("2026-11")["items"][4]
+        self.assertEqual((item["pct"],item["payout"]),(.95,950))
+        self.assertEqual(self.card("2026-11",role="hr")["items"][4]["payout"],950)
+        self.assertTrue(self.card("2026-11")["outside_fund"])
+        self.assertIsNone(self.card()["items"][4]["pct"])
+        self.assertEqual(self.api("/api/overview",month="2026-11")["totals"]["fund"],0)
 
     def test_rolling_window_preserves_months_and_inputs_after_rollover(self):
         conf=self.config["zup"]["hr_trial"]
@@ -188,7 +219,7 @@ class HRLive(unittest.TestCase):
         group=self.card("2026-11")["hr_controls"]["adaptation"]["rows"]
         changes=[dict(event=r["event"],revision="",passed_on="2026-11-25") for r in group[:3]]
         self.api("/api/hr-adaptation","hr",month="2026-11",data=dict(emp="hr",month="2026-11",changes=changes))
-        self.save("discipline",3,4,month="2026-11")
+        self.task_feed(4,1,month="2026-11")
         self.refresh(date(2027,2,28))
         with patch("app.hr_trial.periods", wraps=source.periods) as original:
             # Explicitly simulate a later snapshot without altering the machine clock.

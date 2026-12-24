@@ -8,8 +8,8 @@ assert.ok(!app.includes("/assets/hr_trial.js"));
 assert.ok(!app.includes("Пробный расчёт HR"));
 assert.ok(app.includes('h === "hr" || h === "hr-trial"'));
 assert.ok(app.includes("state.login = b.hr_login"));
-assert.ok(app.includes('api("/api/hr-input"'));
-assert.ok(app.includes('bindHRInputs(main, d); bindHRSources(main, d)'));
+assert.ok(!app.includes('api("/api/hr-input"'));
+assert.ok(app.includes('bindHRSources(main, d)'));
 assert.ok(app.includes('d.position === "hr" && !d.absent ? hrSummary(d)'));
 
 const state={boot:{me:{role:"manager"},positions:{hr:profile},current_month:"2026-12",hr_login:"hr",
@@ -25,20 +25,10 @@ const summary=ctx.hrSummary(data);
 for (const part of ["1С ЗУП","Б24","50%","2000 ₽"]) assert.ok(summary.includes(part),part);
 assert.ok(!summary.includes("Пробный"));
 assert.match(ctx.hrSummary({...data,outside_fund:true}),/не входит в итог команды/);
-const item={code:"hr_discipline",hr_input:{labels:["Баллов набрано","Максимум баллов"],numerator:0,denominator:4,
-    comment:"<script>",fixed:false,revision:"revision"}};
-const form=ctx.hrInputForm(data,item);
-assert.doesNotMatch(form,/readonly/);
-assert.match(form,/Сохранить/);
-assert.match(form,/Снять оценку/);
-assert.match(form,/&lt;script>/);
-assert.doesNotMatch(form,/<script>/);
-assert.ok(form.includes('value="0"'));
-ctx.PREVIEW={};
-assert.equal(ctx.hrInputForm(data,item),"");
-ctx.PREVIEW=null;
+assert.doesNotMatch(app,/data-hr-input|hrInputForm|bindHRInputs|Снять оценку HR/);
+assert.match(profile.items[4].description,/поручени/iu);
+assert.doesNotMatch(profile.items[4].description,/балл|оценк[иа] руководителя/iu);
 state.boot.me.role="employee";
-assert.equal(ctx.hrInputForm(data,item),"");
 
 const section={lastElementChild:{}};
 const panel={querySelector:id=>id==="select"?null:{append(){},children:[section]}};
@@ -191,7 +181,7 @@ ctx.DashboardUI={saved:(field,value,checked)=>submitted.push([field.name,value,c
 ctx.hrCommitted({querySelectorAll:()=>[{name:"passed",value:"2026-10-25",checked:false},
                                        {name:"confirm",value:"on",checked:true}]});
 assert.deepEqual(submitted,[["passed","2026-10-25",false],["confirm","on",true]]);
-for(const endpoint of ["hr-adaptation","hr-hire-link","hr-input"]){
+for(const endpoint of ["hr-adaptation","hr-hire-link"]){
   const block=app.slice(app.indexOf('await api("/api/'+endpoint+'"'));
   assert.ok(block.includes("hrCommitted(form)") && block.indexOf("hrCommitted(form)")<block.indexOf("refreshKpi(d)"),endpoint);
 }

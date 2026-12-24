@@ -1290,7 +1290,6 @@ class Handler(BaseHTTPRequestHandler):
                         if login != me["login"]:
                             result.pop("hr_summary", None)
                         for item in result["items"]:
-                            item.pop("hr_input", None)
                             if login != me["login"]:
                                 item.pop("extra", None)
                                 item.pop("hr_note", None)
@@ -1565,12 +1564,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise BadRequest(str(exc)) from None
                     return JsonResponse({"ok": True})
                 if path == "/api/hr-input" and method == "POST":
-                    emp, month = self.employee_param(b.get("emp")), self.month_param(b.get("month"))
-                    try:
-                        hr_kpi.save(app.engine, app.engine.employee(emp), month, b, me["login"])
-                    except ValueError as exc:
-                        raise BadRequest(str(exc)) from None
-                    return JsonResponse({"ok": True})
+                    # Old tabs must not silently save a grade that the dashboard no longer uses.
+                    raise BadRequest("Ручная оценка KPI HR отключена. Обновите страницу.")
                 if path == "/api/month-score" and method == "POST":
                     emp, month = self.employee_param(b.get("emp")), self.month_param(b.get("month"))
                     criterion = b.get("criterion")

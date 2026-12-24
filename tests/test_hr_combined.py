@@ -162,14 +162,14 @@ class UpdatedHR(unittest.TestCase):
         self.assertEqual(self.card()["items"][3]["payout"],1000)
         self.decide("hr_automation",manual["kind"],"1",1,expect=400)
 
-    def test_staff_reviews_change_reference_counts_not_manually_awarded_points(self):
+    def test_staff_reviews_adjust_discipline_using_only_eligible_tasks(self):
         self.recruit()
         now="2026-12-19T10:00:00"
         self.db.execute("INSERT INTO sync_log(started,finished,status,message) VALUES (?,?,?,?)",
                         (now, now, "ok", "Б24 → task_ledger"))
         self.db.execute("""INSERT INTO task_ledger(id,uid,creator,title,status,created,deadline,closed,history)
                         VALUES('123',15,1,'test','5','2026-12-01','2026-12-12','2026-12-10','[]')""")
-        self.save("discipline",7.5,10)
+        self.save("discipline",7.5,10,expect=400)
         self.save("productivity",120,2,expect=400)
         row=self.card()["hr_controls"]["adaptation"]["rows"][0]
         self.api("/api/hr-adaptation","hr",data=dict(emp="hr",month="2026-12",changes=[
@@ -182,14 +182,15 @@ class UpdatedHR(unittest.TestCase):
         self.decide("hr_productivity","productivity",ref,1)
         self.decide("hr_discipline","assignment","123",0)
         prod,disc=self.card()["items"][2::2]
-        self.assertEqual((prod["payout"],disc["payout"]),(1000,750))
-        self.assertEqual(disc["components"][1]["fact"],0)
+        self.assertEqual((prod["payout"],disc["payout"]),(1000,0))
+        self.assertEqual(disc["components"][0]["fact"],0)
         self.assertTrue(any(x["label"]=="Прошли адаптацию" and x["value"]==1 for x in prod["extra"]))
         self.decide("hr_discipline","assignment","123",True,exclude=True)
-        self.assertIsNone(self.card()["items"][4]["components"][1]["fact"])
+        self.assertEqual(self.card()["items"][4]["payout"],1000)
         self.decide("hr_discipline","assignment","123",False,exclude=True)
         self.decide("hr_discipline","assignment","123",None)
-        self.assertEqual(self.card()["items"][4]["components"][1]["fact"],1)
+        self.assertEqual(self.card()["items"][4]["components"][0]["fact"],1)
+        self.assertEqual(self.card()["items"][4]["payout"],1000)
         self.assertNotIn("rows", source.report(self.db,self.config)["months"][-1]["tasks"])
 
     def test_scoped_project_import_timezone_and_failed_refresh_hold_last_good_records(self):

@@ -1,17 +1,10 @@
 """HR payroll calculations from the local data, without names or raw ZUP identifiers."""
-from datetime import datetime, timezone
 import json
 import math
 
 from . import hr_adaptation, hr_hiring, hr_projects, hr_quality, hr_trial as source
 from .common import db_lock
 from .crm_links import object_url
-
-# The saved pair is the source numerator and denominator, never a precomputed payout.
-INPUTS = {
-    "hr_discipline": ("Баллов набрано", "Максимум баллов"),
-}
-
 
 def owner(config):
     """Keep the original HR mapping. Don't attribute the same cohort to a second profile."""
@@ -46,62 +39,12 @@ def facts(con, config, employee, ctx):
         month = ctx["month"]
         selected = owner(config)
         assigned = bool(selected and selected["login"] == employee["login"])
-        row, summary, inputs = {}, {}, {}
+        row, summary = {}, {}
         if assigned and not ctx["future"]:
             row, summary = _snapshot(con, config, employee, month)
-            saved = con.execute("""SELECT code, numerator, denominator, pending_review, comment, updated FROM hr_kpi_inputs
-                                   WHERE emp=? AND uid=? AND month=?""",
-                                (employee["login"], employee["b24_user_id"], month))
-            inputs = {r["code"]: dict(r) for r in saved}
-        ctx["hr"] = {"data": row, "summary": summary, "values": inputs,
-                     "editable": assigned and not ctx["future"], "assigned": assigned}
+        ctx["hr"] = {"data": row, "summary": summary, "editable": assigned and not ctx["future"],
+                     "assigned": assigned}
     return ctx["hr"]
-
-
-def _form(code, snapshot):
-    saved = snapshot["values"].get(code)
-    if not snapshot["editable"] or code not in INPUTS:
-        return None
-    return {"labels": INPUTS[code], "numerator": saved["numerator"] if saved else None,
-            "denominator": saved["denominator"] if saved else None,
-            "fixed": False, "decimal": code == "hr_discipline",
-            "comment": saved["comment"] if saved else "", "revision": saved["updated"] if saved else ""}
-
-
-def save(engine, employee, month, body, author):
-    """Only allow criteria present on this month's actual card. The HTTP handler checks the role."""
-    code = body.get("code")
-    if not isinstance(code, str) or code not in INPUTS or employee.get("position") != "hr":
-        raise ValueError("Этот показатель недоступен для ввода.")
-    with db_lock(), engine.con:
-        card = engine.compute(employee["login"], month)
-        item = next((i for i in card["items"] if i["code"] == code), {})
-        form = item.get("hr_input")
-        if not form or card["absent"] or card["draft"]:
-            raise ValueError("За этот месяц нельзя внести данные по выбранному показателю.")
-        if body.get("revision", "") != form["revision"]:
-            raise ValueError("Оценка уже изменилась. Обновите карточку и проверьте данные.")
-        key = (employee["login"], employee["b24_user_id"], month, code)
-        if body.get("clear") is True:
-            engine.con.execute("DELETE FROM hr_kpi_inputs WHERE emp=? AND uid=? AND month=? AND code=?", key)
-            return
-        a, b = body.get("numerator"), body.get("denominator")
-        for value in (a, b):
-            if (type(value) not in (int, float) or not 0 <= value <= 1000000
-                    or not math.isfinite(value) or (not form["decimal"] and not float(value).is_integer())):
-                raise ValueError("Проверьте значения. Количество людей, процессов и дней указывается целым числом.")
-        if b <= 0:
-            raise ValueError("Второе значение должно быть больше нуля.")
-        if code == "hr_discipline" and a > b:
-            raise ValueError("Результат не может превышать общее количество.")
-        comment = body.get("comment", "")
-        if not isinstance(comment, str) or len(comment) > 500:
-            raise ValueError("Комментарий должен содержать не более 500 символов.")
-        engine.con.execute("""INSERT OR REPLACE INTO hr_kpi_inputs
-            (emp,uid,month,code,numerator,denominator,pending_review,comment,author,updated)
-            VALUES(?,?,?,?,?,?,?,?,?,?)""",
-            (*key, a, b, int(item.get("hr_state") == "hr_observing"), comment.strip(), author,
-             datetime.now(timezone.utc).isoformat(timespec="microseconds")))
 
 
 def _extra(label, value):
@@ -110,10 +53,6 @@ def _extra(label, value):
 
 def _month(month):
     return month[5:7] + "." + month[:4]
-
-
-def _ratio(value):
-    return value["numerator"] / value["denominator"] if value else None
 
 
 def _review_assignments(engine, employee, ctx, tasks, result):
@@ -137,18 +76,13 @@ def _review_assignments(engine, employee, ctx, tasks, result):
 
 
 def calculate(engine, employee, ctx, code, params):
-    from .engine import comp, SRC_MAN, SRC_B24
+    from .engine import comp, SRC_B24
     source_zup = "1С ЗУП"
     snap = facts(engine.con, engine.config, employee, ctx)
     row = snap["data"]
-    saved = snap["values"].get(code)
-    form = _form(code, snap)
     result = {"components": [], "extra": []}
-    if form:
-        result["hr_input"] = form
     extra, components = result["extra"], result["components"]
     target = params["target"]
-    fact = _ratio(saved)
     if not snap["assigned"]:
         result["hr_note"] = "Нужно проверить привязку должности к ответственному HR."
         result["hr_state"] = "nodata"
@@ -234,26 +168,18 @@ def calculate(engine, employee, ctx, code, params):
                     result["hr_note"]="Задачи без срока можно зачесть вручную."
     elif code == "hr_discipline":
         tasks = _review_assignments(engine, employee, ctx, row.get("tasks") or {}, result)
-        efficiency = tasks.get("efficiency")
-        fallback = not saved and params["tasks_fallback"] and efficiency is not None
-        if fallback:
-            fact = efficiency/100
-        components.append(comp("Эффективность поручений" if fallback else "Доля набранных баллов",
-                               fact,target,"%",source=SRC_B24 if fallback else SRC_MAN))
-        if tasks:
-            if not fallback:
-                components.append(comp("Эффективность поручений, справочно",
-                                       efficiency / 100 if efficiency is not None else None,
-                                       1.0, "%", source=SRC_B24, informative=True))
+        complete = bool(tasks and snap["summary"].get("tasks_asof"))
+        efficiency = tasks.get("efficiency") if complete else None
+        if complete and tasks["total"] == 0:
+            efficiency = 100
+            result["hr_note"] = "За месяц нет подходящих поручений. KPI выполнен полностью."
+        if efficiency is None and snap["editable"]:
+            result.update(hr_state="nodata", hr_note="Нет полной выгрузки поручений из Битрикс24 за этот месяц.")
+        components.append(comp("Эффективность поручений", efficiency / 100 if efficiency is not None else None,
+                               target, "%", source=SRC_B24))
+        if complete:
             extra.extend(_extra(label, tasks[key]) for key,label in (
                 ("total","Поручений в работе"), ("completed","Закрыто"), ("violations","Нарушений срока")))
-        if fallback:
-            result["hr_note"] = "До ввода итоговых баллов учитывается эффективность поручений Б24."
-        elif not saved and snap["editable"]:
-            result["hr_note"] = "Эффективность поручений показана справочно. Для начисления нужны итоговые баллы."
-    if saved and form:
-        fields = ("numerator","denominator")
-        extra.extend(_extra(label,saved[key]) for label,key in zip(INPUTS[code],fields))
     return result
 
 
