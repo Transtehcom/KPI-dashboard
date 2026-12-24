@@ -632,7 +632,9 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .hr-compare {color:var(--warn);line-height:1.5;font-weight:600}
 .hr-compare.is-ok {color:var(--teal-ink)}
 .hr-compare.is-info {color:var(--fg-2)}
-.hr-vacancy {margin-top:11px}
+.hr-vacancy {margin-top:11px;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+.hr-vacancy [data-hr-publication] {display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;color:var(--fg-2);font-weight:500;line-height:1.55;margin-top:4px;font-variant-numeric:tabular-nums}
+.hr-vacancy [data-hr-publication] b {color:var(--teal-ink);font-size:14px;white-space:nowrap}
 .hr-vacancy label {margin-top:9px}
 .hr-pick .hr-match:last-child {padding-bottom:0}
 .hr-pick .hr-apply {border-top:1px solid var(--line);padding-top:10px}
@@ -2559,15 +2561,25 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     return [offer.title, offer.city, "№ " + offer.vacancy, hrDate(offer.published), elapsed + " дн."].filter(Boolean).join(" · ");
   }
 
+  function hrPublicationPeriod(row, choice, offers) {
+    if (choice==="external") return "Найм без hh.ru";
+    if (choice==="review") return "Вакансия на проверке";
+    const item=offers.get(choice==="auto"?row.auto:choice);
+    if (!item || item.published>row.date) return "Вакансия не выбрана";
+    const days=Math.round((Date.parse(row.date)-Date.parse(item.published))/86400000);
+    if (!Number.isFinite(days)) return "Нет даты публикации";
+    const last=days%10, teens=days%100;
+    const word=teens>=11 && teens<=14?"дней":last===1?"день":last>=2 && last<=4?"дня":"дней";
+    return `<span>${esc(hrDate(item.published))} → ${esc(hrDate(row.date))}</span> <b>${nf(days)} ${word}</b>`;
+  }
+
   function hrSelectionText(row, choice, offers) {
     if (choice === "external") return "Найм без hh.ru. Срок для KPI считается по задаче подбора.";
-    if (choice === "review") return "Вакансию нужно уточнить.";
+    if (choice === "review") return "Привязка вакансии ожидает проверки.";
     const item = offers.get(choice === "auto" ? row.auto : choice);
     if (!item) return "Вакансия не определена. На выплату это не влияет.";
-    const elapsed = Math.round((Date.parse(row.date) - Date.parse(item.published))/86400000);
     return (choice === "auto" ? "Автоподбор" : "Выбор HR") + " · № " + item.vacancy +
-      " · " + hrDate(item.published) + " → " + hrDate(row.date) + " · " + elapsed + " дн." +
-      (item.closed && item.closed < row.date ? " Объявление снято до приёма." : "");
+      (item.closed && item.closed < row.date ? " · объявление снято "+hrDate(item.closed)+", до приёма." : "");
   }
 
   function hrMonthLinks(months, label) {
@@ -2588,8 +2600,10 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const group = (name,list) => list.length ? `<optgroup label="${esc(name)}">${list.map(v=>option(v.key,hrPublication(v,row.date))).join("")}</optgroup>` : "";
     const automatic = offers.get(row.auto);
     const stored = !["auto","external","review"].includes(row.choice) && !offers.has(row.choice);
-    return `<details class="hr-vacancy small"><summary>Вакансия hh.ru · справочно</summary>
-      <label>От публикации до приёма
+    return `<details class="hr-vacancy small"><summary>От публикации на HH до приёма
+        <span data-hr-publication aria-live="polite">${hrPublicationPeriod(row,row.choice,offers)}</span>
+      </summary>
+      <label>Вакансия hh.ru · справочно
         <select data-hr-match="${index}" aria-label="Вакансия hh.ru для приёма ${index+1}">
           ${option("auto", automatic ? "Авто · "+hrPublication(automatic,row.date) : "Авто · нет точного совпадения")}
           ${option("external","Найм без hh.ru")}${option("review","Уточнить вакансию")}
@@ -2712,10 +2726,10 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${available.map(t=>option(t.id,`№ ${t.id} · ${t.title} · с ${hrDate(t.start)}`)).join("")}
           </select>
         </label>
+        ${hrVacancy(row,index,h.offers,offers)}
         <div data-hr-time aria-live="polite">${hrTaskInfo(row,selected,match.choice)}</div>
         ${hrApprovalInput(row.approved_on,row.date,title,index)}
         <div data-hr-transfer>${hrTakeButtons(selected?.approval_dates,row.date)}</div>
-        ${hrVacancy(row,index,h.offers,offers)}
       </div>`;
     }).join("");
     const hires = rows ? `<details class="manual hr-pick" ${h.unresolved || h.missing_approvals?"open":""}>
@@ -2932,6 +2946,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         panel.querySelector("[data-hr-time]").innerHTML = hrTaskInfo(row,selectedTask(),select.value);
       });
       offer.addEventListener("change",()=>{
+        panel.querySelector("[data-hr-publication]").innerHTML=hrPublicationPeriod(row,offer.value,offers);
         panel.querySelector("[data-hr-hint]").textContent=hrSelectionText(row,offer.value,offers);
       });
       return record;

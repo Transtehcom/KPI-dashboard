@@ -196,3 +196,29 @@ for(const endpoint of ["hr-adaptation","hr-hire-link","hr-input"]){
   assert.ok(block.includes("hrCommitted(form)") && block.indexOf("hrCommitted(form)")<block.indexOf("refreshKpi(d)"),endpoint);
 }
 console.log("HR date restoration cannot move a submitted date to another employee");
+
+ctx.PREVIEW=null;
+state.boot.me.role="manager";
+const hhFixture=JSON.parse(JSON.stringify(hrLinks));
+const hhHire=hhFixture.hr_controls.hiring.rows[0];
+hhHire.date="2026-12-22";
+hhHire.choice="21:2026-06-24";
+hhFixture.hr_controls.hiring.offers=[
+  {key:"21:2026-06-24",title:"Тест",vacancy:"21",published:"2026-06-24",closed:"2026-07-24"},
+  {key:"22:2026-11-18",title:"Тест",vacancy:"22",published:"2026-11-18",closed:"2026-12-18"},
+  {key:"23:2026-12-22",title:"Тест",vacancy:"23",published:"2026-12-22",closed:null}
+];
+const hhHtml=ctx.hrSourceControls(hhFixture,hireItem);
+const labelHH="От публикации на HH до приёма";
+assert.equal(hhHtml.split(labelHH).length-1,1);
+assert.ok(hhHtml.indexOf("data-hr-task")<hhHtml.indexOf(labelHH));
+assert.ok(hhHtml.indexOf(labelHH)<hhHtml.indexOf("data-hr-time"));
+assert.match(hhHtml,/24\.06\.2026 → 22\.12\.2026/);
+assert.match(hhHtml,/181 день/);
+const hhByKey=new Map(hhFixture.hr_controls.hiring.offers.map(item=>[item.key,item]));
+assert.match(ctx.hrPublicationPeriod(hhHire,"22:2026-11-18",hhByKey),/18\.11\.2026 → 22\.12\.2026.*34 дня/);
+assert.match(ctx.hrPublicationPeriod(hhHire,"23:2026-12-22",hhByKey),/0 дней/);
+assert.match(ctx.hrPublicationPeriod({...hhHire,auto:"22:2026-11-18"},"auto",hhByKey),/34 дня/);
+assert.match(ctx.hrPublicationPeriod(hhHire,"external",hhByKey),/без hh.ru/iu);
+assert.doesNotMatch(ctx.hrPublicationPeriod(hhHire,"review",hhByKey),/0 дней|181 день/);
+console.log("HR 1 displays each hire's publication and appointment dates before the task dates");

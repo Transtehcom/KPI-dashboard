@@ -262,6 +262,9 @@ class HRLive(unittest.TestCase):
         card=self.card(role="hr")
         view=card["hr_controls"]["hiring"]
         self.assertEqual((view["automatic"],view["pending"],view["mean"]),(1,1,14))
+        self.assertEqual(view["rows"][0]["days"],14)
+        self.assertIsNone(view["rows"][1]["days"])
+        self.assertFalse(any("публикации" in r["label"] for r in card["items"][0]["extra"]))
         self.assertEqual(view["rows"][1]["status"],"review")
         self.assertNotIn("raw-person",json.dumps(view))
         self.assertNotIn("office",str(list(map(tuple,self.db.execute("SELECT * FROM hr_hires")))))

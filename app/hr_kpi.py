@@ -169,8 +169,6 @@ def calculate(engine, employee, ctx, code, params):
                     ("counted","В расчёте"), ("unresolved","Нужно проверить"),
                     ("matched_dates","Даты совпадают"), ("mismatches","Даты расходятся"),
                     ("open_count","Приёмы с открытой задачей")))
-                if stats["mean"] is not None:
-                    extra.append(_extra("Справочно · от публикации до приёма, дн.",round(stats["mean"],2)))
                 if not stats["tasks_asof"]:
                     result.update(hr_state="nodata",hr_note="Задачи подбора ещё не загружены из Б24.")
                 elif stats["unresolved"]:
