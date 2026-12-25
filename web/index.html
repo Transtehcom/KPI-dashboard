@@ -4005,7 +4005,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       dialog.className = "payment-confirm";
       dialog.setAttribute("aria-labelledby", "call-auto-title");
       dialog.innerHTML = `<form><h2 id="call-auto-title">Настройки авторазбора</h2>
-        <p class="muted small">Выберите параметры для этого включения. Ежедневный запуск в 17:30 UTC+5.</p>
+        <p class="muted small">Выберите параметры для этого включения. Запуск с понедельника по пятницу в 17:30 UTC+5.</p>
         <div class="call-auto-fields">
           <label>Модель<select name="model" required><option value="" disabled selected>Выберите модель</option>${Object.entries(options.models).map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join("")}</select></label>
           <label>Уровень мышления<select name="effort" required disabled><option value="" disabled selected>Выберите уровень</option></select></label>
@@ -4034,8 +4034,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   }
 
   function mountCallAuto(panel, options) {
-    panel.innerHTML = `<div class="panel-h"><h2>Ежедневный разбор звонков</h2><label class="call-auto-switch"><input type="checkbox" role="switch" data-auto-toggle disabled><span>Автозапуск</span></label></div>
-      <div class="panel-b"><div data-auto-state class="small">Загрузка настроек…</div><div class="muted small" style="margin-top:6px">Ежедневно в 17:30 UTC+5. Для запуска должны работать Codex и дашборд.</div></div>`;
+    panel.innerHTML = `<div class="panel-h"><h2>Разбор звонков по будням</h2><label class="call-auto-switch"><input type="checkbox" role="switch" data-auto-toggle disabled><span>Автозапуск</span></label></div>
+      <div class="panel-b"><div data-auto-state class="small">Загрузка настроек…</div><div class="muted small" style="margin-top:6px">С понедельника по пятницу в 17:30 UTC+5. Для запуска должны работать Codex и дашборд.</div></div>`;
     const toggle = panel.querySelector("[data-auto-toggle]"), label = panel.querySelector("[data-auto-state]");
     let current = null, pending = false;
     toggle.disabled = true;

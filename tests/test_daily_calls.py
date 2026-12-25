@@ -102,6 +102,35 @@ class DailyCallsTest(unittest.TestCase):
         self.assertTrue(result['skipped'])
         self.assertEqual(self.con.execute('SELECT COUNT(*) FROM call_processing_jobs').fetchone()[0], 0)
 
+    def test_scheduled_weekend_exits_before_loading_config_or_contacting_bitrix(self):
+        for day in (26, 27):
+            with self.subTest(day=day), \
+                 mock.patch('app.daily_calls.dt.datetime', wraps=dt.datetime) as clock, \
+                 mock.patch('app.common.load_config', side_effect=AssertionError('unexpected config')), \
+                 mock.patch('app.common.connect') as connect_db, \
+                 mock.patch('app.daily_calls.refresh') as refresh, mock.patch('builtins.print') as output:
+                clock.now.return_value = dt.datetime(2026, 12, day, 17, 30, tzinfo=daily_calls.TIMEZONE)
+                self.assertEqual(daily_calls.main(['--scheduled', '--wait']), 0)
+                clock.now.assert_called_once_with(daily_calls.TIMEZONE)
+                connect_db.assert_not_called()
+                refresh.assert_not_called()
+                self.assertIn('выходной', json.loads(output.call_args.args[0])['skipped'].lower())
+
+    def test_scheduled_weekdays_and_manual_weekend_keep_the_existing_pipeline(self):
+        for day, scheduled in [(d, True) for d in (21, 22, 23, 24, 25, 28)] + [(26, False), (27, False)]:
+            config = {**self.config, 'employees': [], 'bitrix24': {'webhook': 'https://crm.example.test/rest/1/test/'}}
+            with self.subTest(day=day), mock.patch('app.daily_calls.dt.datetime', wraps=dt.datetime) as clock, \
+                 mock.patch('app.common.load_config', return_value=config), \
+                 mock.patch('app.common.connect', return_value=connect(':memory:')), \
+                 mock.patch('app.daily_calls.get_settings', return_value={**daily_calls.DEFAULT_SELECTION, 'enabled': True, 'revision': 1}), \
+                 mock.patch('app.daily_calls.refresh', return_value={}) as refresh, \
+                 mock.patch('app.daily_calls.enqueue', return_value={'job': None, 'unavailable': 0}) as queue, \
+                 mock.patch('builtins.print'):
+                clock.now.return_value = dt.datetime(2026, 12, day, 17, 30, tzinfo=daily_calls.TIMEZONE)
+                self.assertEqual(daily_calls.main(['--scheduled', '--wait'] if scheduled else []), 0)
+                refresh.assert_called_once()
+                queue.assert_called_once()
+
     def test_disabled_scheduled_cli_does_no_external_work(self):
         with mock.patch('app.common.connect', return_value=self.con), \
              mock.patch('app.common.load_config', return_value=self.config), \

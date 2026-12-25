@@ -145,8 +145,12 @@ def main(args=None):
     from .common import connect, load_config, load_rules
     from .employees import apply
     from .bitrix24 import Bitrix24
-    config, con = load_config(), connect()
     now = dt.datetime.now(TIMEZONE)
+    if options.scheduled and now.weekday() >= 5:
+        print(json.dumps({'skipped': 'Выходной день. Авторазбор выполняется с понедельника по пятницу.',
+                          'day': now.date().isoformat()}, ensure_ascii=False), flush=True)
+        return 0
+    config, con = load_config(), connect()
     try:
         selection = get_settings(con) if options.scheduled else dict(DEFAULT_SELECTION)
         if options.scheduled and not selection['enabled']:
