@@ -387,7 +387,7 @@ CREATE TABLE IF NOT EXISTS kpi_decisions (
 );
 CREATE TABLE IF NOT EXISTS kpi_exclusions (
     emp TEXT NOT NULL, month TEXT NOT NULL, code TEXT NOT NULL, kind TEXT NOT NULL,
-    ref TEXT NOT NULL, author TEXT NOT NULL, updated TEXT NOT NULL,
+    ref TEXT NOT NULL, author TEXT NOT NULL, updated TEXT NOT NULL, label TEXT,
     PRIMARY KEY(emp, month, code, kind, ref)
 );
 CREATE TABLE IF NOT EXISTS client_approvals (
@@ -533,6 +533,7 @@ ADDED_COLUMNS["workload_onec_documents"] = [("status", "TEXT"), ("payment_pct", 
                                            ("receipt_pct", "REAL"), ("closed_at_source", "TEXT")]
 ADDED_COLUMNS["task_ledger"] = [("project_id", "TEXT")]
 ADDED_COLUMNS["hr_hire_links"] = [("approved_on", "TEXT"), ("task_choice", "TEXT"), ("confirmed_version", "TEXT")]
+ADDED_COLUMNS["kpi_exclusions"] = [("label", "TEXT")]
 ADDED_COLUMNS["clients"] = [("strategy_count", "INTEGER"), ("strategy_date_count", "INTEGER")]
 ADDED_COLUMNS["employees"].extend([("sellbird_workspace", "TEXT"), ("sellbird_mail_revision", "TEXT")])
 ADDED_COLUMNS["activities"].append(("crm_activity_id", "TEXT"))

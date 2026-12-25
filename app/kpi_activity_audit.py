@@ -51,6 +51,9 @@ class ActivityReviews:
             missing |= result is None
         return None if missing else count
 
+    def visible_kp(self, inputs):
+        return _visible_kp(self.engine, inputs, self.exclusions("kp"))
+
     def kp(self, params, fact, inputs):
         kps, letters, pairs = inputs
         since = self.engine.rules.get("kp_with_letters_from")
@@ -59,7 +62,7 @@ class ActivityReviews:
         journal = bool(self.engine.config.get("letters_sheet", {}).get("url"))
         aggregate = not union and not tender and params.get("kp_confirmation", "b24") == "b24"
         if union and self.exclusions("kp"):
-            pairs = _remaining_pairs(self.engine, kps, letters, self.exclusions("kp"))
+            _, _, pairs = self.visible_kp(inputs)
         paired_letters = {l["id"] for l in pairs.values()}
         fixed = approved_kps = 0
         untouched_kps = untouched_letters = 0
@@ -104,11 +107,15 @@ def _now():
     return dt.datetime.now()
 
 
-def _remaining_pairs(engine, kps, letters, excluded):
+def _visible_kp(engine, inputs, excluded):
+    if not excluded:
+        return inputs
     from .engine import match_kp_letters
+    kps, letters, _ = inputs
     included_kps = [r for r in kps if "kp:" + str(r["id"]) not in excluded]
     included_letters = [r for r in letters if "letter:" + str(r["id"]) not in excluded]
-    return match_kp_letters(included_kps, included_letters, engine.rules.get("kp_letter_match_days", 7))
+    pairs = match_kp_letters(included_kps, included_letters, engine.rules.get("kp_letter_match_days", 7))
+    return included_kps, included_letters, pairs
 
 
 def _check(key, label, passed, detail, action=None, required=True):
@@ -255,12 +262,11 @@ def _meetings(engine, employee, ctx, item):
 
 def _kp(engine, employee, ctx, item, fact, reviews):
     p = item.get("params", {})
-    kps, letters, pairs = engine._kp_inputs(employee["login"], ctx)
+    inputs = engine._kp_inputs(employee["login"], ctx)
     since = engine.rules.get("kp_with_letters_from")
     union = bool(since and ctx["month"] >= since)
     excluded = {rid for rid, review in reviews.items() if review["excluded"]}
-    if union and excluded:
-        pairs = _remaining_pairs(engine, kps, letters, excluded)
+    kps, letters, pairs = _visible_kp(engine, inputs, excluded)
     tender = item["code"] == "base_development"
     journal = bool(engine.config.get("letters_sheet", {}).get("url"))
     confirmation = p.get("kp_confirmation", "b24")
@@ -343,13 +349,12 @@ def build(engine, employee, ctx, item, component, kind, review_rows=()):
         records, rules, unallocated = _kp(engine, employee, ctx, item, component["fact"], reviews)
     else:
         raise ValueError("Неизвестная часть KPI")
+    records = [r for r in records if not reviews.get(str(r["id"]), {}).get("excluded")]
     for record in records:
         review = reviews.get(str(record["id"]))
         if review:
             record["review"] = review
-            if review["excluded"]:
-                record["counted"] = False
-            elif review["value"] is not None:
+            if review["value"] is not None:
                 record["counted"] = bool(review["value"])
     since = engine.rules.get("kp_with_letters_from")
     aggregate = (kind == "kp" and item["code"] == "operational_activity" and
@@ -364,7 +369,7 @@ def build(engine, employee, ctx, item, component, kind, review_rows=()):
             row["counted"] = None if 0 < remaining < len(untouched) else bool(remaining)
     if kind == "kp" and reviewed:
         unallocated = max(0, (component["fact"] or 0) - sum(r["counted"] is True for r in records))
-    rules.append("Список содержит все загруженные записи сотрудника за выбранный месяц. Изменения в CRM, 1С и реестре появятся после обновления данных; при отсутствии записи проверьте дату, ответственного и условия выгрузки.")
+    rules.append("Здесь показаны загруженные записи сотрудника за выбранный месяц без удалённых из KPI. Изменения в CRM, 1С и реестре появятся после обновления данных; при отсутствии записи проверьте дату, ответственного и условия выгрузки.")
     return {"kind": kind, "title": component["name"], "fact": component["fact"], "target": component["target"],
             "rules": rules, "records": records,
             "summary": {"total": len(records), "counted": sum(r["counted"] is True for r in records),

@@ -98,7 +98,7 @@ class KPIActivityAuditTest(unittest.TestCase):
         tender = self.audit("calls", "tender", "2026-12")
         self.assertEqual(tender["fact"], 2)
         self.assertTrue(self.row(tender, "ctender2")["counted"])
-        self.assertFalse(self.row(tender, "ctender1")["counted"])
+        self.assertNotIn("ctender1",[r["id"] for r in tender["records"]])
 
     def test_call_funnel_applies_the_rule_in_effect_on_each_day(self):
         first, last = dt.date(2026, 11, 30), dt.date(2026, 12, 1)

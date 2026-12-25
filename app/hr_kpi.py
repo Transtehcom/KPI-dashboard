@@ -93,7 +93,7 @@ def calculate(engine, employee, ctx, code, params):
                                target, "дн", op="<=", source="Битрикс24 + 1С ЗУП"))
         if stats:
             result["review_rows"]=stats["review_rows"]
-            extra.append(_extra("Принято по ЗУП", stats["total"]))
+            extra.append(_extra("Приёмов в KPI", stats["total"]))
             if not stats["complete"]:
                 result.update(hr_state="nodata",hr_note="Ждём полную загрузку приёмов из ЗУП.")
             elif not stats["total"]:

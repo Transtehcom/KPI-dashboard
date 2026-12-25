@@ -121,7 +121,7 @@ def report(con,employee,month,*,details=False):
     result=dict(passed=passing,failed=failed,total=passing+failed,watch=watch,unknown=waiting,
                 at=data["at"],review_rows=review.rows)
     if details:
-        result["rows"]=data["rows"]
+        result["rows"]=[row for row in data["rows"] if not row["excluded"]]
         previous=[]
         for month_id, in con.execute("SELECT month FROM hr_probation_months WHERE month<? ORDER BY month DESC LIMIT 3",(month,)):
             older=report(con,employee,month_id)

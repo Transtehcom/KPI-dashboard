@@ -57,7 +57,7 @@ def report(con, employee, month, *, details=False):
                           revision=old["updated"] if old else "")
         if passed and passed < first:
             # Backdated entries (including months before this KPI launched) remain editable.
-            if details:
+            if details and event not in review.excluded:
                 previous.append(member)
             continue
         expired = deadline<=at and observed>deadline
@@ -77,8 +77,8 @@ def report(con, employee, month, *, details=False):
         if not control["excluded"]:
             totals["plan"] += 1
             totals[state] += 1
-        if details:
-            rows.append(dict(member,state=state,excluded=control["excluded"],
+        if details and not control["excluded"]:
+            rows.append(dict(member,state=state,excluded=False,
                              rejected=bool(marked and marked<=at and old["approved"]==0)))
     result = dict(totals, at=data["at"],review_rows=review.rows)
     if details:

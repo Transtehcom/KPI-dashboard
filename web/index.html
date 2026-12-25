@@ -753,6 +753,29 @@ nav.tabs a[data-tab="personnel"] {white-space:nowrap}
 .op-meta { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0; }
 .op-items { margin: 12px 0; padding: 12px; background: var(--surface-2); border-radius: 6px; }
 .op-amber { border-left: 4px solid #c58b18; padding-left: 10px; background: #c58b1812; }
+.kpi-head-actions,.kpi-removed-btn,.kpi-removed-top,.kpi-removed-body li { display:flex;align-items:center;gap:8px; }
+.kpi-head-actions { flex-wrap:wrap; }
+.kpi-removed-count { border-radius:12px;padding:1px 7px;font-size:12px;font-weight:700;color:var(--teal-ink);background:var(--surface-2); }
+.payment-confirm.kpi-removed-dialog { width:min(716px,calc(100vw - 24px));max-height:85vh;max-height:85dvh; }
+.kpi-removed-dialog[open] { display:flex;flex-direction:column;gap:14px; }
+.kpi-removed-top,.kpi-removed-body li { justify-content:space-between;gap:16px; }
+.kpi-removed-top h2 { margin:0 0 4px; }
+.kpi-removed-dialog input[type=search] { width:100%; }
+.kpi-removed-body { overflow:auto;overscroll-behavior:contain; }
+.kpi-removed-body:empty { display:none; }
+.kpi-removed-body ul { list-style:none;margin:0;padding:0; }
+.kpi-removed-body li { padding:15px 0;border-top:1px solid var(--line);overflow-wrap:anywhere; }
+.kpi-removed-body li>div { min-width:0; }
+.kpi-removed-label { font-weight:600;line-height:1.45;margin:5px 0; }
+.kpi-removed-body li button { color:var(--teal-ink);font-weight:600;flex-shrink:0; }
+.kpi-missing-source { margin-top:5px;line-height:1.5; }
+@media (max-width:540px) {
+  .payment-confirm.kpi-removed-dialog { padding:16px; }
+  .kpi-removed-body li { gap:10px;align-items:flex-start;flex-direction:column; }
+  .kpi-removed-body li button { min-height:40px; }
+  .kpi-head-actions { gap:6px; }
+  .kpi-head-actions .btn { font-size:12px;padding:6px 9px;min-height:38px; }
+}
 .kpi-review-controls { display:inline-flex; align-items:center; gap:2px; white-space:nowrap; }
 .kpi-review-table { max-height: min(60vh, 32rem); }
 .kpi-review-table th { position: sticky; top: 0; background: var(--surface); }
@@ -2430,6 +2453,102 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${summary ? `<aside class="cf-side">${followupSummary(summary)}</aside>` : ""}</div></div>`;
   }
 
+  function kpiDeletedButton(d) {
+    if (PREVIEW || state.boot.me.role !== "manager" || d.deleted_count == null) return "";
+    const count = d.deleted_count ? `<span class="kpi-removed-count">${nf(d.deleted_count)}</span>` : "";
+    return `<button type="button" class="btn kpi-removed-btn" id="kpiDeleted" aria-haspopup="dialog">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/>
+      </svg>Удалённые записи${count}</button>`;
+  }
+
+  function kpiDeletedRow(row, index) {
+    const title = row.n ? "KPI " + row.n + " · " + row.title : row.title;
+    const time = row.removed_at ? operationsMoment(row.removed_at) : "";
+    return `<li><div>
+      <div class="eyebrow">${esc(title)}</div>
+      <div class="kpi-removed-label">${esc(row.label)}</div>
+      <div class="small muted">${esc(row.category)} · ${esc(row.author||"Администратор")}${time ? " · " + time : ""}</div>
+      ${row.available ? "" : '<div class="small kpi-missing-source">Записи сейчас нет в данных источника. После восстановления она вернётся в KPI, когда появится в данных.</div>'}
+      </div><button class="btn" type="button" data-restore-record="${index}">Восстановить</button></li>`;
+  }
+
+  async function openKpiDeleted(d, trigger, save) {
+    if (!kpiDeletedButton(d) || document.getElementById("kpiDeletedDialog")) return;
+    const dlg = document.createElement("dialog");
+    dlg.id = "kpiDeletedDialog";
+    dlg.className = "payment-confirm kpi-removed-dialog";
+    dlg.setAttribute("aria-labelledby","kpiDeletedTitle");
+    dlg.innerHTML = `<div class="kpi-removed-top">
+        <div><h2 id="kpiDeletedTitle">Удалённые записи</h2>
+          <div class="muted small">${esc(d.name)} · ${esc(mLabel(d.month))}</div></div>
+        <button type="button" class="btn" data-close>Закрыть</button>
+      </div>
+      <input type="search" aria-label="Поиск по удалённым записям" placeholder="Поиск по KPI, записи или автору" hidden>
+      <div class="small" role="status">Загружаю записи…</div>
+      <div class="kpi-removed-body"></div>`;
+    const close = dlg.querySelector("[data-close]"), search = dlg.querySelector("input");
+    const status = dlg.querySelector('[role="status"]'), body = dlg.querySelector(".kpi-removed-body");
+    close.onclick = () => dlg.close();
+    dlg.addEventListener("close",()=>{ dlg.remove(); if (trigger.isConnected) trigger.focus({preventScroll:true}); },{once:true});
+    document.body.append(dlg);
+    dlg.showModal();
+    try {
+      const {records} = await api("/api/kpi-deleted?" + new URLSearchParams({login:d.login,month:d.month}));
+      if (!dlg.open) return;
+      if (!records.length) {
+        status.textContent = "За этот месяц удалённых записей нет.";
+        return;
+      }
+      const pager = {};
+      const rows = records.map((r,index)=>({index,row:r,
+        text:[r.label,r.title,r.category,r.author,"KPI "+r.n].join(" ").toLocaleLowerCase("ru")}));
+      const draw = () => {
+        const query = search.value.trim().toLocaleLowerCase("ru");
+        const matches = query ? rows.filter(r=>r.text.includes(query)) : rows;
+        const page = pgInfo(pager,matches.length);
+        status.textContent = matches.length ? "После восстановления дашборд пересчитает KPI за выбранный месяц." : "Ничего не найдено.";
+        body.innerHTML = (matches.length>20 ? pgHtml(pager,matches.length,"записей") : "") +
+          `<ul>${matches.slice(page.from,page.to).map(r=>kpiDeletedRow(r.row,r.index)).join("")}</ul>`;
+        pgBind(body,pager,draw);
+        body.scrollTop = 0;
+      };
+      search.hidden = false;
+      search.oninput = () => { pager.page = 0; draw(); };
+      draw();
+      let busy = false;
+      body.addEventListener("click", async event => {
+        const button = event.target.closest("[data-restore-record]");
+        if (!button || busy) return;
+        const row = records[Number(button.dataset.restoreRecord)];
+        if (!row) return;
+        busy = true;
+        search.disabled = true;
+        body.inert = true;
+        status.textContent = "Восстанавливаю запись…";
+        try {
+          await save("/api/kpi-exclusion", {emp:d.login,month:d.month,code:row.code,kind:row.kind,
+                                          ref:row.ref,value:false,revision:row.revision});
+          if (dlg.open) dlg.close();
+          sideCache = {};
+          toast(row.available ? "Запись восстановлена в KPI" : "Удаление отменено. Ожидаются данные источника.");
+          await refreshKpi(d);
+        } catch (error) {
+          if (error.message !== "auth") {
+            if (dlg.open) status.textContent = error.message;
+            else toast(error.message);
+          }
+        } finally {
+          busy = false;
+          body.inert = false;
+          search.disabled = false;
+        }
+      });
+    } catch (error) {
+      if (error.message !== "auth") status.textContent = error.message;
+    }
+  }
+
   function kpiReviewList(position, item) {
     const reviewedInCriteria = (position === "pm" && item.code === "operational_activity")
       || (position === "tender" && item.code === "base_development");
@@ -2441,19 +2560,20 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   function kpiDecisionControl(row, isMgr) {
     const auto = row.auto == null ? "?" : row.auto ? "✓" : "×";
     const autoText = row.auto == null ? "результат не определён" : row.auto ? "засчитано" : "не засчитано";
-    if (!isMgr) return row.excluded ? "Исключено" : esc(row.value == null ? "Авто · " + autoText : row.value ? "Да" : "Нет");
+    if (row.excluded) return "";
+    if (!isMgr) return esc(row.value == null ? "Авто · " + autoText : row.value ? "Да" : "Нет");
     const key = `data-ref="${esc(row.ref)}" data-kind="${esc(row.kind)}"`;
-    if (row.excluded) return `<span class="small muted">Исключено</span> <button type="button" class="link-btn" data-review-exclude="0" ${key}>Вернуть</button>`;
     return `<span class="kpi-review-controls"><select class="kpi-decision" data-review-kind="${esc(row.kind)}" ${key} title="Автоматический расчёт: ${autoText}" aria-label="Согласование: ${esc(row.label)}">
       ${[["", "Авто " + auto], ["1", "Да"], ["0", "Нет"]].map(([v, label]) => `<option value="${v}" ${String(row.value ?? "") === v ? "selected" : ""} ${v==="1" && row.kind==="productivity" && row.dated===false?'disabled title="Сначала сохраните дату адаптации"':""}>${label}</option>`).join("")}</select>
-      <button type="button" class="kpi-remove" data-review-exclude="1" ${key} data-label="${esc(row.label)}" title="Исключить из расчёта" aria-label="Исключить из расчёта: ${esc(row.label)}">×</button></span>`;
+      <button type="button" class="kpi-remove" data-review-exclude="1" ${key} data-label="${esc(row.label)}" title="Удалить из KPI" aria-label="Удалить из KPI: ${esc(row.label)}">×</button></span>`;
   }
 
   function auditRecord(r) {
     const words = { pass: "Выполнено", fail: "Не выполнено", unknown: "Нет подтверждения", na: "Не требуется" };
     const icons = { pass: "✓", fail: "✕", unknown: "?", na: "—" };
-    const duplicate = r.duplicate && r.review?.value == null && !r.review?.excluded;
-    const result = r.review?.excluded ? "Исключено из расчёта" : duplicate ? "Уже учтено с другой записью · повторно не добавляется" : r.counted === true ? "Засчитано в KPI" : r.counted === false ? "Не засчитано в KPI" : "Участие конкретной записи не определено";
+    if (r.review?.excluded) return "";
+    const duplicate = r.duplicate && r.review?.value == null;
+    const result = duplicate ? "Уже учтено с другой записью · повторно не добавляется" : r.counted === true ? "Засчитано в KPI" : r.counted === false ? "Не засчитано в KPI" : "Участие конкретной записи не определено";
     const tone = duplicate || r.counted == null ? "unknown" : r.counted ? "pass" : "fail";
     const when = r.when ? ruDay(r.when.slice(0, 10)) + (r.when.length > 10 ? " " + r.when.slice(11, 16) : "") : "Дата не указана";
     const title = crmLink(r.title, r.url);
@@ -2580,7 +2700,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
 
   function hrDecision(item, ref, title) {
     const row = item.review_rows?.find(r=>r.ref===ref);
-    if (!row || (state.boot.me.role!=="manager" && !row.excluded && row.value==null)) return "";
+    if (!row || row.excluded || (state.boot.me.role!=="manager" && row.value==null)) return "";
     return `<div class="hr-decision">${kpiDecisionControl({...row,label:title || row.label},state.boot.me.role==="manager")}</div>`;
   }
 
@@ -2716,17 +2836,17 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${available.map(t=>option(t.id,`№ ${t.id} · ${t.title} · с ${hrDate(t.start)}`)).join("")}
           </select>
         </label>
-        ${hrVacancy(row,index,h.offers,offers)}
-        <div data-hr-time aria-live="polite">${hrTaskInfo(row,selected,match.choice)}</div>
         ${hrApprovalInput(row.approved_on,row.date,title,index)}
         <div data-hr-transfer>${hrTakeButtons(selected?.approval_dates,row.date)}</div>
+        ${hrVacancy(row,index,h.offers,offers)}
+        <div data-hr-time aria-live="polite">${hrTaskInfo(row,selected,match.choice)}</div>
       </div>`;
     }).join("");
     const hires = rows ? `<details class="manual hr-pick" ${h.unresolved || h.missing_approvals?"open":""}>
       <summary>${esc(h.project_title)} · ${h.counted} из ${h.total}</summary>
       <p class="small muted">Сверьте задачу с приёмом в ЗУП. Для нескольких приёмов можно выбрать одну задачу. Дата утверждения учитывается отдельно и не меняет премию.</p>
       ${rows}</details>` : "";
-    return `<div class="hr-pick"><form data-hr-source="hiring">${searches}${hires}
+    return `<div class="hr-pick"><form data-hr-source="hiring">${hires}${searches}
       <div class="hr-apply hr-save"><button type="submit" class="btn" disabled>Сохранить даты и привязки</button><span role="status"></span></div>
     </form></div>${pending}`;
   }
@@ -2761,7 +2881,6 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${panel("Прошли испытание",visible.filter(r=>r.outcome!==null && (r.passed??r.outcome)))}
       ${panel("Работают менее трёх месяцев",visible.filter(r=>r.active && r.outcome===null))}
       ${panel("Без результата за месяц",visible.filter(r=>!r.active && r.outcome===null))}
-      ${panel("Исключены из расчёта",people.filter(r=>r.excluded))}
       ${hrMonthLinks(q.previous,"Не прошли в другие месяцы")}`;
   }
 
@@ -2773,10 +2892,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const person=(row,previous=false)=>{
       const name=row.name || "Имя не загружено";
       const index=people.indexOf(row);
-      const note=row.excluded?"Исключено из расчёта":previous?"Пройдена в предыдущем месяце":
+      if (row.excluded) return "";
+      const note=previous?"Пройдена в предыдущем месяце":
         row.state==="pending"?`Осталось ${nf(row.remaining)} дн.`:status[row.state];
       const label=row.later_month?`<button type="button" class="link-btn" data-hr-month="${esc(row.later_month)}">
-        Открыть отметку за ${esc(mLabel(row.later_month))}</button>`:row.excluded?"":
+        Открыть отметку за ${esc(mLabel(row.later_month))}</button>`:
         `<div class="hr-approval">
           <label class="small">Дата прохождения
             <input type="date" data-adaptation-date="${index}" min="${esc(row.hire)}" max="${esc(row.limit)}"
@@ -2809,7 +2929,6 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${group("Уволены без отметки",active("dismissed"),true)}
       ${group("Идёт адаптация",active("pending"),true)}
       ${group("Прошли в этом месяце",active("passed"))}
-      ${group("Исключены из расчёта",q.rows.filter(r=>r.excluded))}
       ${group("Исправить ранее внесённые даты",q.previous,false,true)}
       <div class="hr-apply hr-save"><button type="submit" class="btn" disabled>Сохранить даты адаптации</button>
         <span role="status"></span></div>
@@ -3087,10 +3206,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const opts = (v) => ["", 100, 75, 50, 25, 0].map((o) => `<option value="${o}" ${String(v ?? "") === String(o) ? "selected" : ""}>${o === "" ? "—" : o}</option>`).join("");
     return `<div class="manual"><div class="eyebrow">Еженедельная оценка руководителя</div>
       <div class="scroll"><table><thead><tr><th>Неделя с</th>${crit.map((c) => `<th>${esc(titles[c])}</th>`).join("")}<th>Комментарий</th></tr></thead><tbody>
-      ${d.weeks.map((w, wi) => `<tr><td class="num">${dLabel(w)}</td>${crit.map((c) => {
+      ${d.weeks.map((w, wi) => !crit.some(c=>it.manual.weeks[c][wi]) ? "" : `<tr><td class="num">${dLabel(w)}</td>${crit.map((c) => {
         const s = it.manual.weeks[c][wi];
+        if (!s) return "<td>—</td>";
         return `<td>${isMgr ? `<select aria-label="${esc(titles[c])}, неделя с ${dLabel(w)}" data-score data-week="${w}" data-crit="${c}">${opts(s.score)}</select>` : `<span class="num">${s.score ?? "—"}</span>`}</td>`;
-      }).join("")}<td>${(() => { const cm = crit.map((c) => it.manual.weeks[c][wi].comment).filter(Boolean).join("; ");
+      }).join("")}<td>${(() => { const cm = crit.map((c) => it.manual.weeks[c][wi]?.comment).filter(Boolean).join("; ");
         return isMgr ? `<input type="text" aria-label="Комментарий, неделя с ${dLabel(w)}" data-comment data-week="${w}" value="${esc(cm)}" placeholder="замечания">` : `<span class="small">${esc(cm) || "—"}</span>`; })()}</td></tr>`).join("")}
       </tbody></table></div>${isMgr ? `<div class="small muted">${crit.includes("cargo_safety") ? "Итог — среднее по заполненным неделям. Пустые недели исключаются из среднего. Выплата пропорциональна целому итоговому проценту, максимум 1 500 ₽." : "100 — без замечаний. Пункт выполнен, если средняя оценка за месяц 100."}</div>` : ""}</div>`;
   }
@@ -3235,7 +3355,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     main.innerHTML = `
       <div class="head"><div><div class="eyebrow">${esc(d.department)} · ${esc(d.position_title)}</div><h1>${crmLink(d.name, d.url)}</h1>
         <div class="sub">${mLabel(d.month)} · ${inProg ? `идёт ${d.working_days_elapsed}-й рабочий день из ${d.working_days}` : `${d.working_days} рабочих дней`}</div></div>
-        ${isMgr ? `<button class="btn" type="button" id="backBtn">← Вся команда</button>` : kpiRulesButton()}</div>
+        ${isMgr ? `<div class="kpi-head-actions">${!trial?kpiDeletedButton(d):""}<button class="btn" type="button" id="backBtn">← Вся команда</button></div>` : kpiRulesButton()}</div>
       ${d.position === "hr" && !d.absent ? hrSummary(d) : ""}
       ${d.marketing_evidence ? `<div class="trial-banner"><span>Данные Битрикс24 на ${esc(operationsMoment(d.marketing_evidence.asof))}. ${d.items.some(i=>i.status==="awaiting") ? "В сумму входят только оценённые показатели." : ""}</span>${b.marketing_funnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}</div>` : ""}
       ${trial?`<div class="trial-banner"><span><b>Пробный расчёт</b> · Данные Битрикс24 на ${esc(operationsMoment(d.marketing_trial.asof))}. На премию и итоги команды не влияет.</span>${b.marketing_funnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}</div>`:""}
@@ -3341,12 +3461,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       card.addEventListener("click", async event => {
         const button = event.target.closest("[data-review-exclude]");
         if (!button || !isMgr) return;
-        const exclude = button.dataset.reviewExclude === "1";
-        if (exclude && !window.confirm(`Исключить «${button.dataset.label}» из расчёта этого KPI за ${mLabel(d.month)}? Запись можно будет вернуть.`)) return;
+        if (!window.confirm(`Удалить «${button.dataset.label}» из этого KPI за ${mLabel(d.month)}? Вернуть запись можно в разделе «Удалённые записи».`)) return;
         button.disabled = true;
         try {
-          await save("/api/kpi-exclusion", {emp:d.login, month:d.month, code, kind:button.dataset.kind, ref:button.dataset.ref, value:exclude});
-          sideCache = {}; toast(exclude ? "Запись исключена из расчёта" : "Запись возвращена в расчёт"); refreshKpi(d);
+          await save("/api/kpi-exclusion", {emp:d.login, month:d.month, code, kind:button.dataset.kind, ref:button.dataset.ref, value:true});
+          sideCache = {}; toast("Запись удалена из KPI"); await refreshKpi(d);
         } catch (error) { if (error.message !== "auth") toast(error.message); }
         finally { button.disabled = false; }
       });
@@ -3391,6 +3510,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       } catch (e) { select.value = previous; if (e.message !== "auth") toast(e.message); }
       finally { select.disabled = false; }
     }));
+    const deleted = document.getElementById("kpiDeleted");
+    if (deleted) deleted.addEventListener("click", () => openKpiDeleted(d,deleted,save));
     const back = document.getElementById("backBtn");
     if (back) back.addEventListener("click", () => { state.view = "team"; location.hash = "team"; load(); });
     main.querySelectorAll("form[data-month-assessment]").forEach((form) => form.addEventListener("submit", async (event) => {

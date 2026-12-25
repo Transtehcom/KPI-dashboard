@@ -37,7 +37,7 @@ def kpi_exclusions(con, emp, month, code, kind):
                                           (emp, month, code, kind))}
 
 
-def set_kpi_exclusion(con, emp, month, code, kind, ref, value, author):
+def set_kpi_exclusion(con, emp, month, code, kind, ref, value, author, *, label=None):
     if type(value) is not bool:
         raise ValueError("Не указано действие с записью")
     # До октября одна реализация участвует и в доле своевременных оплат, и в максимальной просрочке.
@@ -45,8 +45,9 @@ def set_kpi_exclusion(con, emp, month, code, kind, ref, value, author):
     kinds = ("payment_on_time", "sale_due") if code == "receivables_pm" and kind in ("payment_on_time", "sale_due") else (kind,)
     keys = [(emp, month, code, item, ref) for item in kinds]
     if value:
-        con.executemany("INSERT OR REPLACE INTO kpi_exclusions VALUES(?,?,?,?,?,?,datetime('now'))",
-                        [(*key, author) for key in keys])
+        stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
+        con.executemany("""INSERT OR IGNORE INTO kpi_exclusions(emp,month,code,kind,ref,author,updated,label)
+                           VALUES(?,?,?,?,?,?,?,?)""", [(*key, author, stamp, label) for key in keys])
     else:
         con.executemany("DELETE FROM kpi_exclusions WHERE emp=? AND month=? AND code=? AND kind=? AND ref=?", keys)
 
@@ -294,6 +295,8 @@ def entry(con, code, emp, month_first, month_last, minimum_amount_novat=None):
         # реализации месяца и более ранние, ещё не отмеченные оплаченными
         rows = con.execute("SELECT * FROM sales WHERE emp=? AND (dt BETWEEN ? AND ? OR (dt < ? AND paid_date IS NULL)) "
                            "ORDER BY dt", (emp, first, last + "T23:59:59", first)).fetchall()
+        removed = kpi_exclusions(con, emp, first[:7], code, "sale_due")
+        rows = [row for row in rows if str(row["id"]) not in removed]
         columns = ["Реализация", "Дата", "Клиент", "Выручка без НДС, ₽"]
         cells = [[r["doc"], (r["dt"] or "")[:10], r["client"], r["revenue"]] for r in rows]
     else:
@@ -305,6 +308,9 @@ def entry(con, code, emp, month_first, month_last, minimum_amount_novat=None):
             rows = con.execute("SELECT * FROM supplier_orders WHERE emp=? AND dt BETWEEN ? AND ? "
                                "AND (? IS NULL OR amount_novat>=?) ORDER BY dt",
                                (emp, first, last, row_minimum, row_minimum)).fetchall()
+        if code == "deferred_payment":
+            removed = kpi_exclusions(con, emp, first[:7], code, "supplier_order")
+            rows = [row for row in rows if str(row["id"]) not in removed]
         columns = ["Заказ", "Дата", "Поставщик", "Сумма без НДС, ₽"]
         cells = [[r["doc"], r["dt"], r["supplier"], r["amount_novat"]] for r in rows]
     manual = {}
@@ -317,7 +323,11 @@ def entry(con, code, emp, month_first, month_last, minimum_amount_novat=None):
                   "manual": sorted(manual.get(r["id"], set()) & set(fields))} for r, c in zip(rows, cells)],
     }
     if code == "competitive_purchases" and minimum_amount_novat is not None:
-        eligible = {row["id"] for _, items, _ in qualifying_purchase_groups(rows, minimum_amount_novat) for row in items}
+        removed = kpi_exclusions(con, emp, first[:7], code, "purchase")
+        groups = list(qualifying_purchase_groups(rows, minimum_amount_novat))
+        hidden = {r["id"] for key, items, _ in groups if ":".join(map(str, key)) in removed for r in items}
+        result["rows"] = [row for row in result["rows"] if row["ref"] not in hidden]
+        eligible = {row["id"] for _, items, _ in groups for row in items}
         result["lot_candidates"] = [row for row in result["rows"] if row["ref"] not in eligible]
         result["rows"] = [row for row in result["rows"] if row["ref"] in eligible]
         result["lot_threshold"] = minimum_amount_novat
@@ -331,7 +341,10 @@ def entry(con, code, emp, month_first, month_last, minimum_amount_novat=None):
         # Все связанные заказы остаются видны, даже если дата одного из них вне месяца.
         all_rows = con.execute("SELECT * FROM supplier_orders WHERE emp=? ORDER BY dt,doc,id", (emp,)).fetchall()
         groups, result["rows"] = [], []
+        removed = kpi_exclusions(con, emp, first[:7], code, "customer_order")
         for group in delivery_groups(all_rows, delivery_overrides(con)):
+            if str(group["ref"]) in removed:
+                continue
             if not group["planned_date"] or not first <= group["planned_date"] <= last:
                 continue
             group["delivery_delta"] = delivery_deviation(group, dt.date.today())

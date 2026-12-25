@@ -160,12 +160,13 @@ def attach(con, cfg, employee, month, params, report, links, *, details):
     review=RecordReview(con,employee["login"],month,"hr_vacancy_time","hire")
     counts={}
     for row in rows:
-        counts[row["date"]]=counts.get(row["date"],0)+1
+        if row["event"] not in review.excluded:
+            counts[row["date"]]=counts.get(row["date"],0)+1
     durations=[]
     unresolved=opened=consistent=different=0
     for index,row in enumerate(rows,1):
         memo=links[row["event"]]
-        match=resolve(row,tasks,memo['task_choice'] or 'auto',memo['confirmed_version'],counts[row["date"]]==1)
+        match=resolve(row,tasks,memo['task_choice'] or 'auto',memo['confirmed_version'],counts.get(row["date"])==1)
         row["recruitment"]=match
         decision=review.apply(row["event"],f"Приём № {index}",True if match["confirmed"] else None)
         control=review.rows[-1]
@@ -224,7 +225,7 @@ def automation(con,cfg,employee,month,params,*,details=False):
             done+=int(bool(chosen))
             result["late"]+=int(state=="late")
             result["no_deadline"]+=int(state=="no_deadline")
-        if details:
+        if details and not rev["excluded"]:
             rows.append(dict(id=t["id"],title=t.get('title',''),created=t["created"],deadline=deadline,
                              closed=closed,state=state,parent=t.get('parent'),url=object_url(cfg,'task',t['id'],t['uid'])))
     if details:

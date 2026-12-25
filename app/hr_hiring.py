@@ -132,10 +132,24 @@ def report(con, employee, month, expected, *, details=False, config=None, params
     valid = expected is not None and len(hires)==expected
     offers = _options(con,month) if hires and valid else {}
     rows = [_resolve(h,offers) for h in hires] if valid else []
+    result = {}
+    if params is not None:
+        from . import hr_projects,hr_quality
+        result["rows"]=rows
+        hr_projects.attach(con,config or {},employee,month,params,result,{r["event"]:r for r in hires},details=details)
+        # Verify the full ZUP import before applying month-specific exclusions to the displayed totals.
+        rows = [r for r,review in zip(rows,result["review_rows"]) if not review["excluded"]]
+        result.pop("rows")
+        if details:
+            staff=hr_quality.read(con,month) or {}
+            names={r["event"]:r["name"] for r in staff.get("rows",[])}
+            for row in rows:
+                row["name"]=names.get(row["event"],"")
+            _approval_details(con,employee,result)
     counts = Counter(r["status"] for r in rows)
     durations = [r["days"] for r in rows if r["days"] is not None]
     approvals = [r["approval_days"] for r in rows if r["approval_days"] is not None]
-    result = dict(complete=valid, total=expected, matched=len(durations), pending=counts["review"],
+    result.update(complete=valid, total=len(rows) if valid else expected, matched=len(durations),pending=counts["review"],
                   approved=len(approvals), missing_approvals=len(rows)-len(approvals),
                   approval_mean=sum(approvals)/len(approvals) if approvals else None,
                   automatic=counts["automatic"], manual=counts["manual"], external=counts["external"],
@@ -143,19 +157,6 @@ def report(con, employee, month, expected, *, details=False, config=None, params
     if details:
         upper = max((r["date"] for r in rows),default="")
         result.update(rows=rows, offers=[v for v in offers.values() if v["published"]<=upper])
-    if params is not None:
-        from . import hr_projects,hr_quality
-        if details:
-            staff=hr_quality.read(con,month) or {}
-            names={r["event"]:r["name"] for r in staff.get("rows",[])}
-            for row in rows:
-                row["name"]=names.get(row["event"],"")
-        result["rows"]=rows
-        hr_projects.attach(con,config or {},employee,month,params,result,{r["event"]:r for r in hires},details=details)
-        if details:
-            _approval_details(con,employee,result)
-        else:
-            result.pop("rows")
     return result
 
 

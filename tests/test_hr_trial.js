@@ -135,6 +135,8 @@ assert.match(ctx.hrTakeButtons(["2026-12-01","2026-12-15"],"2026-12-03"),/01.12.
 assert.doesNotMatch(ctx.hrTakeButtons(["2026-12-01","2026-12-15"],"2026-12-03"),/15.12.2026/);
 const withBoth=ctx.hrSourceControls({hr_controls:{hiring:{...hrLinks.hr_controls.hiring,open_searches:waiting}}},hireItem);
 assert.match(withBoth,/Вторая задача/);
+assert.ok(withBoth.indexOf("data-hr-row") < withBoth.indexOf("Открытые задачи без привязки"));
+assert.ok(withBoth.indexOf("data-hr-approved") < withBoth.indexOf("data-hr-time"));
 assert.match(withBoth,/Сохранить даты и привязки/);
 assert.match(withBoth,/Открытые задачи без привязки/);
 assert.equal(ctx.hrSourceControls({hr_controls:{hiring:{rows:[],open_searches:{rows:[]}}}},hireItem),"");

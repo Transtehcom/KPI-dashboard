@@ -40,6 +40,25 @@ class ProcurementLogisticsReviewTest(unittest.TestCase):
                     self.assertIsNone(excluded["components"][0]["fact"])
                     self.assertTrue(excluded["review_rows"][0]["excluded"])
                     self.assertEqual(excluded["review_rows"][0]["value"], 1)
+                    if code!="competitive_purchases":
+                        self.assertEqual(excluded["details"]["rows"],[])
+                    else:
+                        self.assertNotIn("ЗП-1",str(excluded["extra"]))
+                        self.assertNotIn("ЗП-1",str(excluded["details"]["rows"]))
+                    if code=="logistics_budget":
+                        self.assertEqual(excluded["details"]["budget_inclusion"]["rows"],[])
+                        self.assertNotIn("Заказ'",str(excluded["extra"][0]["members"]))
+                    from app import manual
+                    if code in manual.ENTRY:
+                        ctx=self.engine._ctx(self.month)
+                        form=manual.entry(self.con,code,role,ctx["first"],ctx["last"],minimum_amount_novat=500000)
+                        if code == "competitive_purchases":
+                            self.assertEqual([r["ref"] for r in form["rows"]], ["o3", "o4"])
+                            self.assertNotIn("ЗП-1", str(form.get("lot_candidates", [])))
+                        else:
+                            self.assertEqual(form["rows"], [])
+                        if code == "on_time_delivery":
+                            self.assertEqual(form["groups"], [])
                     set_kpi_exclusion(*key, False, "boss")
                     restored = self.result(code, role)
                     self.assertFalse(restored["review_rows"][0]["excluded"])

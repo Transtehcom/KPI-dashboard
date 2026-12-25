@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from .crm_links import employee_url, portal_origin
 from . import call_feedback, call_recheck, operations, operations_views, marketing, hr_trial, hr_kpi
-from . import tender_followups, daily_calls
+from . import tender_followups, daily_calls, kpi_deleted
 from . import mail_credentials, workmail
 from . import supplier_directory
 from . import supplier_export, gpt_voice, help_requests
@@ -408,6 +408,7 @@ class App:
             if it["code"] == "tender_receivables" or it.get("uses_penalties"):
                 it["penalties"] = manual.penalties_block(self.con, login, month)
                 it["penalties"]["source_known"] = bool(it.get("penalties_source_known"))
+            kpi_deleted.active_item(it)
         r["trend"] = self.engine.year_trend(login, month[:4], selected=r)
         r["weeks"] = weeks_of_month(month)
         return r
@@ -1245,6 +1246,16 @@ class Handler(BaseHTTPRequestHandler):
                         return JsonResponse(metrics.logistics(report_con, names, date_from, date_to, since.isoformat(), today_))
                     return JsonResponse(metrics.supply(report_con, names, date_from, date_to, today=today_,
                                                          params=app.config.get("metrics", {}).get("supply")))
+                if path == "/api/kpi-deleted":
+                    if not is_mgr:
+                        return JsonResponse({"error":"Удалённые записи доступны администратору."},403)
+                    if method != "GET":
+                        return JsonResponse({"error":"Метод недоступен."},405)
+                    login = self.employee_param(q.get("login"))
+                    if not app.engine.employee(login).get("position"):
+                        raise BadRequest("Сотруднику не назначен KPI")
+                    return JsonResponse({"login":login, "month":month,
+                                         "records":kpi_deleted.listing(app.engine,login,month)})
                 if path == "/api/kpi-records" and method == "GET":
                     login = q.get("login") or me["login"]
                     if not is_mgr and login != me["login"] and not employees.can_view_colleague_kpi(me, app.user(login)):
@@ -1271,6 +1282,8 @@ class Handler(BaseHTTPRequestHandler):
                         trend = app.cached_report(("employee-trend", login, month), lambda: app.engine.trend(login, month))
                         return JsonResponse({"trend": trend})
                     result = app.employee(login, month)
+                    if is_mgr:
+                        result["deleted_count"] = kpi_deleted.count(app.con,login,month)
                     if not is_mgr and login != me["login"] and result.get("absence"):
                         # Department reviewers see adjusted norms and day counts, not private reasons or dates.
                         result["absence"].update(periods=[], truancy=[])
@@ -1306,6 +1319,7 @@ class Handler(BaseHTTPRequestHandler):
                             elif evidence and not result["absent"]:
                                 from . import marketing_review
                                 marketing_review.apply(app.con, app.config, login, month, evidence)
+                                kpi_deleted.active_marketing(evidence, result["items"])
                                 result["marketing_evidence"] = {k: v for k, v in evidence.items()
                                                                 if k in ("month", "asof", "cutoff", "items")}
                         else:
@@ -1481,20 +1495,12 @@ class Handler(BaseHTTPRequestHandler):
                     employee = app.engine.employee(emp)
                     if not employee or employee.get("position") not in app.rules["positions"]:
                         raise BadRequest("Сотруднику не назначен KPI")
-                    item = next((row for row in app.engine.compute(emp, month)["items"] if row["code"] == code), {})
-                    record = next((row for row in item.get("review_rows", [])
-                                   if row["kind"] == kind and str(row["ref"]) == ref), None)
-                    if record is None:
-                        raise BadRequest("Запись не входит в этот KPI сотрудника за выбранный месяц")
-                    if (code == "hr_productivity" and path == "/api/kpi-decision"
-                            and b["value"] == 1 and not record.get("dated")):
-                        raise BadRequest("Сначала укажите и сохраните дату прохождения адаптации.")
                     try:
-                        with app.con:
-                            write = manual.set_kpi_decision if path == "/api/kpi-decision" else manual.set_kpi_exclusion
-                            write(app.con, emp, month, code, kind, ref, b["value"], me["login"])
+                        with db_lock(), app.con:
+                            kpi_deleted.update(app.engine,emp,month,code,kind,ref,b,me["login"],
+                                               exclusion=path == "/api/kpi-exclusion")
                     except ValueError as exc:
-                        raise BadRequest(str(exc))
+                        raise BadRequest(str(exc)) from None
                     return JsonResponse({"ok": True})
                 if path == "/api/client-approval" and method == "POST":
                     emp = self.employee_param(b.get("emp"))

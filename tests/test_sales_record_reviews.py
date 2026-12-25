@@ -64,6 +64,36 @@ class SalesRecordReviewsTest(unittest.TestCase):
         self.decide("gross_profit", "sale", "unknown", 0)
         self.assertEqual(self.calc("gross_profit"), [60])
 
+    def test_paired_invoice_disappears_once_and_restores_both_checks(self):
+        from app import kpi_deleted, manual
+        self.con.execute("INSERT INTO sales (id,emp,dt,revenue,due_date,doc) "
+                         "VALUES ('r','pm','2026-09-01',100,'2026-09-02','Долг')")
+        code = 'receivables_pm'
+        self.exclude(code, "payment_on_time", "r")
+        self.assertEqual(kpi_deleted.count(self.con, "pm", "2026-09"), 1)
+        def view():
+            item = self.engine.calc_receivables_pm(self.emp, self.ctx, {"overdue_days_max": 5})
+            item["entry"] = manual.entry(self.con, code, "pm", self.ctx["first"], self.ctx["last"])
+            kpi_deleted.active_item(item)
+            return [len(item[k]["rows"]) for k in ("details", "entry")] + [len(item["review_rows"])]
+        self.assertEqual(view(), [0, 0, 0])
+        self.exclude(code, "sale_due", "r", False)
+        self.assertEqual(view(), [1, 1, 2])
+
+    def test_forms_keep_unrelated_criteria_and_fines_visible(self):
+        from app import kpi_deleted
+        self.con.execute("INSERT INTO manual_scores VALUES('pm','2026-09-07','docs',99,'убрать','boss','now')")
+        self.con.execute("INSERT INTO manual_scores VALUES('pm','2026-09-07','tasks',88,'оставить','boss','now')")
+        self.exclude("exec_discipline", "docs_week", "2026-09-07")
+        item = self.engine.calc_exec_discipline(self.emp, self.ctx, {})
+        kpi_deleted.active_item(item)
+        self.assertNotIn("убрать", str(item))
+        self.assertIn("оставить", str(item))
+        item = {"review_rows":[{"kind":"penalty","ref":"manual:1","excluded":True}],
+                "penalties":{"rows":[{"id":1}],"onec_rows":[{"id":"1"}]}}
+        kpi_deleted.active_item(item)
+        self.assertEqual(item["penalties"], {"rows":[], "onec_rows":[{"id":"1"}]})
+
     def test_fine_and_late_invoice_reviews_can_restore_receivables(self):
         self.con.execute("INSERT INTO sales (id,emp,dt,revenue,due_date) "
                          "VALUES ('r','pm','2026-08-01',100,'2026-09-01')")

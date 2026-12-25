@@ -33,7 +33,8 @@ class ActivityRecordReviewTest(unittest.TestCase):
         self.assertEqual(data["fact"], 1)
         rows = {r["id"]: r for r in data["records"]}
         self.assertTrue(rows[second["id"]]["counted"])
-        self.assertTrue(rows[first["id"]]["review"]["excluded"])
+        self.assertNotIn(first["id"],rows)
+        self.assertEqual(data["summary"]["total"],1)
         self.exclude("calls", first["id"], False)
         self.assertEqual(self.audit("calls")["fact"], 0)
 
@@ -56,6 +57,10 @@ class ActivityRecordReviewTest(unittest.TestCase):
         data = self.audit("kp")
         self.assertEqual(data["fact"], 1)
         self.assertTrue(next(r for r in data["records"] if r["id"] == "letter:2")["counted"])
+        self.assertEqual([r["id"] for r in data["records"]],["letter:2"])
+        calc=self.engine.calc_base_development({"login":"tender","name":"Тест"},self.engine._ctx(self.month),{"kp_out_of_tender":5})
+        self.assertEqual([n["value"] for n in calc["extra"]],[0,1,0])
+        self.assertEqual(len(calc["details"]["rows"]),1)
 
     def test_meeting_force_yes_and_exclusion(self):
         replace_rows(self.con, "activities", [{"id": "m", "dt": "2026-10-01", "kind": "meeting", "emp": "tender"}])
@@ -63,6 +68,7 @@ class ActivityRecordReviewTest(unittest.TestCase):
         self.assertEqual(self.audit("meetings")["fact"], 1)
         self.exclude("meetings", "m")
         self.assertEqual(self.audit("meetings")["fact"], 0)
+        self.assertEqual(self.audit("meetings")["records"],[])
 
     def test_tender_no_adds_failure_exclusion_removes_it(self):
         self.code = "tender_operations"

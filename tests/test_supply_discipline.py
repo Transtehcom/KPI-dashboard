@@ -41,6 +41,19 @@ class SupplyDisciplineTest(unittest.TestCase):
         self.assertTrue(all(not c['informative'] for c in r['components']))
         self.assertIsNone(self.calc('2026-10')['components'][1]['fact'])
 
+    def test_delete_monthly_task_and_document_score_removes_detail_and_comment(self):
+        manual.set_month_score(self.con, 'supply', '2026-11', 'docs', 90, 'исходная оценка', 'boss')
+        self.efficiency()
+        source = self.calc()
+        row = next(r for r in source['review_rows'] if r['kind']=='tasks')
+        for kind,ref in [('tasks', row['ref']), ('docs_score','2026-11')]:
+            manual.set_kpi_exclusion(self.con, 'supply', '2026-11', 'exec_discipline', kind, ref, True, 'boss')
+        result = self.calc()
+        self.assertEqual(len(result['details']['rows']), len(source['details']['rows'])-1)
+        self.assertEqual(len(result['details']['links']), len(result['details']['rows']))
+        self.assertNotIn('manual', result)
+        self.assertNotIn('исходная оценка', str(result))
+
     def test_monthly_score_validation_and_reset(self):
         manual.set_month_score(self.con,'supply','2026-11','docs',75,'review','boss')
         self.assertEqual(self.calc()['components'][0]['fact'],75)

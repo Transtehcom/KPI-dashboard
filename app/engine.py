@@ -532,8 +532,8 @@ class Engine:
             effective = review.apply(row["order_key"], row["order_doc"], auto)
             label = row["order_doc"] or row["order_key"]
             if row["order_key"] in review.excluded:
-                status = "Исключён из расчёта"
-            elif effective is None:
+                continue
+            if effective is None:
                 missing.append(label)
                 status = "Не задана конечная дата поставки"
             elif not effective:
@@ -591,6 +591,11 @@ class Engine:
         for key, row in orders.items():
             label = row["order_doc"] or key
             included = inclusions.get(key, 1)
+            if key in review.excluded:
+                # Keep the original key for restore, without a second copy in the budget form.
+                if included:
+                    review.apply(key, row["order_doc"], None)
+                continue
             checks.append({"ref": key, "value": included})
             expected = money(row["expected_delivery_novat"])
             actual = money(row["actual_delivery_novat"])
@@ -626,13 +631,10 @@ class Engine:
                 result = "Засчитан" if auto else "Не засчитан"
             if included:
                 effective = review.apply(key, row["order_doc"], auto)
-                if key in review.excluded:
-                    excluded.append(label)
-                else:
-                    bucket = missing if effective is None else passed if effective else failed
-                    bucket.append(label)
-                    if effective is False and shipment is not None and shipment < 100:
-                        partial.append(label)
+                bucket = missing if effective is None else passed if effective else failed
+                bucket.append(label)
+                if effective is False and shipment is not None and shipment < 100:
+                    partial.append(label)
                 result = review.result_label(key, result)
             try:
                 sources = json.loads(row["delivery_cost_sources"] or "[]")
@@ -651,11 +653,11 @@ class Engine:
                             float(difference) if difference is not None else None,
                             f"{int(shipment)}%" if shipment is not None else None,
                             " · ".join(explanation) or "—", result, "Да" if included else "Нет"])
-        total = len(orders) - len(excluded)
+        total = review.included_count
         share = len(passed) / total if known and total and not missing else None
         return {"components": [comp("Полностью отгруженные заказы с доставкой в пределах ожидаемой", share, p["target"], "%", source=SRC_1C)],
                 "review_rows": review.rows,
-                "extra": [extra_count("Заказы «В закуп»", (row["order_doc"] or key for key, row in orders.items())),
+                "extra": [extra_count("Заказы «В закуп»", (row["order_doc"] or key for key, row in orders.items() if key not in review.excluded)),
                           extra_count("В расчёте", (r["label"] for r in review.rows if not r["excluded"])),
                           extra_count("Исключены", excluded), extra_count("Засчитаны", passed),
                           extra_count("Не засчитаны", failed), extra_count("Ожидают полной отгрузки", partial),
@@ -685,11 +687,12 @@ class Engine:
             category = timing["category"]
             effective = review.apply(row["id"], row["doc"], {"good": True, "late": False}.get(category))
             received, finished = timing["received"], timing["finished"]
-            if row["id"] not in review.excluded:
-                label = row["doc"] or row["id"]
-                buckets[category if effective is None else "good" if effective else "late"].append(label)
-                if category in ("good", "late") and finished is not None:
-                    timed.append(label)
+            if row["id"] in review.excluded:
+                continue
+            label = row["doc"] or row["id"]
+            buckets[category if effective is None else "good" if effective else "late"].append(label)
+            if category in ("good", "late") and finished is not None:
+                timed.append(label)
             status = {"ВРаботе": "В работе", "ЗапросИнформации": "Запрос информации"}.get(row["status"], row["status"])
             details.append([row["doc"] or row["id"], row["dt"], e.get("onec_manager") or e["name"], status,
                             received.isoformat(timespec="seconds") if received else None,
@@ -720,7 +723,7 @@ class Engine:
         return {"components": [comp("Средняя оценка руководителя за месяц", average, 100, "балл", source=SRC_MAN)],
                 "review_rows": reviews,
                 "manual": {"criteria": ["cargo_safety"], "weeks": {"cargo_safety": weeks}},
-                "extra": [extra_count("Оценено недель", (r["label"] for r in reviews)),
+                "extra": [extra_count("Оценено недель", (r["label"] for r in reviews if not r["excluded"])),
                           extra_count("Недель в месяце", (f"Неделя с {w['week']}" for w in weeks))]}
 
     def calc_logistics_documents(self, e, ctx, p):
@@ -741,7 +744,7 @@ class Engine:
                             'rows': [[row['doc'], row['dt'], row['carrier'],
                                       (', '.join(json.loads(row['files'] or '[]')) or '—') if documents['known'] else 'Ожидается загрузка',
                                       review.result_label(row['id'], ('Да' if row['has_contract'] else 'Нет') if documents['known'] else 'Не проверено')]
-                                     for row in documents['rows']]}}
+                                     for row in documents['rows'] if row['id'] not in review.excluded]}}
 
     def calc_logistics_discipline(self, e, ctx, p):
         review = self._record_review(e, ctx, "logistics_discipline", "forwarder_order")
@@ -756,6 +759,8 @@ class Engine:
                 if parse_date(row[field]) in (None, dt.date.min)]
             if review.apply(row["id"], row["doc"], not missing):
                 complete.append(row["doc"] or row["id"])
+            if row["id"] in review.excluded:
+                continue
             details.append([row["doc"] or row["id"], row["dt"], FORWARDER_STATUSES.get(status, status) or "—",
                             *[row[field] if parse_date(row[field]) not in (None, dt.date.min) else None for field, _ in dates],
                             ", ".join(missing) or "—", review.result_label(row["id"], "Заполнено" if not missing else "Не заполнено")])
@@ -950,9 +955,9 @@ class Engine:
             else:
                 name, counted = "Результативные звонки", result_calls
             counted = self._remaining_calls(reviews, "calls", call_rows, counted, ctx, p, p.get("calls_plain"))
-            if reviews.exclusions("calls") and p.get("one_call_per_contact_day"):
-                result_calls = self._remaining_calls(reviews, "calls", call_rows, result_calls, ctx, p) if p.get("calls_plain") else counted
-                result_calls = [r for r in result_calls if not reviews.excluded("calls", r["id"])]
+            if reviews.exclusions("calls"):
+                active_calls = [r for r in call_rows if not reviews.excluded("calls", r["id"])]
+                result_calls, call_funnel, _ = self._result_calls(emp, ctx, p, active_calls)
                 followup_summary = self.call_followup_summary(emp, ctx, result_calls, p)
             fact = self._reviewed_calls(reviews, call_rows, counted, result_calls, followup_summary, p)
             comps.append(comp(f"{name} ({basis})", fact, t, "шт", source=SRC_B24,
@@ -961,7 +966,7 @@ class Engine:
             comps.append(comp("Встречи / ВКС", reviews.activities("meetings", meeting_rows, meetings), p["meetings_min"], "шт", source=SRC_B24,
                               pace=self._pace(ctx, p["meetings_min"]), audit="meetings"))
         kp_inputs = self._kp_inputs(emp, ctx) if "kp_out_of_tender" in p else None
-        kp_sum = self._kp_with_letters(emp, ctx, kp_inputs) if kp_inputs is not None else None
+        kp_sum = self._kp_with_letters(emp, ctx, reviews.visible_kp(kp_inputs)) if kp_inputs is not None else None
         kp_det = []
         if kp_sum:
             n, kp_extra, kp_det = kp_sum
@@ -1019,9 +1024,10 @@ class Engine:
             if e.get("position") == "tender_lead":
                 extra[-1]["client_approvals"] = [
                     {"ref":r["id"],"label":r["name"],"url":record_url(self.config,"clients",r),
-                     "value":approvals.get(r["id"])} for r in candidates]
+                     "value":approvals.get(r["id"])} for r in candidates if not reviews.excluded("clients", r["id"])]
             if not ("touches" in p or "result_calls_per_day" in p):  # KPI только по клиентам: показать, из чего он
-                allc = self.q("SELECT * FROM clients WHERE emp=? ORDER BY name,id", emp)
+                allc = [r for r in self.q("SELECT * FROM clients WHERE emp=? ORDER BY name,id", emp)
+                        if not reviews.excluded("clients", r["id"])]
                 extra += [self._activity_extra("Компаний, где ответственный", "clients", allc, hint="сейчас в CRM"),
                           self._activity_extra("С выявленной потребностью", "clients", (r for r in allc if r["need"])),
                           self._activity_extra("Со стратегией и датами каждого пункта", "clients",
@@ -1083,17 +1089,18 @@ class Engine:
             tasks = RecordReview(self.con, emp, ctx["month"], "exec_discipline", "tasks")
             violations = 0
             task_total = snapshot.get("total")
-            task_members, completed_members, violation_members = [], [], []
+            task_members, completed_members, violation_members, visible_tasks = [], [], [], []
             for task in snapshot.get("rows", []):
                 remarks = len(task["violations"])
                 member = {"label": task["title"], "url": object_url(self.config, "task", task["id"], e["b24_user_id"])}
-                if task["completed"]:
-                    completed_members.append(member)
                 ok = tasks.apply(task["id"], "Задача · " + task["title"], remarks == 0)
                 if str(task["id"]) in tasks.excluded:
                     task_total -= 1
                 else:
+                    visible_tasks.append(task)
                     task_members.append(member)
+                    if task["completed"]:
+                        completed_members.append(member)
                     if not ok:
                         violation_members.extend(dict(member, label=f"{task['title']} · срок {v['deadline']}")
                                                  for v in task["violations"])
@@ -1117,7 +1124,7 @@ class Engine:
                     "aggregation":"equal_mean", "pay_known_components":True, "review_rows":tasks.rows + score_review.rows,
                     "manual":{"period":"month","month":ctx["month"],"criteria":["docs"],"scores":{"docs":score}},
                     "extra":[{"label":"Всего задач в расчёте за месяц","value":task_total,"members":task_members if snapshot else None},
-                             {"label":"Завершено за месяц","value":snapshot.get("completed"),"members":completed_members if snapshot else None},
+                             {"label":"Завершено за месяц","value":len(completed_members) if tasks.excluded else snapshot.get("completed"),"members":completed_members if snapshot else None},
                              {"label":"Замечаний по срокам с учётом согласования","value":violations if snapshot else None,"members":violation_members if snapshot else None},
                              {"label":"Расчёт эффективности","value":(f"100 − ({violations} / {task_total}) × 100 ≈ {value:g}%" if task_total else "Нет задач — 100%") if snapshot else "Данные задач ещё не загружены",
                               "links":[{"label":"Открыть эффективность в Б24","url":url}] if url else [],
@@ -1125,8 +1132,10 @@ class Engine:
                                      (f"Задачи и история обновлены: {snapshot.get('fetched')}" if snapshot else "Ожидается загрузка задач и истории за этот период.")}],
                     "details":{"columns":["Задача","Роль","Создана","Завершена","Замечаний","Нарушенные сроки"],
                                "rows":[[t["title"],t["role"],t["created"],t["closed"],len(t["violations"]),
-                                         ", ".join(x["deadline"].replace("T"," ") for x in t["violations"]) or "—"] for t in snapshot.get("rows",[])],
-                               "links":[[object_url(self.config,"task",t["id"],e["b24_user_id"]),None,None,None,None,None] for t in snapshot.get("rows",[])]}}
+                                         ", ".join(x["deadline"].replace("T"," ") for x in t["violations"]) or "—"] for t in visible_tasks],
+                               "links":[[object_url(self.config,"task",t["id"],e["b24_user_id"]),None,None,None,None,None] for t in visible_tasks]}}
+            if ctx["month"] in score_review.excluded:
+                result.pop("manual", None)
             if p.get("docs_source") == "contract_files":
                 from .supply_documents import report as document_report
                 documents = document_report(self.con,emp,ctx["first"],ctx["last"],ctx["asof"])
@@ -1139,7 +1148,7 @@ class Engine:
                 complete = documents["known"] or bool(included) and all(row["value"] is not None for row in included)
                 percent = matched / len(included) * 100 if complete and included else None
                 result["components"][0] = comp(CRITERIA_TITLES["docs"],percent / 100 if percent is not None else None,1,"%",source=SRC_1C)
-                result.pop("manual")
+                result.pop("manual", None)
                 result["extra"][0:0] = [
                     {"label":"Заказов поставщикам за месяц","value":len(included),"members":[r["label"] for r in included]},
                     {"label":"Заказов зачтено","value":matched,"members":[r["label"] for r in included if (r["auto"] if r["value"] is None else r["value"])]},
@@ -1152,7 +1161,7 @@ class Engine:
                     "columns":["Заказ поставщику","Дата заказа","Поставщик","Заявка в ОС","Договор","Файлы договора","Зачтён"],
                     "fields":[],
                     "rows":[{"ref":r["id"],"cells":[r["doc"],r["dt"],r["supplier"],r["request_docs"],r["contract_name"] or "—",
-                              ", ".join(json.loads(r["files"])) or "—",contracts.result_label(r["id"], "Да" if r["has_contract"] else "Нет")]} for r in documents["rows"]]}
+                              ", ".join(json.loads(r["files"])) or "—",contracts.result_label(r["id"], "Да" if r["has_contract"] else "Нет")]} for r in documents["rows"] if str(r["id"]) not in contracts.excluded]}
                 if not documents["known"]:
                     result["warnings"] = ["Документооборот снабжения — файлы договоров за выбранный период ещё не загружены из 1С."]
             return result
@@ -1216,9 +1225,9 @@ class Engine:
         checked = bool(self.q("SELECT 1 FROM penalty_checks WHERE emp=? AND month=?", emp, ctx["month"]))
         pen_fact = len(pen) if (fine_rows or checked or from_1c) else None
         rows = [["Обеспечение контракта", r["ref"], r["amount"], r["acts_date"], r["return_date"],
-                 f"{(parse_date(r['return_date']) - parse_date(r['acts_date'])).days} дн."] for r in contract if r["acts_date"]]
+                 f"{(parse_date(r['return_date']) - parse_date(r['acts_date'])).days} дн."] for r in contract if r["acts_date"] and str(r["id"]) not in returns.excluded]
         rows += [["Обеспечение заявки", r["ref"], r["amount"], r["unblock_date"], r["return_date"] or "не возвращено",
-                  "в срок" if r in ok else "просрочено"] for r in apps]
+                  "в срок" if r in ok else "просрочено"] for r in apps if str(r["id"]) not in applications.excluded]
         rows += [["Штраф", r["reason"], r["amount"], r["dt"], "", ""] for r in pen]
         return {
             "components": [
@@ -1263,6 +1272,8 @@ class Engine:
                     label += f" · ВП {gp(r):,.2f} ₽".replace(",", " ")
                 if review.apply(r["id"], label, signed):
                     included.append(r)
+        counted = [r for r in counted if str(r["id"]) not in review.excluded]
+        pending = [r for r in pending if str(r["id"]) not in review.excluded]
         value = sum(gp(r) or 0 for r in included)
         # себестоимость из 1С не пришла: ВП была бы равна выручке, поэтому «нет данных»
         excluded = review.excluded | {row["ref"] for row in review.rows if row["value"] == 0}
@@ -1349,9 +1360,12 @@ class Engine:
         for r in rows:
             miss = [n for k, n in names if not r[k]]
             auto = not miss and (r["qualified_date"] or "")[:7] == ctx["month"]
+            accepted = reviews.record("leads", r["id"], r.get("title"), auto)
+            if reviews.excluded("leads", r["id"]):
+                continue
             if auto:
                 complete.append(r)
-            if reviews.record("leads", r["id"], r.get("title"), auto):
+            if accepted:
                 good.append(r)
             status = "целевой" if auto else "не квалифицирован в этом месяце"
             if miss:
@@ -1360,7 +1374,8 @@ class Engine:
             if value == 0:
                 status += " · не согласовано администратором"
             det.append([r["title"], (r["qualified_date"] or "—")[:10], status, value])
-        partial = [r for r in open_ if any(r[k] for k, _ in names)]
+        rows = [r for r in rows if not reviews.excluded("leads", r["id"])]
+        partial = [r for r in open_ if not reviews.excluded("leads", r["id"]) and any(r[k] for k, _ in names)]
         return {
             "review_rows": reviews.rows,
             "components": [comp("Новые целевые лиды", len(good), p["min_leads"], "шт", source=SRC_B24,
@@ -1370,14 +1385,15 @@ class Engine:
                                            hint="засчитаются, когда будут выполнены все пять")],
             "details": {"columns": ["Лид", "Квалифицирован", "Статус", "Согласовано"], "rows": det,
                         "links": [[record_url(self.config,"leads",r),None,None,None] for r in rows],
-                        "lead_approval": {"column": 3, "rows": reviews.rows}},
+                        "lead_approval": {"column": 3, "rows": [r for r in reviews.rows if not r["excluded"]]}},
         }
 
     def calc_operational_activity(self, e, ctx, p):
         emp = e["login"]
         reviews = ActivityReviews(self, emp, ctx, "operational_activity")
         call_rows = self._activity_rows(emp, ctx, "call")
-        result_calls, call_funnel, _ = self._result_calls(emp, ctx, p, call_rows)
+        active_calls = [r for r in call_rows if not reviews.excluded("calls", r["id"])]
+        result_calls, call_funnel, _ = self._result_calls(emp, ctx, p, active_calls)
         followup_summary = self.call_followup_summary(emp, ctx, result_calls, p)
         calls_fact = self._reviewed_calls(reviews, call_rows, result_calls, result_calls, followup_summary, p)
         wd = len(self._work_dates(e, ctx))  # рабочие дни месяца без дней уважительного отсутствия
@@ -1389,10 +1405,11 @@ class Engine:
             calls_name = "Результативные звонки"
 
         kp_inputs = self._kp_inputs(emp, ctx)
-        kp_all, letters, _ = kp_inputs
+        visible = reviews.visible_kp(kp_inputs)
+        kp_all, letters, _ = visible
         kp_target = p["kp_per_day"] * wd
         extra, kp_det = [], []
-        kp_sum = self._kp_with_letters(emp, ctx, kp_inputs)
+        kp_sum = self._kp_with_letters(emp, ctx, visible)
         if kp_sum:
             n, extra, kp_det = kp_sum
             kp_comp = comp(f"КП: 1С + реестр исходящих ({p['kp_per_day']} в день × {wd} раб. дн.)", reviews.kp(p, n, kp_inputs), kp_target, "шт",
@@ -1416,10 +1433,11 @@ class Engine:
 
         meetings, meetings_all = self._meetings(emp, ctx, need_protocol=True)
         # регламент: встреча закрывается в день проведения
-        late_close = [m for m in meetings if m["closed_dt"] and m["dt"] and m["closed_dt"][:10] > m["dt"][:10]]
+        late_close = [m for m in meetings if not reviews.excluded("meetings", m["id"]) and m["closed_dt"] and m["dt"] and m["closed_dt"][:10] > m["dt"][:10]]
         if p.get("meeting_same_day_close"):
             meetings, _ = self._meetings(emp, ctx, need_protocol=True, same_day_close=True)
-        no_protocol = [m for m in meetings_all if not (m["has_protocol"] and m["has_summary"])]
+        no_protocol = [m for m in meetings_all if not reviews.excluded("meetings", m["id"])
+                       and not (m["has_protocol"] and m["has_summary"])]
         extra += [self._activity_extra("Встречи без протокола/резюме", "activities", no_protocol),
                   self._activity_extra("Встречи закрыты не в день проведения", "activities", late_close,
                                        hint="не засчитываются" if p.get("meeting_same_day_close") else "справочно")]
@@ -1516,6 +1534,8 @@ class Engine:
             if review.apply(raw["id"], f"Учитывать просрочку {r['doc'] or raw['id']} · срок {r['due_date']} · {od} раб. дн.", True):
                 worst = max(worst, od)
                 considered.append((od, f"{r['doc'] or raw['id']} · срок {r['due_date']} · {od} раб. дн."))
+            if str(raw["id"]) in review.excluded:
+                continue
             if paid_now:
                 status = "Оплачен с просрочкой" if od else "Оплачен"
             elif not has_debt:
@@ -1579,6 +1599,8 @@ class Engine:
             end = paid if paid and paid <= ctx["asof"] else ctx["asof"]
             od = max(0, (end - due).days)
             included = overdue.apply(r["id"], f"Учитывать просрочку {r['doc'] or r['id']} · срок {r['due_date']} · {od} дн.", True)
+            if str(r["id"]) in overdue.excluded:
+                continue
             if od > 0:
                 if included:
                     worst = max(worst, od)
@@ -1659,13 +1681,16 @@ class Engine:
             if r["deferred_share"] is not None and r["deferral_days"] is not None:
                 auto = r["deferred_share"] >= p["deferred_share_min"] - EPS and r["deferral_days"] >= p["deferral_days_min"]
             effective = review.apply(r["id"], r["doc"], auto)
+            if r["id"] in review.excluded:
+                continue
             if effective:
                 good.append(r)
             elif effective is None:
                 pending.append(r)
         total = review.included_count
+        rows = [r for r in rows if r["id"] not in review.excluded]
         if p.get("basis") == "amount":
-            tot = sum(r["amount_novat"] for r in rows if r["id"] not in review.excluded)
+            tot = sum(r["amount_novat"] for r in rows)
             share = sum(r["amount_novat"] for r in good) / tot if tot else None
         else:
             share = len(good) / total if total else None
@@ -1744,6 +1769,10 @@ class Engine:
 
         excluded, pending, good = [], [], []
         for r in purchases:
+            ref = ":".join(map(str, r["key"]))
+            if ref in review.excluded:
+                review.apply(ref, r["lot"] or r["docs"], None)
+                continue
             if r["single_source"]:
                 r["result"] = "исключена: монополия подтверждена письмом"
                 excluded.append(r)
@@ -1754,12 +1783,7 @@ class Engine:
                 continue
             competitive = r["supplier_count"] is not None and r["supplier_count"] >= p["supplier_min"]
             auto = None if r["supplier_count"] is None else bool(competitive or r["justified"])
-            ref = ":".join(map(str, r["key"]))
             valid = review.apply(ref, r["lot"] or r["docs"], auto)
-            if ref in review.excluded:
-                r["result"] = review.result_label(ref, "")
-                excluded.append(r)
-                continue
             if valid is None:
                 r["result"] = "нет данных о поставщиках в заявке"
                 pending.append(r)
@@ -1770,6 +1794,7 @@ class Engine:
             else:
                 r["result"] = "нет: меньше 3 поставщиков и нет утверждённого обоснования"
             r["result"] = review.result_label(ref, r["result"])
+        purchases = [r for r in purchases if ":".join(map(str, r["key"])) not in review.excluded]
         base = [r for r in purchases if r not in excluded]
         share = None if pending else (len(good) / len(base) if base else None)
         # Количество поставщиков приходит только из заявки 1С и вручную не подменяется: если связи/данных нет,
