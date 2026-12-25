@@ -1,7 +1,7 @@
 <title>TTK | Dashboard</title>
 <script src="/assets/theme.js?v=2"></script>
 <script src="/assets/staff-presence.js?v=1"></script>
-<script src="/assets/view-state.js?v=2"></script>
+<script src="/assets/view-state.js?v=3"></script>
 <style>
 @font-face {
   font-family: 'IBM Plex Mono';
@@ -464,7 +464,7 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .date-confirm[data-invalid="1"] strong { color:var(--bad); }
 .date-confirm[data-invalid="1"] .date-confirm-info { border-left-color:var(--bad); }
 .date-confirm .btn { flex:none; min-height:38px; white-space:nowrap; }
-input[data-date-draft] { box-shadow:0 0 0 2px var(--teal); }
+input[data-date-draft],select[data-date-draft] { box-shadow:0 0 0 2px var(--teal); }
 .date-confirm .btn:focus-visible { outline:2px solid var(--accent);outline-offset:3px; }
 @media (max-width:560px) {
   .date-confirm { display:grid; grid-template-columns:1fr 1fr; width:min(340px,calc(100vw - 20px)); bottom:calc(8px + env(safe-area-inset-bottom,0px)); }
@@ -2068,7 +2068,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       state.login = event.target.value;
       load();
     });
-    document.getElementById("month").addEventListener("change", (e) => selectKpiMonth(e.target.value));
+    if (!noMonth) bindKpiMonth(document.getElementById("month"));
     document.getElementById("main").addEventListener("click", event => {
       const draft = event.target.closest("[data-kpi-draft]");
       if (draft) showRules(draft.dataset.kpiDraft);
@@ -2258,10 +2258,12 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   }
 
   function selectKpiMonth(month) {
+    const picker = document.getElementById("month");
+    // A chart or an HR month link can change the report without using the header.
+    if (picker) globalThis.DashboardUI?.cancelDates?.(picker);
     if (state.month === month) return;
     if (PREVIEW && !PREVIEW.months.includes(month)) { toast("В превью доступны только последние месяцы"); return; }
     state.month = month;
-    const picker = document.getElementById("month");
     if (picker) {
       if (![...picker.options].some((option) => option.value === month)) {
         const option = document.createElement("option");
@@ -2269,8 +2271,22 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         picker.add(option, [...picker.options].find((existing) => existing.value < month) || null);
       }
       picker.value = month;
+      globalThis.DashboardUI?.saved?.(picker,month);
     }
     load();
+  }
+
+  function bindKpiMonth(picker) {
+    if (globalThis.DashboardUI?.bindDates) {
+      DashboardUI.bindDates([picker], () => selectKpiMonth(picker.value));
+      return;
+    }
+    // A standalone preview may be opened without the shared UI script.
+    picker.addEventListener("change", (e) => {
+      if (e.target.value === state.month) return;
+      if (window.confirm("Показать KPI за " + mLabel(e.target.value) + "?")) selectKpiMonth(e.target.value);
+      else picker.value = state.month;
+    });
   }
 
   function annualTrend(known, year, currentMonth) {

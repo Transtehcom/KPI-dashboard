@@ -97,6 +97,50 @@ const change = input => {const event=new context.Event('change',{});event.target
   events.keydown({target:from,key:'Enter',preventDefault(){},stopPropagation(){}});
   assert.equal(periods.length,2);
   assert.equal(document.activeElement,null,'a successful keyboard commit must not block repaint');
+  // Wire the real header handler to the same controller used by day and range fields.
+  const html=fs.readFileSync('web/index.html','utf8');
+  const picker=new Node('select',{type:'select-one',id:'month',value:'2026-12',options:[
+    {value:'2026-12',textContent:'Декабрь 2026',defaultSelected:true},
+    {value:'2026-11',textContent:'Ноябрь 2026',defaultSelected:false},
+    {value:'2026-10',textContent:'Октябрь 2026',defaultSelected:false}]});
+  delete picker.defaultValue;
+  Object.defineProperty(picker,'selectedOptions',{get:()=>picker.options.filter(o=>o.value===picker.value)});
+  const loads=[];
+  main=new Node('header');main.append(picker);
+  context.state={month:'2026-12',view:'team'};
+  context.PREVIEW=null;
+  context.load=()=>loads.push(context.state.month);
+  const a=html.indexOf('  function selectKpiMonth(');
+  vm.runInContext(html.slice(a,html.indexOf('  function annualTrend(',a)),context);
+  context.bindKpiMonth(picker);
+  const choose=m=>{picker.value=m;events.input({target:picker});assert.equal(change(picker).stopped,true);};
+  choose('2026-11');
+  assert.equal(parts.get('[data-date-value]').textContent,'Ноябрь 2026');
+  assert.equal(parts.get('[data-when]').textContent,'Период');
+  assert.equal(parts.get('[data-apply-date]').textContent,'Применить');
+  events.focusout({target:picker});await Promise.resolve();
+  assert.equal(context.state.month,'2026-12');
+  assert.equal(loads.length,0);
+  parts.get('[data-cancel-date]').onclick();
+  assert.equal(picker.value,'2026-12');
+  assert.equal(ui.pendingDate(picker),false);
+  choose('2026-11');choose('2026-12');
+  assert.equal(bar,null,'choosing the initial month dismisses the bar');
+  choose('2026-10');choose('2026-11');
+  parts.get('[data-apply-date]').onclick();
+  assert.deepEqual(loads,['2026-11']);
+  assert.equal(context.state.month,'2026-11');
+  choose('2026-12');ui.cancelDates(picker);
+  assert.equal(picker.value,'2026-11','cancel uses the most recently confirmed month');
+  choose('2026-12');context.selectKpiMonth('2026-10');
+  assert.equal(bar,null,'a chart navigation supersedes a pending header choice');
+  choose('2026-12');ui.cancelDates(picker);
+  assert.equal(picker.value,'2026-10');
+  assert.deepEqual(loads,['2026-11','2026-10']);
+  choose('2026-12');context.selectKpiMonth('2026-10');
+  assert.equal(picker.value,'2026-10');
+  assert.equal(bar,null);
+  assert.equal(loads.length,2);
   const manual = new Node('input',{type:'date',value:'2026-12-01',form:{}});
   assert.ok(!change(manual).stopped,'explicitly submitted forms keep their existing button');
   const amount=new Node('input',{type:'number',value:'32'});

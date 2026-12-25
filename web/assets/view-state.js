@@ -49,7 +49,16 @@
     return "";
   }
 
+  function appliedValue(field) {
+    if (field.tagName === "SELECT") {
+      const options = [...field.options];
+      return (options.find(option=>option.defaultSelected) || options[0])?.value ?? "";
+    }
+    return field.type === "datetime-local" ? field.defaultValue.replace(/(T\d\d:\d\d):00$/, "$1") : field.defaultValue;
+  }
+
   function dateText(input) {
+    if (input.tagName === "SELECT") return input.selectedOptions[0]?.textContent || input.value;
     if (!input.value) return "Без даты";
     const [day, time] = input.value.split("T");
     return day.split("-").reverse().join(".") + (time ? " " + time.slice(0,5) : "");
@@ -93,7 +102,7 @@
     const first = group.fields[0];
     const cell = first.closest("td");
     const column = cell?.closest("table")?.tHead?.rows[0]?.cells[cell.cellIndex]?.textContent;
-    const label = group.period && group.fields.length>1 ? "Период" :
+    const label = group.period && (group.fields.length>1 || first.tagName==="SELECT") ? "Период" :
       first.getAttribute("aria-label") || column || "Дата";
     const message = bar.querySelector("[data-when]");
     message.textContent = (pending.size>1 ? `Ожидают подтверждения ${pending.size} · ` : "") + label;
@@ -117,8 +126,7 @@
     pending.delete(group);
     let changed = false;
     for (const field of group.fields) {
-      const original = field.type === "datetime-local" ? field.defaultValue.replace(/(T\d\d:\d\d):00$/, "$1") : field.defaultValue;
-      const draft = field.value !== original || !!field.validity.badInput;
+      const draft = field.value !== appliedValue(field) || !!field.validity.badInput;
       if (draft) field.setAttribute("data-date-draft","");
       else field.removeAttribute("data-date-draft");
       changed ||= draft;
@@ -145,7 +153,7 @@
     const group=input ? bound.get(input) : currentGroup();
     if (!group || !pending.has(group)) return;
     for (const field of group.fields) {
-      field.value=field.defaultValue;
+      field.value=appliedValue(field);
       if (field.hasAttribute("data-payment-date") && !field.value) {
         const mode=field.closest("td")?.querySelector("[data-payment-mode]");
         if (mode) { mode.value="unpaid"; field.hidden=true; }
@@ -155,7 +163,7 @@
   }
 
   function pendingDate(input) { return pending.has(bound.get(input)); }
-  function confirmedValue(input) { return pendingDate(input) ? input.defaultValue : input.value; }
+  function confirmedValue(input) { return pendingDate(input) ? appliedValue(input) : input.value; }
   document.addEventListener("input", e=>stage(e.target),true);
   document.addEventListener("change", event=>{
     const input=event.target;
