@@ -345,13 +345,15 @@ class Engine:
                 if row.get("next_step_deadline"):
                     row["next_step"] = int(row["next_step_deadline"] >= now)
 
-    def call_followup_summary(self, login, ctx, selected, params):
+    def call_followup_summary(self, login, ctx, selected, params, *, excluded=()):
         if not params.get("require_next_step", True) or not self.call_followups_ready(login):
             return None
         unique = params.get("one_call_per_contact_day")
         rows = self.q("SELECT * FROM activities WHERE emp=? AND kind='call' AND duration>=? "
                       "AND direction IN ('in','out') AND dt>=? AND dt<=?", login, self.call_minimum(params),
                       ctx["first"].isoformat(), ctx["last"].isoformat() + "T23:59:59")
+        if excluded:
+            rows = [r for r in rows if str(r["id"]) not in excluded]
         self._mark_secretary(rows)
         self.mark_call_next_steps(login, rows)
         qualified = [r for r in rows if not r["secretary"] and (not params.get("require_lpr", True) or r["is_lpr"])]
@@ -958,7 +960,8 @@ class Engine:
             if reviews.exclusions("calls"):
                 active_calls = [r for r in call_rows if not reviews.excluded("calls", r["id"])]
                 result_calls, call_funnel, _ = self._result_calls(emp, ctx, p, active_calls)
-                followup_summary = self.call_followup_summary(emp, ctx, result_calls, p)
+                followup_summary = self.call_followup_summary(emp, ctx, result_calls, p,
+                                                              excluded=reviews.exclusions("calls"))
             fact = self._reviewed_calls(reviews, call_rows, counted, result_calls, followup_summary, p)
             comps.append(comp(f"{name} ({basis})", fact, t, "шт", source=SRC_B24,
                               pace=n * so_far if ctx["in_progress"] else None, audit="calls"))
@@ -1394,7 +1397,7 @@ class Engine:
         call_rows = self._activity_rows(emp, ctx, "call")
         active_calls = [r for r in call_rows if not reviews.excluded("calls", r["id"])]
         result_calls, call_funnel, _ = self._result_calls(emp, ctx, p, active_calls)
-        followup_summary = self.call_followup_summary(emp, ctx, result_calls, p)
+        followup_summary = self.call_followup_summary(emp, ctx, result_calls, p, excluded=reviews.exclusions("calls"))
         calls_fact = self._reviewed_calls(reviews, call_rows, result_calls, result_calls, followup_summary, p)
         wd = len(self._work_dates(e, ctx))  # рабочие дни месяца без дней уважительного отсутствия
         if "result_calls_per_day" in p:

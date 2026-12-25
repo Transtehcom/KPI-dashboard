@@ -210,6 +210,29 @@ class TenderFollowupRulesTest(unittest.TestCase):
         self.assertIsNone(item["components"][0]["fact"])
         self.assertEqual(item["followup_summary"]["unknown"], 1)
 
+    def test_kpi_removal_hides_unknown_and_overdue_calls_from_the_matching_summary_only(self):
+        from app.manual import set_kpi_exclusion
+        self.store(self.plan(CREATED="2026-11-03T09:00:00", DEADLINE="2026-11-03T12:00:00"))
+        for who, code in (("tender","base_development"), ("pm","operational_activity")):
+            with self.subTest(employee=who):
+                two = [dashboard_call(1, who, "2026-11-03"),
+                       {**dashboard_call(2, who, "2026-11-03", contact="COMPANY:42"),
+                        "dt":"2026-11-03T08:00:00","company_id":"42"}]
+                replace_rows(self.con,"activities",two)
+                engine = Engine(self.con,load_rules(),CONFIG)
+                def summary():
+                    item=next(i for i in engine.compute(who,"2026-11")["items"] if i["code"]==code)
+                    data=item["followup_summary"]
+                    return data["unknown"],data["rows"][-1][1]
+                self.assertEqual(summary(), (1,1))
+                for row in two:
+                    set_kpi_exclusion(self.con,who,"2026-11",code,"calls",row["id"],True,"boss")
+                self.assertEqual(summary(), (0,0))
+                self.assertEqual(engine.activity_audit(who,"2026-11",code,"calls")["summary"]["total"],0)
+                for row in two:
+                    set_kpi_exclusion(self.con,who,"2026-11",code,"calls",row["id"],False,"boss")
+                self.assertEqual(summary(), (1,1))
+
     def test_daily_cap_does_not_show_a_successful_contact_as_overdue(self):
         self.store(self.plan(CREATED="2026-11-03T09:00:00", DEADLINE="2026-11-03T12:00:00"),
                    self.plan(ID="202", CREATED="2026-11-04T10:00:00", COMPLETED="Y"))
