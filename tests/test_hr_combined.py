@@ -135,6 +135,13 @@ class UpdatedHR(unittest.TestCase):
         self.set_link(1,"2",True,level="specialist")
         self.assertEqual(self.card()["items"][0]["payout"],2500)
         self.feed([task(2,closed="2026-12-15")])
+        # The first hire still has a matching publication even though task 1 disappeared.
+        card=self.card()
+        self.assertEqual(card["items"][0]["payout"],2500)
+        first=card["hr_controls"]["hiring"]["rows"][0]
+        self.assertIsNone(first["recruitment"]["selected"])
+        self.api("/api/hr-hire-link","hr",data=dict(emp="hr",month="2026-12",
+                 event=first["event"],revision=first["revision"],choice="external"))
         self.assertEqual(self.card()["items"][0]["payout"],0)
 
     def test_results_in_decision_month_early_departures_and_privacy(self):

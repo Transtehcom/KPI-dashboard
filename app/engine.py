@@ -1984,7 +1984,7 @@ class Engine:
                 alerts.append({"login": e["login"], "name": e["name"], "level": "warning", "text": w})
             for i in r["items"]:
                 if i["status"] == "awaiting":
-                    reason = {"hr_vacancy_time":"проверьте звено и привязки задач подбора к приёмам",
+                    reason = {"hr_vacancy_time":i.get("hr_note") or "проверьте данные приёма",
                               "hr_automation":"проверьте задачи автоматизации"}.get(
                                   i["code"], "нет оценки руководителя за месяц")
                     alerts.append({"login": e["login"], "name": e["name"], "level": "info",

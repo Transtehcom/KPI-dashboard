@@ -104,10 +104,10 @@ def calculate(engine, employee, ctx, code, params):
                     ("missing_levels", "Не выбрано звено"), ("missing_links", "Проверить задачу"),
                     ("matched_dates", "Даты совпадают"), ("mismatches", "Даты расходятся"),
                     ("open_count", "Приёмы с открытой задачей")))
-                if not stats["tasks_asof"]:
-                    result.update(hr_state="nodata", hr_note="Задачи подбора ещё не загружены из Б24.")
+                if stats["missing_links"] and not stats["tasks_asof"]:
+                    result.update(hr_state="nodata", hr_note="Для приёмов без публикации на hh.ru нужны задачи подбора из Б24. Задачи ещё не загружены.")
                 else:
-                    # Each hire has one vote. A missing level or unverified link must never pay by default.
+                    # Each included hire has one vote. Hold payment until all are reviewed.
                     if stats["counted"]:
                         ratio = stats["on_time"] / stats["total"]
                     if stats["unresolved"]:
@@ -115,9 +115,10 @@ def calculate(engine, employee, ctx, code, params):
                         if stats["missing_levels"]:
                             checks.append("выберите звено")
                         if stats["missing_links"]:
-                            checks.append("проверьте связи с задачами")
-                        result.update(hr_state="awaiting", hr_note="Для начисления " + " и ".join(checks) +
-                                      " в разделе «Подбор сотрудников».")
+                            checks.append("выберите вакансию hh.ru или подтвердите задачу Б24")
+                        if stats["rejected"]:
+                            checks.append("проверьте решения «Нет»")
+                        result.update(hr_state="awaiting", hr_note="В разделе «Подбор сотрудников» " + ", ".join(checks) + ".")
         components.append(comp("Доля приёмов в срок", ratio, target, "%", source="hh.ru + Битрикс24 + 1С ЗУП"))
     elif code == "hr_productivity":
         adaptation=hr_adaptation.report(engine.con,employee,ctx["month"]) if snap["editable"] and row else None

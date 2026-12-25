@@ -34,6 +34,83 @@ class HiringLevelTests(unittest.TestCase):
             "emp":"hr","month":"2026-12","event":row["event"],"level":level,
             "revision":row["revision"] if revision is None else revision}, expect=expect)
 
+    def test_december_hh_hires_without_a_logistics_task_pay_half_across_views(self):
+        self.hires = [hr_trial.Hire("demo", "a", date(2026, 12, 22), 3, "Бухгалтер"),
+                      hr_trial.Hire("demo", "b", date(2026, 12, 25), 3, "Специалист по логистике")]
+        self.refresh(date(2026, 12, 25))
+        self.feed([combined.task(9, "2026-11-10", closed="2026-12-23")], at="2026-12-25T10:00:00")
+        with self.db:
+            hr_hiring.store_publications(self.db, [
+                {"row":dict(id="91",name="Бухгалтер"),"published":"2026-06-24","closed":"2026-07-24"},
+                {"row":dict(id="92",name="Специалист по логистике"),"published":"2026-12-01"}],
+                observed=date(2026,12,25))
+        self.set_link(0,"9",True,choice="91:2026-06-24",level="senior")
+        self.change(1,"specialist")
+        event=self.hires_view()["rows"][1]["event"]
+        self.decide("hr_vacancy_time","hire",event,1)
+        card=self.card(role="hr")
+        item=card["items"][0]
+        self.assertEqual((item["pct"],item["payout"],item["status"]),(.5,1250,"partial"))
+        view=card["hr_controls"]["hiring"]
+        self.assertEqual([(r["kpi_source"],r["kpi_days"],r["on_time"]) for r in view["rows"]],
+                         [("hh",181,False),("hh",24,True)])
+        self.assertEqual((view["counted"],view["on_time"],view["late"],view["missing_links"],view["unresolved"]),
+                         (2,1,1,0,0))
+        self.assertIsNone(view["rows"][1]["recruitment"]["selected"])
+        self.assertEqual((view["task_mean"],view["kpi_mean"]),(42,102.5))
+        self.assertEqual(card["trend"][11]["payout"],1250)
+        overview=self.api("/api/overview")
+        self.assertEqual(overview["totals"]["payout"],1250)
+        self.assertFalse(any("Скорость закрытия вакансий" in a["text"] for a in overview["alerts"]))
+        self.assertEqual(self.card("2026-11")["hr_controls"]["pending_months"],[])
+
+    def test_hh_hire_does_not_depend_on_project_feed_but_needs_level_and_review(self):
+        self.hires=[hr_trial.Hire("demo","one",date(2026,12,21),3,"Инженер")]
+        self.refresh()
+        with self.db:
+            hr_hiring.store_publications(self.db,[
+                {"row":dict(id="91",name="Инженер"),"published":"2026-12-21"}],observed=date(2026,12,21))
+        missing=self.card()["items"][0]
+        self.assertEqual((missing["status"],missing["payout"]),("awaiting",0))
+        self.change(0,"specialist")
+        card=self.card()
+        view=card["hr_controls"]["hiring"]
+        self.assertIsNone(view["tasks_asof"])
+        self.assertEqual((view["kpi_mean"],view["task_mean"]),(0,None))
+        self.assertEqual(card["items"][0]["payout"],2500)
+        event=view["rows"][0]["event"]
+        self.decide("hr_vacancy_time","hire",event,0)
+        held=self.card()["items"][0]
+        self.assertEqual((held["status"],held["payout"]),("awaiting",0))
+        self.assertNotIn("задач",held["hr_note"])
+        self.decide("hr_vacancy_time","hire",event,None)
+        self.assertEqual(self.card()["items"][0]["payout"],2500)
+        self.set_link(0,"auto",choice="external")
+        self.decide("hr_vacancy_time","hire",event,1)
+        self.assertEqual(self.card()["items"][0]["payout"],0)
+
+    def test_optional_task_confirmation_only_matters_after_switch_to_task_timing(self):
+        self.hires=[hr_trial.Hire("demo","one",date(2026,12,21),3,"Инженер")]
+        self.refresh()
+        with self.db:
+            hr_hiring.store_publications(self.db,[
+                {"row":dict(id="91",name="Инженер"),"published":"2026-12-01"}],observed=date(2026,12,21))
+        self.feed([combined.task(9,"2026-11-01",start="2026-12-02")])
+        self.set_link(0,"9",False,level="specialist")
+        self.assertEqual(self.card()["items"][0]["payout"],2500)
+        self.assertIsNone(self.hires_view()["task_mean"])
+        self.set_link(0,"9",False,choice="external")
+        self.assertEqual(self.card()["items"][0]["status"],"awaiting")
+        self.assertEqual(self.hires_view()["missing_links"],1)
+        self.set_link(0,"9",True)
+        view=self.hires_view()
+        self.assertEqual((view["rows"][0]["kpi_source"],view["kpi_mean"]),("started",19))
+        self.assertEqual(self.card()["items"][0]["payout"],2500)
+        self.feed([])
+        self.assertEqual(self.card()["items"][0]["payout"],0)
+        self.set_link(0,"auto",choice="auto")
+        self.assertEqual(self.card()["items"][0]["payout"],2500)
+
     def test_one_task_two_independent_levels_survive_changes_refresh_and_undo(self):
         self.prepare()
         self.set_link(0,"9",True,approved_on="2026-12-05")

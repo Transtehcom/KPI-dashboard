@@ -2740,9 +2740,17 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     </label>`;
   }
 
-  function hrDuration(row, task, choice, offers, opened=false, level=null) {
+  function hrPublicationDate(row, choice, offers) {
     const offer = offers.get(choice==="auto"?row.auto:choice);
-    const publication = offer?.published && offer.published <= row.date ? offer.published : null;
+    return offer?.published && offer.published <= row.date ? offer.published : null;
+  }
+
+  function hrTaskRule(row, choice, offers) {
+    return hrPublicationDate(row,choice,offers) ? "необязательна" : "нужна без публикации на hh.ru";
+  }
+
+  function hrDuration(row, task, choice, offers, opened=false, level=null) {
+    const publication = hrPublicationDate(row,choice,offers);
     const start = publication || task?.start;
     const elapsed = start ? Math.round((Date.parse(row.date)-Date.parse(start))/86400000) : null;
     const source = publication ? "hh.ru · "+hrDate(publication)
@@ -2898,9 +2906,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       return `<div class="hr-match" id="hr-hire-${esc(row.event)}" data-hr-row="${index}">
         <div class="hr-head"><div><strong>${esc(title)}</strong><div class="small muted">${esc(row.position || "Должность не указана")}</div></div>
           ${hrDecision(item,row.event,title)}</div>
-        ${rejected?'<p class="small hr-compare">Связь отклонена. После исправления администратору нужно вернуть «Авто» или выбрать «Да».</p>':""}
-        <label class="small">Задача подбора
-          <select data-hr-task="${index}" aria-label="Задача подбора для приёма ${index+1}">
+        ${rejected?'<p class="small hr-compare">Приём не согласован. После проверки администратору нужно вернуть «Авто» или выбрать «Да».</p>':""}
+        <label class="small"><span>Задача подбора <span class="muted" id="hr-task-rule-${index}" data-hr-task-rule>${hrTaskRule(row,row.choice,offers)}</span></span>
+          <select data-hr-task="${index}" aria-label="Задача подбора для приёма ${index+1}" aria-describedby="hr-task-rule-${index}">
             ${option("auto",automatic?"Авто · № "+automatic.id+" · "+automatic.title:"Авто · нет однозначного совпадения")}
             ${option("review","Отложить привязку")}
             ${missing?option(match.choice,"Прежняя задача недоступна"):""}
@@ -2918,7 +2926,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     }).join("");
     const hires = rows ? `<details class="manual hr-pick" ${h.unresolved || h.missing_approvals?"open":""}>
       <summary>${esc(h.project_title)} · ${h.counted} из ${h.total}</summary>
-      <p class="small muted">Выберите звено и проверьте связь с задачей. Срок считаем от публикации на hh.ru, при её отсутствии — от старта или создания задачи. Нажмите на источник под сроком, чтобы изменить вакансию. Дата утверждения на премию не влияет.</p>
+      <p class="small muted">Выберите звено для каждого приёма. Если есть публикация на hh.ru, срок считаем от неё до приёма в ЗУП. Если публикации нет, привяжите задачу Б24. Тогда срок считаем от старта задачи или даты её создания. Чтобы изменить вакансию, нажмите на источник под сроком. Дата утверждения на премию не влияет.</p>
       ${rows}</details>` : "";
     return `<div class="hr-pick"><form data-hr-source="hiring">${hires}${searches}
       <div class="hr-apply hr-save"><button type="submit" class="btn" disabled>Сохранить изменения</button><span role="status"></span></div>
@@ -3139,6 +3147,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       });
       const updateDuration = ()=>{
         panel.querySelector("[data-hr-duration]").innerHTML=hrDuration(row,selectedTask(),offer.value,offers,!editor.hidden,h.levels[level.value]);
+        panel.querySelector("[data-hr-task-rule]").textContent=hrTaskRule(row,offer.value,offers);
         panel.querySelector("[data-hr-hint]").textContent=hrSelectionText(row,offer.value,offers);
       };
       offer.addEventListener("change",updateDuration);

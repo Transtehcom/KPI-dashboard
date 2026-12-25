@@ -209,6 +209,15 @@ hhFixture.hr_controls.hiring.offers=[
   {key:"23:2026-12-22",title:"Тест",vacancy:"23",published:"2026-12-22",closed:null}
 ];
 const hhHtml=ctx.hrSourceControls(hhFixture,hireItem);
+assert.match(hhHtml,/Задача подбора[^<]*<span[^>]*>[^<]*необязательна/iu);
+assert.doesNotMatch(hiring,/Задача подбора[^<]*<span[^>]*>[^<]*необязательна/iu);
+const autoHire=JSON.parse(JSON.stringify(hhFixture));
+Object.assign(autoHire.hr_controls.hiring.rows[0],{choice:"auto",auto:"22:2026-11-18",
+  recruitment:{choice:"auto",selected:null,automatic:null,confirmed:false}});
+const autoHtml=ctx.hrSourceControls(autoHire,hireItem);
+assert.match(autoHtml,/необязательна/iu);
+assert.match(autoHtml,/34 дн\./);
+assert.doesNotMatch(autoHtml,/data-hr-confirm/);
 const labelHH="От публикации на HH до приёма";
 assert.ok(!hhHtml.includes(labelHH));
 assert.ok(hhHtml.indexOf("data-hr-task")<hhHtml.indexOf("data-hr-approved"));

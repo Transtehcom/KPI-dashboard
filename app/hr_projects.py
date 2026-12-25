@@ -164,7 +164,7 @@ def attach(con, cfg, employee, month, params, report, links, *, details):
             counts[row["date"]]=counts.get(row["date"],0)+1
     task_durations, durations = [], []
     unresolved = opened = consistent = different = 0
-    on_time = missing_levels = missing_links = 0
+    on_time = missing_levels = missing_links = rejected = 0
     for index,row in enumerate(rows,1):
         memo=links[row["event"]]
         match=resolve(row,tasks,memo['task_choice'] or 'auto',memo['confirmed_version'],counts.get(row["date"])==1)
@@ -182,18 +182,22 @@ def attach(con, cfg, employee, month, params, report, links, *, details):
         days = row["kpi_days"]
         late_days = max(0, days - level["max"]) if level and days is not None else None
         row.update(late_days=late_days, on_time=None if late_days is None else late_days == 0)
-        decision = review.apply(row["event"], f"Приём № {index}", True if match["confirmed"] else None)
+        # A matched hh.ru publication is sufficient. Keep the task's own
+        # confirmation intact in case HR later switches back to task timing.
+        source_ready = row["kpi_source"] == "hh" or match["confirmed"]
+        decision = review.apply(row["event"], f"Приём № {index}", True if source_ready else None)
         control = review.rows[-1]
-        linked = bool(decision and match["confirmed"])
-        control["counted"] = linked and row["on_time"] is not None
+        control["counted"] = source_ready and bool(decision) and row["on_time"] is not None
         if control["excluded"]:
             continue
         missing_levels += int(not level)
-        missing_links += int(not linked)
+        missing_links += int(not source_ready)
+        rejected += int(control["value"] == 0)
         if not control["counted"]:
             unresolved += 1
         else:
-            task_durations.append(match["days"])
+            if match["confirmed"]:
+                task_durations.append(match["days"])
             durations.append(days)
             on_time += int(row["on_time"])
         if match["selected"]:
@@ -204,7 +208,7 @@ def attach(con, cfg, employee, month, params, report, links, *, details):
                   task_mean=sum(task_durations)/len(task_durations) if task_durations else None,
                   kpi_mean=sum(durations)/len(durations) if durations else None,
                   on_time=on_time, late=len(durations)-on_time,
-                  missing_levels=missing_levels, missing_links=missing_links,
+                  missing_levels=missing_levels, missing_links=missing_links, rejected=rejected,
                   counted=len(durations),unresolved=unresolved,open_count=opened,matched_dates=consistent,
                   mismatches=different,review_rows=review.rows)
     if details:
