@@ -38,10 +38,47 @@ class UpdatedHR(unittest.TestCase):
                   task_version=version,confirm=confirm,month=month,emp="hr")
         self.api("/api/hr-hire-link",role,month,{**body,**override},expect)
 
+    def test_publication_takes_precedence_after_task_confirmation_and_dates_remain_independent(self):
+        from app.hr_hiring import store_publications
+        self.hires = [source.Hire("demo", "person", date(2026, 12, 22), 3, "Бухгалтер")]
+        self.refresh(date(2026, 12, 25))
+        with self.db:
+            store_publications(self.db, [
+                {"row":dict(id="91",name="Бухгалтер"),"published":"2026-06-24","closed":"2026-12-23"},
+                {"row":dict(id="92",name="Пример"),"published":"2026-12-22","closed":None}],
+                observed=date(2026,12,25))
+        self.feed([task(9,"2026-11-10",closed="2026-12-23")],at="2026-12-25T10:00:00")
+        self.set_link(0,"9",approved_on="2026-11-25",level="middle")
+        self.assertEqual(self.card()["items"][0]["payout"],0)
+        self.set_link(0,"9",True)
+        card = self.card()
+        h = card["hr_controls"]["hiring"]
+        r = h["rows"][0]
+        self.assertEqual((r["kpi_days"],r["kpi_source"],r["kpi_start"]), (181, "hh", "2026-06-24"))
+        self.assertEqual((r["approval_days"],r["recruitment"]["days"]),(27,42))
+        self.assertEqual((h["kpi_mean"],h["task_mean"]),(181,42))
+        k = card["items"][0]
+        self.assertEqual((k["components"][0]["fact"], k["components"][0]["target"]), (0,1))
+        self.assertEqual((k["payout"],card["trend"][11]["payout"],self.api("/api/overview")["totals"]["payout"]),(0,0,0))
+        self.set_link(0,"9",True,choice="92:2026-12-22")
+        same = self.card()
+        self.assertEqual(same["hr_controls"]["hiring"]["rows"][0]["kpi_days"],0)
+        self.assertEqual(same["items"][0]["payout"],2000)
+        self.set_link(0,"9",True,choice="external")
+        fallback = self.card()
+        r = fallback["hr_controls"]["hiring"]["rows"][0]
+        self.assertEqual((r["kpi_days"],r["kpi_source"],r["kpi_start"]), (42,"created","2026-11-10"))
+        self.assertEqual(fallback["items"][0]["payout"],2000)
+        self.feed([task(9,"2026-11-10","2026-12-11","2026-12-22")],at="2026-12-25T10:01:00")
+        r = self.card()["hr_controls"]["hiring"]["rows"][0]
+        self.assertEqual((r["kpi_days"],r["kpi_source"],r["kpi_start"]), (11,"started","2026-12-11"))
+
     def test_project_start_priority_ideal_match_and_confirmation_of_other_day(self):
         self.recruit()
         self.feed([task(1,"2026-10-12","2026-12-01","2026-12-15"),
                    task(2,"2026-11-07",None,"2026-12-17")])
+        self.set_link(0,"auto",level="specialist")
+        self.set_link(1,"auto",level="specialist")
         first=self.card()
         v=first["hr_controls"]["hiring"]
         self.assertEqual((v["project"],v["unresolved"],v["task_mean"]),("15",1,14))
@@ -55,7 +92,7 @@ class UpdatedHR(unittest.TestCase):
         self.set_link(1,"2",True)
         self.refresh()
         c=self.card()
-        self.assertEqual((c["items"][0]["components"][0]["fact"],c["items"][0]["payout"]),(28,1000))
+        self.assertEqual((c["items"][0]["components"][0]["fact"],c["items"][0]["payout"]),(.5,1000))
         self.assertEqual(self.api("/api/overview")["totals"]["payout"],1000)
         self.assertEqual(c["trend"][11]["payout"],1000)
         self.feed([task(1,"2026-10-12","2026-12-01","2026-12-15"),task(2,"2026-11-07",None,"2026-12-20")])
@@ -66,18 +103,19 @@ class UpdatedHR(unittest.TestCase):
     def test_one_open_task_may_be_confirmed_for_several_people(self):
         self.recruit()
         self.feed([task(8,"2026-12-03")])
-        self.set_link(0,"8",True)
-        self.set_link(1,"8",True)
+        self.set_link(0,"8",True,level="specialist")
+        self.set_link(1,"8",True,level="middle")
         c=self.card()
         self.assertEqual(c["items"][0]["payout"],2000)
+        self.assertEqual(c["hr_controls"]["hiring"]["kpi_mean"],15)
         self.assertEqual(c["hr_controls"]["hiring"]["open_count"],2)
         self.assertEqual(c["hr_controls"]["hiring"]["task_mean"],14)
-        self.assertEqual(c["items"][0]["components"][0]["source"],"Битрикс24 + 1С ЗУП")
+        self.assertEqual(c["items"][0]["components"][0]["source"],"hh.ru + Битрикс24 + 1С ЗУП")
         row=c["items"][0]["review_rows"][0]
         self.decide("hr_vacancy_time",row["kind"],row["ref"],0)
         self.assertEqual(self.card()["items"][0]["payout"],0)
         self.decide("hr_vacancy_time",row["kind"],row["ref"],True,exclude=True)
-        self.assertEqual(self.card()["items"][0]["payout"],1760)
+        self.assertEqual(self.card()["items"][0]["payout"],2000)
         self.decide("hr_vacancy_time",row["kind"],row["ref"],False,exclude=True)
         self.assertEqual(self.card()["items"][0]["payout"],0)
         self.decide("hr_vacancy_time",row["kind"],row["ref"],None)
@@ -93,9 +131,9 @@ class UpdatedHR(unittest.TestCase):
             self.set_link(0,key,True,expect=400)
         self.set_link(0,"1",role="other",expect=403)
         self.set_link(0,"1",task_version="old",expect=400)
-        self.set_link(0,"1",True)
-        self.set_link(1,"2",True)
-        self.assertEqual(self.card()["items"][0]["payout"],1760)
+        self.set_link(0,"1",True,level="specialist")
+        self.set_link(1,"2",True,level="specialist")
+        self.assertEqual(self.card()["items"][0]["payout"],2000)
         self.feed([task(2,closed="2026-12-15")])
         self.assertEqual(self.card()["items"][0]["payout"],0)
 
@@ -245,7 +283,7 @@ class UpdatedHR(unittest.TestCase):
         self.assertEqual((q["passed"],q["failed"],q["total"]),(1,0,1))
         self.assertTrue(any(x["no_trial"] and x["outcome"] is None for x in q["rows"]))
 
-    def test_open_recruitment_is_visible_without_hires_and_does_not_create_a_score(self):
+    def test_open_recruitment_is_visible_without_hires_and_keeps_empty_month_score(self):
         self.feed([task(10, "2026-10-01", title="Тестовая вакансия"),
                    task(11, "2026-11-03", start="2026-12-01", deadline=None),
                    task(12, closed="2026-12-16"), task(13, status="7"),
@@ -262,7 +300,7 @@ class UpdatedHR(unittest.TestCase):
             self.assertIsNone(waiting["rows"][1]["deadline"])
             self.assertFalse(waiting["rows"][1]["fallback"])
             self.assertEqual((h["total"], h["unresolved"], h["counted"], h["task_mean"]), (0,0,0,None))
-            self.assertEqual((c["items"][0]["payout"], c["items"][0]["pct"]), (0,None))
+            self.assertEqual((c["items"][0]["payout"], c["items"][0]["pct"]), (2000,1))
             self.assertFalse(c["items"][0]["review_rows"])
         self.app.user("other")["view_dept_kpi"] = True
         self.assertNotIn("open_searches", str(self.card(role="other")))
@@ -278,7 +316,8 @@ class UpdatedHR(unittest.TestCase):
         self.assertEqual(nov["asof"], "2026-11-30")
         self.assertEqual([(r["id"],r["days"]) for r in nov["rows"]], [("1",27),("2",15)])
         self.assertEqual([x["id"] for x in searches("2026-12")["rows"]], ["1"])
-        self.set_link(1,"1",True)
+        self.set_link(0,"auto",level="specialist")
+        self.set_link(1,"1",True,level="middle")
         self.assertEqual(searches("2026-12")["rows"], [])
         self.assertEqual(searches("2026-11"), nov)
         h = self.card()["hr_controls"]["hiring"]
@@ -365,7 +404,7 @@ class UpdatedHR(unittest.TestCase):
         self.assertEqual(h["total"],0)
         t=next(t for t in h["tasks"] if t["id"]=="9")
         self.assertEqual(t["approval_dates"],["2026-11-25"])
-        self.assertEqual((c["items"][0]["payout"],c["items"][0]["pct"]),(0,None))
+        self.assertEqual((c["items"][0]["payout"],c["items"][0]["pct"]),(2000,1))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM hr_hire_links").fetchone()[0],0)
         self.pending("9",["2026-12-05"],role="director")
         self.pending("9",["2026-11-28"],revision=t["approval_revision"],expect=400)
@@ -385,7 +424,7 @@ class UpdatedHR(unittest.TestCase):
         self.recruit()
         def info():
             return self.card()["hr_controls"]["hiring"]
-        self.set_link(0,"9",True)
+        self.set_link(0,"9",True,level="specialist")
         self.assertIsNone(info()["rows"][0]["approved_on"])
         self.assertEqual(len(info()["tasks"][0]["approval_dates"]),2)
         rev=info()["tasks"][0]["approval_revision"]
@@ -397,11 +436,11 @@ class UpdatedHR(unittest.TestCase):
         self.set_link(1,"9",True,approved_on="2026-11-25",take_approval=dict(task_id="9",revision=rev),expect=400)
         self.assertIsNone(info()["rows"][1]["recruitment"]["selected"])
         rev=info()["tasks"][0]["approval_revision"]
-        self.set_link(1,"9",True,approved_on="2026-12-10",take_approval=dict(task_id="9",revision=rev))
+        self.set_link(1,"9",True,level="specialist",approved_on="2026-12-10",take_approval=dict(task_id="9",revision=rev))
         self.assertEqual(info()["tasks"][0]["approval_dates"],[])
         self.assertEqual([r["approval_days"] for r in info()["rows"]],[20,9])
         self.assertEqual(info()["task_mean"],37)
-        self.assertEqual(self.card()["items"][0]["payout"],760)
+        self.assertEqual(self.card()["items"][0]["payout"],1000)
         self.assertEqual(self.card("2026-11")["hr_controls"]["hiring"]["tasks"][0]["later_hire_approvals"],["2026-11-25"])
 
     def test_pending_dates_check_period_task_version_permissions_and_atomic_changes(self):

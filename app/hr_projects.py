@@ -162,30 +162,53 @@ def attach(con, cfg, employee, month, params, report, links, *, details):
     for row in rows:
         if row["event"] not in review.excluded:
             counts[row["date"]]=counts.get(row["date"],0)+1
-    durations=[]
-    unresolved=opened=consistent=different=0
+    task_durations, durations = [], []
+    unresolved = opened = consistent = different = 0
+    on_time = missing_levels = missing_links = 0
     for index,row in enumerate(rows,1):
         memo=links[row["event"]]
         match=resolve(row,tasks,memo['task_choice'] or 'auto',memo['confirmed_version'],counts.get(row["date"])==1)
         row["recruitment"]=match
-        decision=review.apply(row["event"],f"Приём № {index}",True if match["confirmed"] else None)
-        control=review.rows[-1]
-        control["counted"]=bool(decision and match["confirmed"])
+        # A same-day hire is a real zero. It must not fall through to the task.
+        if row["days"] is not None:
+            row.update(kpi_start=row["published"], kpi_days=row["days"], kpi_source="hh")
+        elif match["selected"]:
+            fallback = tasks[match["selected"]]["fallback"]
+            row.update(kpi_start=match["start"], kpi_days=match["days"],
+                       kpi_source="created" if fallback else "started")
+        else:
+            row.update(kpi_start=None, kpi_days=None, kpi_source=None)
+        level = params["levels"].get(row["level"])
+        days = row["kpi_days"]
+        late_days = max(0, days - level["max"]) if level and days is not None else None
+        row.update(late_days=late_days, on_time=None if late_days is None else late_days == 0)
+        decision = review.apply(row["event"], f"Приём № {index}", True if match["confirmed"] else None)
+        control = review.rows[-1]
+        linked = bool(decision and match["confirmed"])
+        control["counted"] = linked and row["on_time"] is not None
         if control["excluded"]:
             continue
+        missing_levels += int(not level)
+        missing_links += int(not linked)
         if not control["counted"]:
-            unresolved+=1
+            unresolved += 1
         else:
-            durations.append(match["days"])
+            task_durations.append(match["days"])
+            durations.append(days)
+            on_time += int(row["on_time"])
         if match["selected"]:
             if match["difference"] is None: opened+=1
             elif match["difference"]==0: consistent+=1
             else: different+=1
     report.update(project=str(params["project_id"]),project_title=params["project_title"],tasks_asof=stamp,
-                  task_mean=sum(durations)/len(durations) if durations else None,
+                  task_mean=sum(task_durations)/len(task_durations) if task_durations else None,
+                  kpi_mean=sum(durations)/len(durations) if durations else None,
+                  on_time=on_time, late=len(durations)-on_time,
+                  missing_levels=missing_levels, missing_links=missing_links,
                   counted=len(durations),unresolved=unresolved,open_count=opened,matched_dates=consistent,
                   mismatches=different,review_rows=review.rows)
     if details:
+        report["levels"] = params["levels"]
         report["tasks"]=sorted(tasks.values(),key=lambda t:(t["start"],t["id"]),reverse=True)
         report["open_searches"]=open_searches(con,employee,month,stamp,tasks)
     return report

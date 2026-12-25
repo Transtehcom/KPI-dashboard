@@ -89,26 +89,36 @@ def calculate(engine, employee, ctx, code, params):
     if code == "hr_vacancy_time":
         stats = hr_hiring.report(engine.con,employee,ctx["month"],row.get("hired"),
                                   config=engine.config,params=params) if snap["editable"] else None
-        components.append(comp("От начала задачи до приёма", stats["task_mean"] if stats else None,
-                               target, "дн", op="<=", source="Битрикс24 + 1С ЗУП"))
+        ratio = None
         if stats:
-            result["review_rows"]=stats["review_rows"]
+            result["review_rows"] = stats["review_rows"]
             extra.append(_extra("Приёмов в KPI", stats["total"]))
             if not stats["complete"]:
-                result.update(hr_state="nodata",hr_note="Ждём полную загрузку приёмов из ЗУП.")
+                result.update(hr_state="nodata", hr_note="Ждём полную загрузку приёмов из ЗУП.")
             elif not stats["total"]:
-                result.update(hr_state="hr_empty",hr_note="В этом месяце нет приёмов.")
+                ratio = 1.0
+                result["hr_note"] = "В расчёте нет приёмов. KPI выполнен полностью."
             else:
-                extra.extend(_extra(label,stats[key]) for key,label in (
-                    ("counted","В расчёте"), ("unresolved","Нужно проверить"),
-                    ("matched_dates","Даты совпадают"), ("mismatches","Даты расходятся"),
-                    ("open_count","Приёмы с открытой задачей")))
+                extra.extend(_extra(label, stats[key]) for key, label in (
+                    ("on_time", "В срок"), ("late", "С просрочкой"), ("unresolved", "Нужно проверить"),
+                    ("missing_levels", "Не выбрано звено"), ("missing_links", "Проверить задачу"),
+                    ("matched_dates", "Даты совпадают"), ("mismatches", "Даты расходятся"),
+                    ("open_count", "Приёмы с открытой задачей")))
                 if not stats["tasks_asof"]:
-                    result.update(hr_state="nodata",hr_note="Задачи подбора ещё не загружены из Б24.")
-                elif stats["unresolved"]:
-                    result.update(hr_state="awaiting",hr_note="Для начисления проверьте связи с задачами. Пока учтены только подтверждённые сроки.")
-                elif not stats["counted"]:
-                    result.update(hr_state="nodata",hr_note="Все приёмы исключены из расчёта.")
+                    result.update(hr_state="nodata", hr_note="Задачи подбора ещё не загружены из Б24.")
+                else:
+                    # Each hire has one vote. A missing level or unverified link must never pay by default.
+                    if stats["counted"]:
+                        ratio = stats["on_time"] / stats["total"]
+                    if stats["unresolved"]:
+                        checks = []
+                        if stats["missing_levels"]:
+                            checks.append("выберите звено")
+                        if stats["missing_links"]:
+                            checks.append("проверьте связи с задачами")
+                        result.update(hr_state="awaiting", hr_note="Для начисления " + " и ".join(checks) +
+                                      " в разделе «Подбор сотрудников».")
+        components.append(comp("Доля приёмов в срок", ratio, target, "%", source="hh.ru + Битрикс24 + 1С ЗУП"))
     elif code == "hr_productivity":
         adaptation=hr_adaptation.report(engine.con,employee,ctx["month"]) if snap["editable"] and row else None
         ratio=None

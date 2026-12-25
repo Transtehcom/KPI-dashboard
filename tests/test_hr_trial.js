@@ -54,6 +54,7 @@ ctx.dLabel=day=>day;
 ctx.crmLink=title=>ctx.esc(title);
 vm.runInContext(slice("  function kpiReviewList(","  function auditRecord("),ctx);
 const hrLinks = {hr_controls:{hiring:{counted:0,unresolved:1,total:1,project:"15",project_title:"Подбор сотрудников",
+  levels:{senior:{title:"Руководитель высшего звена",min:60,max:90},middle:{title:"Руководитель среднего звена",min:35,max:45},specialist:{title:"Специалист",min:21,max:35}},
   tasks:[{id:"42",start:"2026-11-29",fallback:true,title:"<script>",closed:"2026-11-30",version:"v1"},
          {id:"43",start:"2026-11-21",fallback:false,title:"Вторая задача",closed:null,version:"v2"},
          {id:"44",start:"2026-12-03",title:"future"}],
@@ -74,11 +75,14 @@ const hireItem={code:"hr_vacancy_time",review_rows:[{ref:"e",kind:"hire",auto:nu
 const hiring=ctx.hrSourceControls(hrLinks,hireItem);
 for(const expected of ["Найм без hh.ru","14 дн.","Подбор сотрудников","2 дн.","Сохранить","data-hr-task","data-hr-confirm",
   "раньше","Дата создания","data-review-kind","&lt;test-title>","&lt;name>"])assert.ok(hiring.includes(expected),expected);
-assert.match(hiring,/справочно/iu);
+assert.match(hiring,/Звено/);
+for (const part of ["Руководитель высшего звена · 60–90 дней","Руководитель среднего звена · 35–45 дней","Специалист · 21–35 дней","От создания задачи"])
+  assert.ok(hiring.includes(part),part);
+assert.doesNotMatch(hiring,/Вакансия hh.ru · справочно/);
 assert.doesNotMatch(hiring,/<test-title>|<name>|<test-position>|future|<script>/);
 assert.match(hiring,/Дата утверждения/);
 assert.match(hiring,/type="date"[^>]+data-hr-approved[^>]+max="2026-12-01"/);
-assert.match(hiring,/Сохранить даты и привязки/);
+assert.match(hiring,/Сохранить изменения/);
 assert.match(ctx.hrApprovalText("2026-11-27","2026-12-01"),/4 дн/);
 assert.match(ctx.hrApprovalText("2026-12-01","2026-12-01"),/0 дн/);
 assert.match(ctx.hrApprovalText("2026-12-02","2026-12-01"),/позже/iu);
@@ -124,7 +128,7 @@ for (const role of ["manager","employee"]) {
     assert.ok(html.includes(text),text);
   assert.doesNotMatch(html,/<вакансия>|data-hr-confirm|data-review-kind|data-hr-approved/);
   assert.match(html,/data-hr-candidate/);
-  assert.match(html,/Сохранить даты и привязки/);
+  assert.match(html,/Сохранить изменения/);
 }
 const approvedFirst=JSON.parse(JSON.stringify(noHires));
 approvedFirst.hr_controls.hiring.tasks=[{...vacancy,approval_dates:["2026-11-25"]}];
@@ -137,7 +141,7 @@ const withBoth=ctx.hrSourceControls({hr_controls:{hiring:{...hrLinks.hr_controls
 assert.match(withBoth,/Вторая задача/);
 assert.ok(withBoth.indexOf("data-hr-row") < withBoth.indexOf("Открытые задачи без привязки"));
 assert.ok(withBoth.indexOf("data-hr-approved") < withBoth.indexOf("data-hr-time"));
-assert.match(withBoth,/Сохранить даты и привязки/);
+assert.match(withBoth,/Сохранить изменения/);
 assert.match(withBoth,/Открытые задачи без привязки/);
 assert.equal(ctx.hrSourceControls({hr_controls:{hiring:{rows:[],open_searches:{rows:[]}}}},hireItem),"");
 ctx.PREVIEW={};
@@ -194,6 +198,7 @@ state.boot.me.role="manager";
 const hhFixture=JSON.parse(JSON.stringify(hrLinks));
 const hhHire=hhFixture.hr_controls.hiring.rows[0];
 hhHire.date="2026-12-22";
+hhHire.level="middle";
 hhHire.choice="21:2026-06-24";
 hhFixture.hr_controls.hiring.offers=[
   {key:"21:2026-06-24",title:"Тест",vacancy:"21",published:"2026-06-24",closed:"2026-07-24"},
@@ -202,15 +207,24 @@ hhFixture.hr_controls.hiring.offers=[
 ];
 const hhHtml=ctx.hrSourceControls(hhFixture,hireItem);
 const labelHH="От публикации на HH до приёма";
-assert.equal(hhHtml.split(labelHH).length-1,1);
-assert.ok(hhHtml.indexOf("data-hr-task")<hhHtml.indexOf(labelHH));
-assert.ok(hhHtml.indexOf(labelHH)<hhHtml.indexOf("data-hr-time"));
-assert.match(hhHtml,/24\.06\.2026 → 22\.12\.2026/);
-assert.match(hhHtml,/181 день/);
+assert.ok(!hhHtml.includes(labelHH));
+assert.ok(hhHtml.indexOf("data-hr-task")<hhHtml.indexOf("data-hr-approved"));
+assert.ok(hhHtml.indexOf("data-hr-approved")<hhHtml.indexOf("data-hr-time"));
+assert.match(hhHtml,/Срок для KPI<b data-hr-days>181 дн\./);
+assert.match(hhHtml,/hh.ru · 24\.06\.2026/);
+assert.match(hhHtml,/value="middle" selected/);
+assert.match(hhHtml,/<option value="">Выбрать<\/option>/);
+assert.match(hhHtml,/Просрочка · 136 дн\./);
+assert.ok(!hhHtml.includes("14 календарных"));
+assert.match(hhHtml,/data-hr-vacancy-edit[^>]*hidden/);
 const hhByKey=new Map(hhFixture.hr_controls.hiring.offers.map(item=>[item.key,item]));
-assert.match(ctx.hrPublicationPeriod(hhHire,"22:2026-11-18",hhByKey),/18\.11\.2026 → 22\.12\.2026.*34 дня/);
-assert.match(ctx.hrPublicationPeriod(hhHire,"23:2026-12-22",hhByKey),/0 дней/);
-assert.match(ctx.hrPublicationPeriod({...hhHire,auto:"22:2026-11-18"},"auto",hhByKey),/34 дня/);
-assert.match(ctx.hrPublicationPeriod(hhHire,"external",hhByKey),/без hh.ru/iu);
-assert.doesNotMatch(ctx.hrPublicationPeriod(hhHire,"review",hhByKey),/0 дней|181 день/);
-console.log("HR 1 displays each hire's publication and appointment dates before the task dates");
+const duration = (choice,task=null)=>ctx.hrDuration(hhHire,task,choice,hhByKey);
+assert.match(duration("22:2026-11-18"),/34 дн\./);
+assert.match(duration("23:2026-12-22",{start:"2026-11-10"}),/0 дн\./);
+assert.match(ctx.hrDuration({...hhHire,auto:"22:2026-11-18"},null,"auto",hhByKey),/34 дн\./);
+assert.match(duration("external",{start:"2026-11-10",fallback:true}),/42 дн\..*От создания задачи/s);
+assert.match(duration("review",{start:"2026-12-21"}),/1 дн\..*От старта задачи/s);
+assert.match(ctx.hrDuration(hhHire,{start:"2026-11-17"},"external",hhByKey,false,{max:35}),/В срок/);
+assert.match(ctx.hrDuration(hhHire,{start:"2026-11-16"},"external",hhByKey,false,{max:35}),/Просрочка · 1 дн\./);
+assert.match(duration("review"),/Нужна привязка/);
+console.log("HR 1 level, approval placement, hh.ru priority and task fallback verified");

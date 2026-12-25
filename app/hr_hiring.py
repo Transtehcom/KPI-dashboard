@@ -1,4 +1,4 @@
-"""Recruitment tasks and supplementary hh.ru links for each ZUP hiring episode."""
+"""Per-hire recruitment levels, hh.ru publications and verified Bitrix tasks."""
 from collections import Counter
 import datetime as dt
 import hashlib
@@ -120,12 +120,12 @@ def _resolve(row, offers):
     return dict(event=row["event"], date=day, position=job, choice=choice, revision=row["updated"] or "",
                 approved_on=row["approved_on"] if actual is not None else None, approval_days=actual,
                 suggested=[r[3] for r in ranked], auto=automatic, selected=selected if offer else None,
-                status=outcome, days=days)
+                status=outcome, days=days, published=publication, level=row["level"])
 
 
 def report(con, employee, month, expected, *, details=False, config=None, params=None):
     first,last = month_bounds(month)
-    hires = list(con.execute("""SELECT h.event,h.hired_on,h.position,l.choice,l.updated,l.approved_on,l.task_choice,l.confirmed_version FROM hr_hires h
+    hires = list(con.execute("""SELECT h.event,h.hired_on,h.position,l.choice,l.updated,l.approved_on,l.task_choice,l.confirmed_version,l.level FROM hr_hires h
               LEFT JOIN hr_hire_links l ON l.event=h.event AND l.emp=? AND l.uid=?
               WHERE h.hired_on BETWEEN ? AND ? ORDER BY h.hired_on,h.position,h.event""",
               (employee["login"], employee["b24_user_id"], first.isoformat(), last.isoformat())))
@@ -235,18 +235,21 @@ def save(con, employee, month, body, author, expected, *, config, params):
         event = change.get("event") if isinstance(change,dict) else None
         if not isinstance(event,str) or event not in indexed:
             raise ValueError("Приём отсутствует в расчёте за этот месяц. Обновите карточку.")
-        consumed=_store_link(con,employee,change,author,indexed.pop(event),view["offers"],tasks)
+        consumed=_store_link(con,employee,change,author,indexed.pop(event),view["offers"],tasks,params["levels"])
         if consumed:
             changed.add(consumed)
     for task_id in changed:
         _write_pending(con,employee,view,tasks[task_id],author)
 
 
-def _store_link(con,employee,body,author,selected,offers,tasks):
+def _store_link(con,employee,body,author,selected,offers,tasks,levels):
     if body.get("revision") != selected["revision"]:
         raise ValueError("Данные приёма уже изменены. Обновите карточку.")
-    if not any(k in body for k in ("choice","task_id","approved_on")):
-        raise ValueError("Укажите дату утверждения или измените привязку.")
+    if not any(k in body for k in ("choice","task_id","approved_on","level")):
+        raise ValueError("Выберите звено, укажите дату утверждения или измените привязку.")
+    level = body.get("level", selected["level"])
+    if level is not None and (not isinstance(level, str) or level not in levels):
+        raise ValueError("Выберите звено из списка.")
     approved = body.get("approved_on",selected["approved_on"])
     if approved is not None and _approval_days(approved,selected["date"]) is None:
         raise ValueError("Укажите корректную дату утверждения не позже даты приёма в ЗУП.")
@@ -281,13 +284,13 @@ def _store_link(con,employee,body,author,selected,offers,tasks):
             raise ValueError("Дата больше недоступна для этой задачи. Проверьте утверждения.")
         source["approval_dates"].remove(approved)
         consumed=selected_task
-    # A date-only save cannot confirm or revoke an existing task or change the vacancy.
-    con.execute("""INSERT INTO hr_hire_links(emp,uid,event,choice,task_choice,confirmed_version,approved_on,author,updated)
-                  VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(emp,uid,event) DO UPDATE SET
+    # Editing a level or date alone never confirms or revokes the existing task.
+    con.execute("""INSERT INTO hr_hire_links(emp,uid,event,choice,task_choice,confirmed_version,approved_on,level,author,updated)
+                  VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(emp,uid,event) DO UPDATE SET
                   choice=excluded.choice,
                   task_choice=CASE WHEN ? THEN excluded.task_choice ELSE hr_hire_links.task_choice END,
                   confirmed_version=CASE WHEN ? THEN excluded.confirmed_version ELSE hr_hire_links.confirmed_version END,
-                  approved_on=excluded.approved_on,author=excluded.author,updated=excluded.updated""",
-                (employee["login"],employee["b24_user_id"],selected["event"],choice,task_id,confirmed,approved,author,
+                  approved_on=excluded.approved_on,level=excluded.level,author=excluded.author,updated=excluded.updated""",
+                (employee["login"],employee["b24_user_id"],selected["event"],choice,task_id,confirmed,approved,level,author,
                  dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds"),"task_id" in body,"task_id" in body))
     return consumed

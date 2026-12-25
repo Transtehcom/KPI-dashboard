@@ -67,7 +67,7 @@ class HRLive(unittest.TestCase):
         self.assertTrue(all("draft_notes" not in i for i in card["items"]))
         self.assertIsNone(card["items"][3]["pct"])
         self.assertIsNone(card["items"][1]["pct"])
-        self.assertEqual(card["payout"],0)
+        self.assertEqual(card["payout"],2000)
         self.assertTrue(self.card("2026-10")["draft"])
         self.assertEqual(self.card("2026-10")["kpi_bonus"],0)
         self.assertEqual(self.api("/api/bootstrap")["hr_login"],"hr")
@@ -85,10 +85,10 @@ class HRLive(unittest.TestCase):
         self.task_feed(3,1)
         self.refresh()
         card=self.card()
-        self.assertEqual([x["payout"] for x in card["items"]],[0,0,1000,0,670])
-        self.assertEqual(card["payout"],1670)
-        self.assertEqual(card["trend"][11]["payout"],1670)
-        self.assertEqual(self.api("/api/employee-trend")["trend"][-1]["payout"],1670)
+        self.assertEqual([x["payout"] for x in card["items"]],[2000,0,1000,0,670])
+        self.assertEqual(card["payout"],3670)
+        self.assertEqual(card["trend"][11]["payout"],3670)
+        self.assertEqual(self.api("/api/employee-trend")["trend"][-1]["payout"],3670)
         self.assertNotIn("hr_input",card["items"][4])
         self.save("productivity",0,2,expect=400)
         changes=[dict(event=r["event"],revision="",passed_on="2026-12-02") for r in group[2:]]
@@ -197,8 +197,8 @@ class HRLive(unittest.TestCase):
         item=self.card()["items"][4]
         self.assertEqual((item["pct"],item["payout"],item["status"]),(1,1000,"met"))
         self.assertIn("поручений",item["hr_note"].lower())
-        self.assertEqual(self.card()["trend"][11]["payout"],1000)
-        self.assertEqual(self.api("/api/overview")["totals"]["payout"],1000)
+        self.assertEqual(self.card()["trend"][11]["payout"],3000)
+        self.assertEqual(self.api("/api/overview")["totals"]["payout"],3000)
         self.config["zup"]["hr_trial"]["supervisor_ids"]=[]
         self.db.execute("UPDATE sync_log SET message='new version'")
         self.assertEqual(self.card()["items"][4]["payout"],0)
@@ -289,6 +289,7 @@ class HRLive(unittest.TestCase):
 
     def test_pay_uses_task_even_without_a_vacancy_and_holds_partial_month(self):
         self.recruit()
+        self.link(0,"auto",level="specialist")
         self.feed_project("15",dict(status="5",closed="2026-12-15"),dict(created="2026-11-07"))
         card=self.card(role="hr")
         view=card["hr_controls"]["hiring"]
@@ -300,21 +301,21 @@ class HRLive(unittest.TestCase):
         self.assertNotIn("raw-person",json.dumps(view))
         self.assertNotIn("office",str(list(map(tuple,self.db.execute("SELECT * FROM hr_hires")))))
         item=card["items"][0]
-        self.assertEqual((item["payout"],item["estimated_payout"],item["status"]),(0,2000,"awaiting"))
-        self.assertEqual(item["components"][0]["fact"],14)
+        self.assertEqual((item["payout"],item["estimated_payout"],item["status"]),(0,1000,"awaiting"))
+        self.assertEqual(item["components"][0]["fact"],.5)
         version=next(t["version"] for t in view["tasks"] if t["id"]=="2")
-        self.link(1,"external",task_id="2",task_version=version,confirm=True)
+        self.link(1,"external",task_id="2",task_version=version,confirm=True,level="specialist")
         self.refresh()
         card=self.card()
         item=card["items"][0]
-        self.assertEqual(item["components"][0]["fact"],28)
+        self.assertEqual(item["components"][0]["fact"],.5)
         self.assertEqual((item["payout"],item["pct"]),(1000,.5))
         self.assertEqual(self.api("/api/overview")["totals"]["payout"],1000)
         self.assertEqual(card["trend"][11]["payout"],1000)
         self.assertEqual(card["hr_controls"]["hiring"]["rows"][1]["recruitment"]["start"],"2026-11-07")
         for choice in ("3:2026-12-17","auto","review","external"):
             self.link(1,choice)
-            self.assertEqual(self.card()["items"][0]["payout"],1000)
+            self.assertEqual(self.card()["items"][0]["payout"],2000 if choice=="3:2026-12-17" else 1000)
         self.link(0,"external")
         no_hh=self.card()
         self.assertIsNone(no_hh["hr_controls"]["hiring"]["mean"])
@@ -322,17 +323,19 @@ class HRLive(unittest.TestCase):
         self.link(1,"auto",task_id="review")
         self.assertEqual(self.card()["items"][0]["payout"],0)
 
-    def test_same_day_is_zero_and_fifteen_days_pay_the_rounded_fraction(self):
+    def test_same_day_and_inclusive_maximum_follow_each_hires_level(self):
         self.recruit()
+        self.link(0,"external",level="specialist")
+        self.link(1,"external",level="specialist")
         def pair(start):
             self.feed_project("15",dict(created="2026-12-15",status="5",closed="2026-12-15"),
                               dict(created=start,status="5",closed="2026-12-19"))
             return self.card()["items"][0]
         item=pair("2026-12-19")
-        self.assertEqual((item["components"][0]["fact"],item["payout"]),(0,2000))
-        self.assertEqual(pair("2026-11-21")["payout"],2000)
-        item=pair("2026-11-19")
-        self.assertEqual((item["components"][0]["fact"],item["payout"]),(15,1860))
+        self.assertEqual((item["components"][0]["fact"],item["payout"]),(1,2000))
+        self.assertEqual(pair("2026-11-14")["payout"],2000)
+        item=pair("2026-11-13")
+        self.assertEqual((item["components"][0]["fact"],item["payout"]),(.5,1000))
 
     def test_task_only_edits_validation_revision_authorization_and_atomicity(self):
         self.recruit()
@@ -412,7 +415,7 @@ class HRLive(unittest.TestCase):
             a=before["hr_controls"]["automation"]
             self.assertEqual((a["project"],a["plan"],a["done"],a["late"]),("19",3,1,1))
             self.assertEqual((before["items"][3]["pct"],before["items"][3]["payout"]),(.5,500))
-            self.assertEqual(self.api("/api/overview")["totals"]["payout"],500)
+            self.assertEqual(self.api("/api/overview")["totals"]["payout"],2500)
             self.assertIn("automation",self.card(role="hr")["hr_controls"])
             body=dict(emp="hr",month="2026-12",project="123",revision="")
             self.api("/api/hr-project","hr",data=body,expect=403)
@@ -470,7 +473,7 @@ class HRLive(unittest.TestCase):
         rows=self.card(month="2026-11")["hr_controls"]["hiring"]["rows"]
         self.feed_project("15",dict(created="2026-10-25"))
         version=self.card(month="2026-11")["hr_controls"]["hiring"]["tasks"][0]["version"]
-        changes=[dict(event=r["event"],revision=r["revision"],task_id="1",task_version=version,confirm=True) for r in rows]
+        changes=[dict(event=r["event"],revision=r["revision"],task_id="1",task_version=version,confirm=True,level="specialist") for r in rows]
         self.api("/api/hr-hire-link","hr",data=dict(emp="hr",month="2026-11",links=changes))
         self.assertEqual(self.card(role="hr")["hr_controls"]["pending_months"],[])
         self.assertEqual(self.card(month="2026-11")["items"][0]["payout"],2000)

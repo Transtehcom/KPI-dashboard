@@ -624,10 +624,19 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .hr-compare {color:var(--warn);line-height:1.5;font-weight:600}
 .hr-compare.is-ok {color:var(--teal-ink)}
 .hr-compare.is-info {color:var(--fg-2)}
-.hr-vacancy {margin-top:11px;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
-.hr-vacancy [data-hr-publication] {display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;color:var(--fg-2);font-weight:500;line-height:1.55;margin-top:4px;font-variant-numeric:tabular-nums}
-.hr-vacancy [data-hr-publication] b {color:var(--teal-ink);font-size:14px;white-space:nowrap}
-.hr-vacancy label {margin-top:9px}
+.hr-hire-setup {display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px 14px;padding-top:10px}
+.hr-hire-setup>div {flex:1 1 170px;min-width:0}
+.hr-hire-setup>.hr-level {flex:2 1 315px}
+.hr-pick .hr-hire-setup .hr-approval {padding:0;grid-template-columns:minmax(0,1fr)}
+.hr-pick .hr-hire-setup .hr-approval-result {min-height:18px}
+.hr-pick .hr-level {display:grid;gap:4px;line-height:1.45;color:var(--fg-2)}
+.hr-pick .hr-level select {margin:0;min-height:34px}
+.hr-duration-source {font-size:12px;margin:4px 0 0;text-align:left;line-height:1.45;max-width:100%;overflow-wrap:anywhere}
+.hr-duration-source[aria-expanded=true] span {display:inline-block;transform:rotate(180deg)}
+.hr-term-outcome {display:block;margin-top:3px;color:var(--teal-ink);font-weight:600;line-height:1.45}
+.hr-term-outcome.late {color:var(--bad)}
+.hr-match [data-hr-vacancy-edit] {padding:8px 0}
+.hr-match [data-hr-vacancy-edit][hidden] {display:none}
 .hr-pick .hr-match:last-child {padding-bottom:0}
 .hr-pick .hr-apply {border-top:1px solid var(--line);padding-top:10px}
 .hr-hire-dates b {display:block;margin-top:8px;font-size:14px;color:var(--fg)}
@@ -2671,23 +2680,37 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     return [offer.title, offer.city, "№ " + offer.vacancy, hrDate(offer.published), elapsed + " дн."].filter(Boolean).join(" · ");
   }
 
-  function hrPublicationPeriod(row, choice, offers) {
-    if (choice==="external") return "Найм без hh.ru";
-    if (choice==="review") return "Вакансия на проверке";
-    const item=offers.get(choice==="auto"?row.auto:choice);
-    if (!item || item.published>row.date) return "Вакансия не выбрана";
-    const days=Math.round((Date.parse(row.date)-Date.parse(item.published))/86400000);
-    if (!Number.isFinite(days)) return "Нет даты публикации";
-    const last=days%10, teens=days%100;
-    const word=teens>=11 && teens<=14?"дней":last===1?"день":last>=2 && last<=4?"дня":"дней";
-    return `<span>${esc(hrDate(item.published))} → ${esc(hrDate(row.date))}</span> <b>${nf(days)} ${word}</b>`;
+  function hrLevelSelect(levels, value, title, attr="data-hr-level") {
+    const options = Object.entries(levels||{}).map(([id,level])=>
+      `<option value="${esc(id)}" ${id===value?"selected":""}>${esc(level.title)} · ${nf(level.min)}–${nf(level.max)} дней</option>`);
+    return `<label class="hr-level small">Звено
+      <select ${attr} aria-label="Звено · ${esc(title)}" autocomplete="off">
+        <option value="">Выбрать</option>${options.join("")}
+      </select>
+    </label>`;
+  }
+
+  function hrDuration(row, task, choice, offers, opened=false, level=null) {
+    const offer = offers.get(choice==="auto"?row.auto:choice);
+    const publication = offer?.published && offer.published <= row.date ? offer.published : null;
+    const start = publication || task?.start;
+    const elapsed = start ? Math.round((Date.parse(row.date)-Date.parse(start))/86400000) : null;
+    const source = publication ? "hh.ru · "+hrDate(publication)
+      : task ? (task.fallback?"От создания задачи":"От старта задачи") : "Выбрать вакансию";
+    const delay = level && elapsed!=null ? elapsed-level.max : null;
+    const mark = delay==null ? "" : delay>0
+      ? `<span class="hr-term-outcome late">Просрочка · ${nf(delay)} дн.</span>`
+      : `<span class="hr-term-outcome">В срок</span>`;
+    return `Срок для KPI<b data-hr-days>${elapsed!=null && elapsed>=0 ? nf(elapsed)+" дн." : "Нужна привязка"}</b>
+      <button type="button" class="link-btn hr-duration-source" data-hr-edit-source aria-expanded="${opened}"
+        title="Изменить вакансию hh.ru" aria-label="Изменить вакансию hh.ru · ${esc(row.name || row.position)}">${esc(source)} <span aria-hidden="true">▾</span></button>${mark}`;
   }
 
   function hrSelectionText(row, choice, offers) {
     if (choice === "external") return "Найм без hh.ru. Срок для KPI считается по задаче подбора.";
     if (choice === "review") return "Привязка вакансии ожидает проверки.";
     const item = offers.get(choice === "auto" ? row.auto : choice);
-    if (!item) return "Вакансия не определена. На выплату это не влияет.";
+    if (!item) return "Вакансия не определена. Срок берём по задаче подбора.";
     return (choice === "auto" ? "Автоподбор" : "Выбор HR") + " · № " + item.vacancy +
       (item.closed && item.closed < row.date ? " · объявление снято "+hrDate(item.closed)+", до приёма." : "");
   }
@@ -2710,10 +2733,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const group = (name,list) => list.length ? `<optgroup label="${esc(name)}">${list.map(v=>option(v.key,hrPublication(v,row.date))).join("")}</optgroup>` : "";
     const automatic = offers.get(row.auto);
     const stored = !["auto","external","review"].includes(row.choice) && !offers.has(row.choice);
-    return `<details class="hr-vacancy small"><summary>От публикации на HH до приёма
-        <span data-hr-publication aria-live="polite">${hrPublicationPeriod(row,row.choice,offers)}</span>
-      </summary>
-      <label>Вакансия hh.ru · справочно
+    return `<div data-hr-vacancy-edit class="small" hidden>
+      <label>Вакансия hh.ru
         <select data-hr-match="${index}" aria-label="Вакансия hh.ru для приёма ${index+1}">
           ${option("auto", automatic ? "Авто · "+hrPublication(automatic,row.date) : "Авто · нет точного совпадения")}
           ${option("external","Найм без hh.ru")}${option("review","Уточнить вакансию")}
@@ -2722,14 +2743,14 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           ${group("Другие вакансии",available.filter(v=>v.published<=row.date && !ids.has(v.key)))}
         </select>
       </label>
-      <div data-hr-hint>${esc(hrSelectionText(row,row.choice,offers))}</div></details>`;
+      <div data-hr-hint>${esc(hrSelectionText(row,row.choice,offers))}</div></div>`;
   }
 
-  function hrTaskInfo(row, task, choice) {
+  function hrTaskInfo(row, task, choice, offerChoice, offers, level, opened=false) {
     const match = row.recruitment;
+    const duration = hrDuration(row,task,offerChoice,offers,opened,level);
     if (!task) return `<div class="hr-hire-dates"><div>Приём в ЗУП<b>${esc(hrDate(row.date))}</b></div>
-      <div>Срок для KPI<b>Нужна привязка</b></div></div>`;
-    const days = Math.round((Date.parse(row.date)-Date.parse(task.start))/86400000);
+      <div data-hr-duration>${duration}</div></div>`;
     const diff = task.closed ? Math.round((Date.parse(task.closed)-Date.parse(row.date))/86400000) : null;
     const note = diff===null ? (task.status==="5"?"Нет даты закрытия":"Задача открыта") :
       diff===0 ? "Даты совпадают" : `Задача закрыта на ${Math.abs(diff)} дн. ${diff<0?"раньше":"позже"} приёма`;
@@ -2737,11 +2758,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     return `<div class="hr-hire-dates">
         <div>${task.fallback?"Дата создания":"Фактический старт"}<b>${esc(hrDate(task.start))}</b></div>
         <div>Приём в ЗУП<b>${esc(hrDate(row.date))}</b></div>
-        <div>Срок для KPI<b data-hr-days>${days} дн.</b></div>
+        <div data-hr-duration>${duration}</div>
       </div>
       <div class="small hr-compare ${diff===0?"is-ok":""}">${crmLink("№ "+task.id,task.url)} · ${esc(note)}${task.closed?" · "+esc(hrDate(task.closed)):""}</div>
       ${diff===0?"":`<label class="hr-confirm small"><input type="checkbox" data-hr-confirm ${checked?"checked":""}>
-         Подтверждаю связь и срок по дате приёма в ЗУП</label>`}`;
+         Подтверждаю связь с задачей и дату приёма в ЗУП</label>`}`;
   }
 
   function hrApprovalText(date, end, pending=false) {
@@ -2811,7 +2832,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
 
   function hrHiring(controls, item) {
     const h = controls.hiring;
-    const pending = hrMonthLinks(controls.pending_months,"Проверить привязки за другие месяцы");
+    const pending = hrMonthLinks(controls.pending_months,"Проверить звено и привязки за другие месяцы");
     const searches = hrOpenSearches(h);
     if (!h?.rows?.length && !searches) return pending;
     const offers = new Map((h.offers || []).map(v=>[v.key,v]));
@@ -2836,18 +2857,21 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${available.map(t=>option(t.id,`№ ${t.id} · ${t.title} · с ${hrDate(t.start)}`)).join("")}
           </select>
         </label>
-        ${hrApprovalInput(row.approved_on,row.date,title,index)}
-        <div data-hr-transfer>${hrTakeButtons(selected?.approval_dates,row.date)}</div>
+        <div class="hr-hire-setup">
+          <div>${hrApprovalInput(row.approved_on,row.date,title,index)}
+            <div data-hr-transfer>${hrTakeButtons(selected?.approval_dates,row.date)}</div></div>
+          ${hrLevelSelect(h.levels,row.level,title)}
+        </div>
+        <div data-hr-time aria-live="polite">${hrTaskInfo(row,selected,match.choice,row.choice,offers,h.levels?.[row.level])}</div>
         ${hrVacancy(row,index,h.offers,offers)}
-        <div data-hr-time aria-live="polite">${hrTaskInfo(row,selected,match.choice)}</div>
       </div>`;
     }).join("");
     const hires = rows ? `<details class="manual hr-pick" ${h.unresolved || h.missing_approvals?"open":""}>
       <summary>${esc(h.project_title)} · ${h.counted} из ${h.total}</summary>
-      <p class="small muted">Сверьте задачу с приёмом в ЗУП. Для нескольких приёмов можно выбрать одну задачу. Дата утверждения учитывается отдельно и не меняет премию.</p>
+      <p class="small muted">Выберите звено и проверьте связь с задачей. Срок считаем от публикации на hh.ru, при её отсутствии — от старта или создания задачи. Нажмите на источник под сроком, чтобы изменить вакансию. Дата утверждения на премию не влияет.</p>
       ${rows}</details>` : "";
     return `<div class="hr-pick"><form data-hr-source="hiring">${hires}${searches}
-      <div class="hr-apply hr-save"><button type="submit" class="btn" disabled>Сохранить даты и привязки</button><span role="status"></span></div>
+      <div class="hr-apply hr-save"><button type="submit" class="btn" disabled>Сохранить изменения</button><span role="status"></span></div>
     </form></div>${pending}`;
   }
 
@@ -3046,32 +3070,45 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const offer = panel.querySelector("[data-hr-match]");
       const approved = panel.querySelector("[data-hr-approved]");
       const selectedTask = () => tasks.get(select.value==="auto"?row.recruitment.automatic:select.value);
-      const record = {row,panel,select,offer,approved,selectedTask,take:null};
+      const level = panel.querySelector("[data-hr-level]");
+      const editor = panel.querySelector("[data-hr-vacancy-edit]");
+      const record = {row,panel,select,offer,approved,level,selectedTask,take:null};
+      panel.addEventListener("click", event=>{
+        const toggle = event.target.closest("[data-hr-edit-source]");
+        if (!toggle) return;
+        editor.hidden = !editor.hidden;
+        toggle.setAttribute("aria-expanded",String(!editor.hidden));
+        if (!editor.hidden) offer.focus();
+      });
       select.addEventListener("change",()=>{
         if (record.take) {
           approved.value=record.take.previous;
           record.take=null;
         }
-        panel.querySelector("[data-hr-time]").innerHTML = hrTaskInfo(row,selectedTask(),select.value);
+        panel.querySelector("[data-hr-time]").innerHTML = hrTaskInfo(row,selectedTask(),select.value,offer.value,offers,h.levels[level.value],!editor.hidden);
       });
-      offer.addEventListener("change",()=>{
-        panel.querySelector("[data-hr-publication]").innerHTML=hrPublicationPeriod(row,offer.value,offers);
+      const updateDuration = ()=>{
+        panel.querySelector("[data-hr-duration]").innerHTML=hrDuration(row,selectedTask(),offer.value,offers,!editor.hidden,h.levels[level.value]);
         panel.querySelector("[data-hr-hint]").textContent=hrSelectionText(row,offer.value,offers);
-      });
+      };
+      offer.addEventListener("change",updateDuration);
+      level.addEventListener("change",updateDuration);
       return record;
     });
     const datesFor = panel => [...panel.querySelectorAll("[data-hr-candidate]")].map(el=>el.value).filter(Boolean).sort();
     const changes = () => {
-      const links=records.flatMap(({row,panel,select,offer,approved,take})=>{
+      const links=records.flatMap(({row,panel,select,offer,approved,level,take})=>{
         const check = panel.querySelector("[data-hr-confirm]");
         const changed = select.value!==row.recruitment.choice || (check && check.checked!==row.recruitment.confirmed);
         const vacancy = offer.value!==row.choice;
         const dateChanged=approved.value!==(row.approved_on || "");
-        if (!changed && !vacancy && !dateChanged && !take) return [];
+        const levelChanged=level.value!==(row.level || "");
+        if (!changed && !vacancy && !dateChanged && !take && !levelChanged) return [];
         const record = {event:row.event,revision:row.revision};
         if (dateChanged || take) record.approved_on=approved.value || null;
         if (take) record.take_approval={task_id:take.task.id,revision:take.task.approval_revision};
         if (vacancy) record.choice=offer.value;
+        if (levelChanged) record.level=level.value || null;
         if (changed) Object.assign(record,{task_id:select.value,task_version:tasks.get(select.value)?.version || "",
                                           confirm:!!check?.checked});
         return [record];
@@ -3155,7 +3192,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       edit();
     });
     form.addEventListener("change",evt=>{
-      if (evt.target.matches("[data-hr-task],[data-hr-match],[data-hr-confirm],[data-hr-candidate],[data-hr-approved]")) edit();
+      if (evt.target.matches("[data-hr-task],[data-hr-match],[data-hr-confirm],[data-hr-candidate],[data-hr-approved],[data-hr-level]")) edit();
     });
     form.addEventListener("submit",async event=>{
       event.preventDefault();
@@ -3169,7 +3206,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         await api("/api/hr-hire-link",body,["hr",d.login,d.month,"hiring"].join("|"));
         hrCommitted(form);
         sideCache={};
-        toast("Даты и привязки сохранены");
+        toast("Данные подбора сохранены");
         await refreshKpi(d);
       } catch (e) {
         fields.forEach(s=>s.disabled=false);
@@ -3378,7 +3415,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           <div class="payout-scroll" tabindex="0" role="region" aria-label="Диаграмма выплат за год, прокрутка вправо и влево"><div class="chart" id="payChart">${payoutChart(annualTrend(chartTrend, chartYear, b.current_month), d.kpi_bonus, b.current_month)}</div></div></div>`}
       </section>
       <section class="cards">${d.items.map((i) => {
-        const st = STATUS[i.status] || STATUS.nodata;
+        const st = i.code==="hr_vacancy_time" && i.status==="awaiting" ? ["На проверке","s-awaiting"] : STATUS[i.status] || STATUS.nodata;
         const hasAudits = !PREVIEW && i.components.some((c) => c.audit);
         const criterionCount = Math.max(1, i.components.filter((c) => !c.informative).length);
         return `<article class="panel card" id="kpi-${esc(i.code)}" tabindex="-1" data-kpi-code="${esc(i.code)}">

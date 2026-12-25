@@ -89,7 +89,7 @@ class DeletedHR(unittest.TestCase):
         c=self.card()
         self.assertEqual(c["hr_controls"]["hiring"]["rows"],[])
         self.assertEqual(c["items"][0]["review_rows"],[])
-        self.assertEqual(c["items"][0]["payout"],0)
+        self.assertEqual(c["items"][0]["payout"],2000)
         self.assertTrue(c["hr_controls"]["hiring"]["open_searches"]["rows"])
         self.assertEqual(len(self.removed()),2)
         self.assertIn("Имя Один",str(self.removed()))
