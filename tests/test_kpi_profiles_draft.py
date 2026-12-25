@@ -22,7 +22,7 @@ class DraftProfileTest(unittest.TestCase):
         profile = app.rules["positions"]["hr"]
         self.assertFalse(profile["draft"])
         self.assertEqual((profile["salary"],profile["kpi_bonus"]),(130000,10000))
-        self.assertEqual([round(x["weight"]*100) for x in profile["items"]],[20,40,20,10,10])
+        self.assertEqual([round(x["weight"]*100) for x in profile["items"]],[25,25,20,20,10])
         self.assertEqual(len({x["code"] for x in profile["items"]}),5)
         self.assertEqual([x["n"] for x in profile["items"]],list(range(1,6)))
         self.assertTrue(all(i["description"] and not i.get("draft_notes") for i in profile["items"]))

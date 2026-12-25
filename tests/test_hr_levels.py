@@ -99,9 +99,9 @@ class HiringLevelTests(unittest.TestCase):
                     self.assertEqual(row["kpi_days"],days)
                     self.assertEqual(row["on_time"],days<=top)
                     self.assertEqual(row["late_days"],max(0,days-top))
-                    self.assertEqual(card["items"][0]["payout"],2000 if days<=top else 0)
+                    self.assertEqual(card["items"][0]["payout"],2500 if days<=top else 0)
 
-    def test_two_of_three_different_levels_are_67_percent_and_1340_rubles(self):
+    def test_two_of_three_different_levels_are_67_percent_and_1675_rubles(self):
         from datetime import timedelta
         ends=[date(2026,12,day) for day in (20,21,22)]
         self.hires=[hr_trial.Hire("demo",str(i),end,3,"Тест") for i,end in enumerate(ends,1)]
@@ -118,21 +118,21 @@ class HiringLevelTests(unittest.TestCase):
         view=card["hr_controls"]["hiring"]
         self.assertEqual((view["on_time"],view["late"],view["total"]),(2,1,3))
         self.assertEqual(round(card["items"][0]["pct"]*100),67)
-        self.assertEqual(card["items"][0]["payout"],1340)
-        self.assertEqual(card["trend"][11]["payout"],1340)
-        self.assertEqual(self.api("/api/overview")["totals"]["payout"],1340)
+        self.assertEqual(card["items"][0]["payout"],1675)
+        self.assertEqual(card["trend"][11]["payout"],1675)
+        self.assertEqual(self.api("/api/overview")["totals"]["payout"],1675)
         event=view["rows"][2]["event"]
         self.decide("hr_vacancy_time","hire",event,True,exclude=True)
-        self.assertEqual(self.card()["items"][0]["payout"],2000)
+        self.assertEqual(self.card()["items"][0]["payout"],2500)
         self.decide("hr_vacancy_time","hire",event,False,exclude=True)
-        self.assertEqual(self.card()["items"][0]["payout"],1340)
+        self.assertEqual(self.card()["items"][0]["payout"],1675)
         self.change(2,None)
         self.assertEqual(self.card()["items"][0]["status"],"awaiting")
 
     def test_empty_zup_month_gets_full_amount_but_a_missing_import_does_not(self):
         self.feed([combined.task(123)])
         item=self.card()["items"][0]
-        self.assertEqual((item["pct"],item["payout"],item["status"]),(1,2000,"met"))
+        self.assertEqual((item["pct"],item["payout"],item["status"]),(1,2500,"met"))
         self.prepare()
         self.db.execute("DELETE FROM hr_hires WHERE hired_on='2026-12-22'")
         item=self.card()["items"][0]
