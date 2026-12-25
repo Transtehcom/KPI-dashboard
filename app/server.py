@@ -18,13 +18,13 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from .crm_links import employee_url, portal_origin
 from . import call_feedback, call_recheck, operations, operations_views, marketing, hr_trial, hr_kpi
-from . import tender_followups, daily_calls, kpi_deleted
+from . import tender_followups, daily_calls, kpi_deleted, presence
 from . import mail_credentials, workmail
 from . import supplier_directory
 from . import supplier_export, gpt_voice, help_requests
@@ -224,12 +224,17 @@ class App:
     def sales_team(self):  # сотрудники отдела ОП для панели «Метрики → Отдел продаж»
         return {r[0]: r[1] for r in self.con.execute("SELECT login, name FROM employees WHERE department = 'ОП' ORDER BY sort")}
 
+    @cached_property
+    def presence(self):
+        return presence.Presence()
+
     def new_session(self, login):
         token = secrets.token_urlsafe(32)
         hours = self.config.get("server", {}).get("session_hours", 12)
         exp = (dt.datetime.now() + dt.timedelta(hours=hours)).isoformat()
         with db_lock():
             self.con.execute("INSERT INTO sessions VALUES (?,?,?)", (token, login, exp))
+            self.presence.touch(self.con, login, token, signed_in=True)
             self.con.execute("DELETE FROM sessions WHERE expires < ?", (dt.datetime.now().isoformat(),))
             self.con.commit()
         return token
@@ -927,7 +932,11 @@ class Handler(BaseHTTPRequestHandler):
                 if getattr(app, "hh", None):
                     app.hh.clear(hh_dashboard.identity(self))
                 with db_lock():
-                    app.con.execute("DELETE FROM sessions WHERE token=?", (self.token(),))
+                    token = self.token()
+                    user = app.session_user(token)
+                    if user:
+                        app.presence.leave(app.con, user["login"], token)
+                    app.con.execute("DELETE FROM sessions WHERE token=?", (token,))
                     app.con.commit()
                 return JsonResponse({"ok": True}, cookie="kpi_session=; Max-Age=0; Path=/")
 
@@ -946,6 +955,24 @@ class Handler(BaseHTTPRequestHandler):
             is_mgr = me.get("role") == "manager"
             if is_personnel:
                 return self.personnel_response(method, path, q, me)
+            if path == "/api/presence":
+                if method != "POST":
+                    return JsonResponse({"error":"Метод недоступен."}, 405)
+                if not isinstance(b, dict) or set(b) - {"staff"} or type(b.get("staff", False)) is not bool:
+                    raise BadRequest("Некорректный запрос статуса")
+                with app.lock:
+                    token = self.token()
+                    current = app.session_user(token)
+                    if not current:
+                        return JsonResponse({"error":"Требуется вход"}, 401)
+                    with app.con:
+                        app.presence.touch(app.con, current["login"], token)
+                    result = {"ok": True}
+                    if b.get("staff"):
+                        records = app.presence.snapshot(app, current)
+                        if records:
+                            result["presence"] = {r["id"]:r for r in records.values()}
+                    return JsonResponse(result)
             if path == "/api/staff/workmail" and method == "POST":
                 def assigned():
                     recipient = help_requests.recipient(app.con)
@@ -1391,7 +1418,8 @@ class Handler(BaseHTTPRequestHandler):
                         if method != "GET":
                             return JsonResponse({"error": "Доступно только администратору"}, 403)
                         setup = add_mail_setup({})
-                        directory = employees.directory(app.con, app.rules, app.config, include_login="mail_setup" in setup)
+                        directory = employees.directory(app.con, app.rules, app.config, include_login=True)
+                        app.presence.annotate(app, me, directory, expose_login="mail_setup" in setup)
                         return JsonResponse({**directory, **setup})
                     if method == "POST":
                         try:
@@ -1424,6 +1452,7 @@ class Handler(BaseHTTPRequestHandler):
                     listing["help_recipient"] = recipient["login"] if recipient else ""
                     for employee in listing["employees"]:
                         employee["url"] = employee_url(app.config, employee["login"])
+                    app.presence.annotate(app, app.user(me["login"]), listing, expose_login=True)
                     return JsonResponse(add_mail_setup(listing))
                 if path == "/api/call-feedback" and method == "POST":
                     row = call_records.get(app.con, str(b.get("id") or ""))

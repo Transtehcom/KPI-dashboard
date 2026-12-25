@@ -1,5 +1,6 @@
 <title>TTK | Dashboard</title>
 <script src="/assets/theme.js?v=2"></script>
+<script src="/assets/staff-presence.js?v=1"></script>
 <style>
 @font-face {
   font-family: 'IBM Plex Mono';
@@ -448,6 +449,13 @@ details.more[open] > summary::before { transform: rotate(90deg); }
 .staff-list tbody tr:hover, .staff-list tbody tr:focus-visible { background: var(--surface-2); outline: none; }
 .staff-list tr.sel { background: var(--accent-soft); }
 .staff-list td.nw { white-space: nowrap; }
+.staff-presence {white-space:nowrap;line-height:1.45;font-variant-numeric:tabular-nums}
+.staff-state {display:inline-flex;align-items:center;gap:6px;color:var(--fg-2);font-size:12px;font-weight:650}
+.staff-state::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--fg-3)}
+.staff-state.online {color:var(--teal-ink)}
+.staff-state.online::before {background:var(--good);box-shadow:0 0 0 3px color-mix(in srgb,var(--good) 12%,transparent)}
+.staff-time {display:block;font-size:11px;color:var(--fg-2)}
+.staff-online-count {color:var(--teal-ink);font-weight:600;font-size:13px}
 .staff-list.calls tbody tr { cursor: default; }
 .staff-list.calls .sort-h { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; }
 .staff-list.calls .sort-h:hover, .staff-list.calls .sort-h.on { color: var(--accent); }
@@ -1542,6 +1550,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
 
   // ---------- вход
   function renderLogin() {
+    globalThis.StaffPresence?.stop();
     sessionGeneration++;
     for (const controller of pendingRequests) controller.abort();
     pendingRequests.clear();
@@ -1881,6 +1890,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   async function start() {
     try { state.boot = await api("/api/bootstrap"); } catch (e) { if (e.message !== "auth") root.innerHTML = loadError(e); return; }
     const b = state.boot;
+    if (!PREVIEW) globalThis.StaffPresence?.start(api);
     const months = PREVIEW ? PREVIEW.months : b.months;
     if (!state.month || !months.includes(state.month)) state.month = PREVIEW ? PREVIEW.default_month : b.current_month;
     const isMgr = b.me.role === "manager";
@@ -6844,6 +6854,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const posTitle = (k) => (d.positions.find((p) => p.key === k) || {}).title || "—";
     const depTitle = (k) => (d.departments.find((x) => x.key === k) || {}).title || k || "—";
     const editing = isMgr ? (editLogin === "" ? {} : d.employees.find((e) => e.login === editLogin)) : null;
+    const showPresence = !PREVIEW && globalThis.StaffPresence && d.employees.some(e => e.presence);
     const mailboxOwner = !PREVIEW && d.mail_setup?.find(e => e.login === editLogin);
     const surname = (s) => (s || "").trim().split(/\s+/);
     main.innerHTML = `
@@ -6855,11 +6866,13 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${isMgr && d.section_labels ? '<details class="panel"><summary class="panel-h">Доступ отделов к разделам</summary><div class="panel-b" id="sectionEditor"></div></details>' : ""}
       ${editing || mailboxOwner ? `<section class="panel" id="empFormPanel"><div class="panel-h"><h2>${esc(editing?.name || mailboxOwner?.name || "Новый сотрудник")}</h2></div>
         <div class="panel-b">${mailboxOwner && window.isSecureContext ? '<form id="workmailSetup" autocomplete="off"></form>' : ""}${editing ? staffForm(d, editing, mailboxOwner) : `<div class="staff-form">${mailSetupFields(mailboxOwner)}</div>`}</div></section>` : ""}
-      <section class="panel"><div class="panel-h"><h2>Все пользователи</h2><span class="muted small">${d.employees.length}</span></div>
-        <div class="scroll"><table class="staff-list"><thead><tr><th>Имя и фамилия</th><th>Отдел</th><th>Должность</th>${isMgr ? `<th>KPI</th>
+      <section class="panel"><div class="panel-h"><h2>Все пользователи</h2>${showPresence?'<span class="staff-online-count" id="staffOnlineCount"></span>':""}<span class="muted small">${d.employees.length}</span></div>
+        ${showPresence?`<div class="panel-b small muted">${isMgr?"Статусы всех сотрудников.":"Статусы вашего отдела."} В сети — дашборд был открыт в видимой вкладке за последние 90 секунд. Время Екатеринбурга.</div>`:""}
+        <div class="scroll"><table class="staff-list" id="staffTable"><thead><tr><th>Имя и фамилия</th>${showPresence?"<th>Статус · UTC+5</th>":""}<th>Отдел</th><th>Должность</th>${isMgr ? `<th>KPI</th>
           <th>Б24 ID</th><th>Видимость</th><th>Администратор</th><th>Логин</th><th>Пароль</th>` : ""}</tr></thead><tbody>
           ${d.employees.map((e) => `<tr ${isMgr || (d.mail_setup && !PREVIEW && e.login) ? `tabindex="0" data-edit="${esc(e.login)}"` : ""} class="${e.login && editLogin === e.login ? "sel" : ""}">
             <td>${crmLink(e.name, e.url)}${isMgr ? `${e.onec_manager && surname(e.onec_manager)[0] !== surname(e.name).slice(-1)[0] ? `<div class="muted small">в 1С: ${esc(e.onec_manager)}</div>` : ""}${awayNow(d, e)}` : ""}</td>
+            ${showPresence ? (e.presence ? `<td class="staff-presence" data-presence="${esc(e.presence.id)}">${StaffPresence.label(e.presence)}</td>` : '<td class="muted">—</td>') : ""}
             <td>${esc(isMgr ? depTitle(e.department) : e.department || "—")}</td><td>${esc(e.title || "—")}</td>${isMgr ? `<td>${esc(e.position ? posTitle(e.position) : "—")}</td>
             <td class="nw">${crmLink(e.b24_user_id || "—", e.url)}</td>
             <td><span class="chip ${e.visible ? "s-met" : "s-nodata"}">${e.visible ? "Открытый" : "Закрытый"}</span></td>
@@ -6868,6 +6881,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         </tbody></table></div>
         ${isMgr ? `<div class="panel-b muted small">Открытый — сотрудник виден в «KPI сотрудников», и его KPI считается, если KPI выбран. Закрытый — не виден (например, руководитель без своего KPI). Администратор видит всю команду, ставит оценки, слушает все звонки и управляет этим списком. Доступ к звонкам отдела и доступ к KPI коллег задаются отдельно. Нажмите на строку, чтобы изменить сотрудника.</div>` : ""}</section>`;
     document.getElementById("addEmp")?.addEventListener("click", () => { renderStaff(d, ""); document.getElementById("f_name").focus(); });
+    globalThis.StaffPresence?.watch(showPresence ? document.getElementById("staffTable") : null, d.employees, document.getElementById("staffOnlineCount"));
     if (isMgr && d.section_labels) bindSectionEditor(d);
     const mailForm = document.getElementById("workmailSetup");
     if (mailForm) bindMailSetup(mailForm, mailboxOwner, editing);

@@ -493,6 +493,9 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY, login TEXT, expires TEXT);
 
+CREATE TABLE IF NOT EXISTS employee_presence (
+  login TEXT PRIMARY KEY, last_login INTEGER, last_seen INTEGER NOT NULL);
+
 CREATE TABLE IF NOT EXISTS sync_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT, finished TEXT, status TEXT, message TEXT);
 """

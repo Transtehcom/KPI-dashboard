@@ -261,6 +261,7 @@ def delete(con, login, me):
             raise EmployeeError("Перед удалением сотрудника попросите отладчика ttkGPT отключить его почту.")
         con.execute("INSERT INTO retired_logins(login) VALUES (?)", (login,))
         con.execute("DELETE FROM zup_absence_profiles WHERE login=?", (login,))
+        con.execute("DELETE FROM employee_presence WHERE login=?", (login,))
         con.execute("DELETE FROM employees WHERE login=?", (login,))
         con.execute("DELETE FROM help_recipient WHERE login=?", (login,))
         con.execute("DELETE FROM users WHERE login=?", (login,))
