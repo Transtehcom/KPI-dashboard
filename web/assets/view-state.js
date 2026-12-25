@@ -1,33 +1,200 @@
 /* Keep editing and scrolling stable while a report refreshes. */
 (() => {
   "use strict";
-  const temporal = 'input[type=date],input[type=month],input[type=datetime-local],input[type=number]';
+  // Period inputs share a draft. Inline record edits are explicitly confirmed one at a time.
+  const dates = "input[type=date],input[type=month],input[type=datetime-local]";
   const editing = 'input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=hidden]),textarea,[contenteditable=true]';
-  const pendingChanges = new WeakSet(), writes = new Map();
-  let saving = 0;
+  const pendingNumbers = new WeakSet(), writes = new Map();
+  const bound = new WeakMap(), pending = new Set();
+  let saving = 0, bar, observer;
 
-  document.addEventListener("change", (event) => {
-    const input = event.target;
-    if (!input.matches?.(temporal)) return;
-    if (!event.uiCommitted && document.activeElement === input) {
-      pendingChanges.add(input);
+  function bindDates(inputs, apply) {
+    const fields = inputs.filter(Boolean);
+    const group = {fields, apply, period:true};
+    for (const field of fields) bound.set(field, group);
+  }
+
+  function groupOf(input) {
+    if (bound.has(input)) return bound.get(input);
+    // Dates in forms (HR, staff, new payments etc.) already have a submit action.
+    if (!input.matches?.(dates) || input.form || !input.matches("[data-entry],[data-f],[data-expect]")) return null;
+    const group = {fields:[input], period:false, apply:()=>commitChange(input)};
+    bound.set(input,group);
+    return group;
+  }
+
+  function commitChange(input) {
+    const change = new Event("change",{bubbles:true});
+    change.uiCommitted = true;
+    input.dispatchEvent(change);
+  }
+
+  function resetDate(input) {
+    const group = bound.get(input);
+    if (group && pending.has(group)) forget(group);
+    input.value = "";
+    commitChange(input);
+  }
+
+  function usable(field) {
+    if (!field.validity.valid) return false;
+    if (!field.value) return !field.required;
+    return field.type === "number" || (/^\d{4}-/.test(field.value) && Number(field.value.slice(0,4)) >= 1900);
+  }
+
+  function errorFor(group) {
+    if (group.fields.some(field=>!usable(field))) return "Проверьте дату";
+    const [first,last] = group.fields;
+    if (last && first.value && last.value && first.value > last.value) return "Начало позже окончания";
+    return "";
+  }
+
+  function dateText(input) {
+    if (!input.value) return "Без даты";
+    const [day, time] = input.value.split("T");
+    return day.split("-").reverse().join(".") + (time ? " " + time.slice(0,5) : "");
+  }
+
+  function currentGroup() {
+    let last = null;
+    for (const group of pending) {
+      if (group.fields.some(f=>!f.isConnected)) pending.delete(group);
+      else last=group;
+    }
+    return last;
+  }
+
+  function draw() {
+    const group = currentGroup();
+    if (!group) {
+      observer?.disconnect();
+      bar?.remove();
+      bar=null;
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement("section");
+      bar.className = "date-confirm";
+      bar.setAttribute("aria-label","Подтверждение даты");
+      bar.innerHTML = '<div class="date-confirm-info" role="status"><span data-when></span><strong data-date-value></strong></div>' +
+        '<button type="button" class="btn" data-cancel-date>Отмена</button>' +
+        '<button type="button" class="btn primary" data-apply-date>Применить</button>';
+      bar.querySelector("[data-cancel-date]").onclick = () => cancelDates();
+      bar.querySelector("[data-apply-date]").onclick = () => applyDates();
+      document.body.append(bar);
+      if (globalThis.MutationObserver) {
+        observer ||= new MutationObserver(()=>{
+          if ([...pending].some(g=>g.fields.some(f=>!f.isConnected))) draw();
+        });
+        observer.observe(document.body,{childList:true,subtree:true});
+      }
+    }
+    const error = errorFor(group);
+    const first = group.fields[0];
+    const cell = first.closest("td");
+    const column = cell?.closest("table")?.tHead?.rows[0]?.cells[cell.cellIndex]?.textContent;
+    const label = group.period && group.fields.length>1 ? "Период" :
+      first.getAttribute("aria-label") || column || "Дата";
+    const message = bar.querySelector("[data-when]");
+    message.textContent = (pending.size>1 ? `Ожидают подтверждения ${pending.size} · ` : "") + label;
+    message.title = message.textContent;
+    bar.querySelector("[data-date-value]").textContent = error || group.fields.map(dateText).join(" — ");
+    bar.dataset.invalid = error ? "1" : "0";
+    const apply=bar.querySelector("[data-apply-date]");
+    apply.disabled=!!error;
+    apply.textContent = group.period ? "Применить" : "Сохранить";
+  }
+
+  function forget(group) {
+    pending.delete(group);
+    group.fields.forEach(input=>input.removeAttribute("data-date-draft"));
+    draw();
+  }
+
+  function stage(input) {
+    const group = groupOf(input);
+    if (!group || input.disabled || input.readOnly) return;
+    pending.delete(group);
+    let changed = false;
+    for (const field of group.fields) {
+      const original = field.type === "datetime-local" ? field.defaultValue.replace(/(T\d\d:\d\d):00$/, "$1") : field.defaultValue;
+      const draft = field.value !== original || !!field.validity.badInput;
+      if (draft) field.setAttribute("data-date-draft","");
+      else field.removeAttribute("data-date-draft");
+      changed ||= draft;
+    }
+    if (changed) pending.add(group);
+    draw();
+  }
+
+  function applyDates(input,refresh=false) {
+    const group = input ? bound.get(input) : currentGroup();
+    if (!group || !pending.has(group)) return false;
+    if (!group.fields.every(f=>f.isConnected)) { forget(group); return false; }
+    if (errorFor(group) || group.fields.some(f=>f.disabled || f.readOnly)) { draw(); return true; }
+    // A native change can fire synchronously during blur. It must not issue a second write.
+    if (group.fields.includes(document.activeElement)) document.activeElement.blur();
+    if (!pending.has(group)) return false;
+    forget(group);
+    if (group.period) group.fields.forEach(f=>saved(f,f.value));
+    group.apply(refresh);
+    return true;
+  }
+
+  function cancelDates(input) {
+    const group=input ? bound.get(input) : currentGroup();
+    if (!group || !pending.has(group)) return;
+    for (const field of group.fields) {
+      field.value=field.defaultValue;
+      if (field.hasAttribute("data-payment-date") && !field.value) {
+        const mode=field.closest("td")?.querySelector("[data-payment-mode]");
+        if (mode) { mode.value="unpaid"; field.hidden=true; }
+      }
+    }
+    forget(group);
+  }
+
+  function pendingDate(input) { return pending.has(bound.get(input)); }
+  function confirmedValue(input) { return pendingDate(input) ? input.defaultValue : input.value; }
+  document.addEventListener("input", e=>stage(e.target),true);
+  document.addEventListener("change", event=>{
+    const input=event.target;
+    if (!event.uiCommitted && groupOf(input)) {
+      event.stopImmediatePropagation();
+      stage(input);
+      return;
+    }
+    if (!input.matches?.("input[type=number]")) return;
+    if (!event.uiCommitted && document.activeElement===input) {
+      pendingNumbers.add(input);
       event.stopImmediatePropagation();
       return;
     }
-    pendingChanges.delete(input);
+    pendingNumbers.delete(input);
     if (!input.validity.valid) event.stopImmediatePropagation();
-  }, true);
-  document.addEventListener("focusout", (event) => {
-    const input = event.target;
-    if (!pendingChanges.has(input)) return;
-    queueMicrotask(() => {
-      if (!pendingChanges.has(input) || !input.isConnected || !input.validity.valid) return;
-      pendingChanges.delete(input);
-      const change = new Event("change", {bubbles:true});
-      change.uiCommitted = true;
-      input.dispatchEvent(change);
+  },true);
+  document.addEventListener("focusout", event=>{
+    const input=event.target;
+    if (!pendingNumbers.has(input)) return;
+    queueMicrotask(()=>{
+      if (!pendingNumbers.has(input) || !input.isConnected || !input.validity.valid) return;
+      pendingNumbers.delete(input);
+      commitChange(input);
     });
-  }, true);
+  },true);
+  document.addEventListener("focusin", event=>{
+    const group=bound.get(event.target);
+    if (pending.has(group)) { pending.delete(group); pending.add(group); draw(); }
+  },true);
+  document.addEventListener("keydown",event=>{
+    if (event.isComposing || event.repeat || !bar || !["Escape","Enter"].includes(event.key)) return;
+    const input=pendingDate(event.target) ? event.target : null;
+    if (!input && !(event.key==="Escape" && (event.target===document.body || bar.contains(event.target)))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key==="Escape") cancelDates(input);
+    else applyDates(input);
+  },true);
 
   async function save(operation, key) {
     saving++;
@@ -55,7 +222,7 @@
   }
 
   function busy() {
-    return !!(saving || document.querySelector('dialog[open],.msel[open]') || document.activeElement?.matches(editing));
+    return !!(saving || currentGroup() || document.querySelector('dialog[open],.msel[open]') || document.activeElement?.matches(editing));
   }
 
   function address(root, element) {
@@ -152,5 +319,5 @@
       requestAnimationFrame(() => requestAnimationFrame(() => { delete root.dataset.uiRefresh; root.style.overflowAnchor = overflowAnchor; }));
     };
   }
-  globalThis.DashboardUI = {keepView,whenIdle,save,busy,saved};
+  globalThis.DashboardUI = {keepView,whenIdle,save,busy,saved,bindDates,applyDates,cancelDates,resetDate,pendingDate,confirmedValue,retryDate:stage};
 })();
