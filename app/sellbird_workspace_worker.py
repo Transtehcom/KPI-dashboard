@@ -91,6 +91,8 @@ def serve_personal(root, mode, operator):
     import uvicorn
 
     router = APIRouter()
+    letters = runpy.run_path(str(Path(__file__).with_name("sellbird_workspace_letters.py")))
+    letters["add_routes"](router, dash, root)
     if operator is not None:
         writer = runpy.run_path(str(Path(__file__).with_name("sellbird_writer.py")))
         writer["add_routes"](router, operator)

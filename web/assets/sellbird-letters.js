@@ -1,0 +1,592 @@
+/* Sellbird runs on the dashboard origin. No part of this editor approves or dispatches mail. */
+(() => {
+  "use strict";
+  const box = document.getElementById("sbl");
+  if (!box || typeof authFetch !== "function") return;
+  document.body.append(box);
+  const el = key => document.getElementById("sbl-" + key);
+  const all = selector => [...box.querySelectorAll(selector)];
+  const modes = {fixed:"Одинаковый текст", fields:"С подстановками", codex:"С Codex"};
+  const tips = {
+    fixed:"У всех получателей будут одинаковые тема и текст. Codex не используется.",
+    fields:"Поставьте курсор в тему или текст и выберите поле. Если значения нет, письмо будет отмечено для проверки.",
+    codex:"По кнопке ниже Codex получит задание, название компании, отрасль и должность. Не указывайте контакты или секретные данные. На каждую компанию нужен отдельный запрос."
+  };
+  const blank = (message) => node("div",message,"sbl-blank");
+  function node(tag, value="", cls="") {
+    const n=document.createElement(tag);
+    if (cls) n.className=cls;
+    if (value) n.textContent=value;
+    return n;
+  }
+  function button(label, fn, cls="") {
+    const b=node("button",label,cls);
+    b.type="button";
+    b.addEventListener("click",fn);
+    return b;
+  }
+  function option(label,value) {return new Option(label,value);}
+  function group(cls,...children) {
+    const div=node("div","",cls);
+    div.append(...children);
+    return div;
+  }
+  const msg = (message="",tone="") => {
+    el("status").textContent=message;
+    el("status").dataset.tone=tone;
+  };
+  async function request(path,data={}) {
+    const payload=JSON.stringify(data);
+    if (new Blob([payload]).size>8*1024*1024) throw Error("Слишком много текста. Разделите список на две части.");
+    const r=await authFetch("/api/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:payload});
+    const result=await r.json().catch(()=>null);
+    if (!r.ok || !result) throw Error(result?.error || result?.detail || "Нет ответа. Обновите список перед повтором.");
+    return result;
+  }
+  const api=(action,data)=>request("kpi-letters/"+action,data);
+  let page="compose", mode="fixed", source="directory", folder="pending", book=null;
+  let dir=[], offset=0, draftOffset=0, editing=null, ticket=null, processing=false;
+  let stop=false, focusField=el("body"), review=[], chosen=new Map(), formDirty=false, previewDirty=false, editDirty=false;
+  let dirSeq=0, draftSeq=0, manualNumber=0, activeTemplate=null, lastReview=null;
+  const titleOf=(item)=>book.documents[item.document]||"Только email";
+  const free = value => book.free.includes(value);
+  function checkedSwitch(key,val) {
+    all("[data-"+key+"]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset[key]===val)));
+  }
+  function refreshButton() {
+    const action=el("action");
+    const count=review.filter(r=>r.include&&!r.error&&!r.saved).length;
+    el("review-count").textContent="К сохранению "+count+" из "+review.length;
+    const label={compose:mode==="codex"?"Подготовить с Codex":"Просмотреть письма",
+      library:"Новый шаблон",edit:"Сохранить в Sellbird",review:"Создать черновики · "+count,
+      compare:ticket?.caption,exchange:"Обновить список"}[page];
+    action.textContent=label||"";
+    action.hidden=!label || page==="library";
+    action.disabled=processing||!book||(page==="review"&&!count);
+  }
+  function show(where) {
+    if (page==="compare" && where!=="compare") ticket=null;
+    page=where;
+    all("[data-panel]").forEach(n=>n.hidden=n.dataset.panel!==page);
+    checkedSwitch("tab",page==="review"?"compose":page==="edit"||page==="compare"?"exchange":page);
+    el("main").scrollTop=0;
+    msg();
+    refreshButton();
+  }
+  async function run(fn,notice) {
+    if (processing) return;
+    processing=true;
+    el("main").inert=true;
+    all("[data-tab]").forEach(b=>b.disabled=true);
+    el("close").disabled=true;
+    el("stop").hidden=true;
+    refreshButton();
+    msg(notice||"Загрузка…");
+    try { await fn(); }
+    catch (err) {msg(err.message||"Не удалось выполнить действие.","bad");}
+    finally {
+      processing=false;
+      el("main").inert=false;
+      all("[data-tab]").forEach(b=>b.disabled=false);
+      el("close").disabled=false;
+      el("stop").hidden=true;
+      refreshButton();
+    }
+  }
+  const dirtyOK = () => !editDirty || confirm("Закрыть черновик без сохранения изменений?");
+  const leaveReview = () => !previewDirty || confirm("Отказаться от несохранённых вариантов писем?");
+  const changeOK = () => !formDirty || confirm("Заменить текущий текст и тему?");
+  function modeUI(value) {
+    mode=value;
+    checkedSwitch("mode",mode);
+    el("mode-help").textContent=tips[mode];
+    el("body-label").textContent=mode==="codex"?"Задание для Codex":"Текст email";
+    el("body").maxLength=mode==="codex"?2500:30000;
+    el("body").placeholder=mode==="codex"?"Предложи рассчитать стоимость поставки и попроси спецификацию.":"Вставьте утверждённый текст письма";
+    el("subject").placeholder=mode==="codex"?"Оставьте пустым, чтобы тему подготовил Codex":"Например, предложение о сотрудничестве";
+    el("slots").hidden=mode!=="fields";
+    docUI();
+    refreshButton();
+  }
+  function docUI() {
+    const selected=el("document").value;
+    el("intro-wrap").hidden=!free(selected);
+    el("ai-pdf-wrap").hidden=mode!=="codex"||!free(selected);
+    const generate=!el("ai-pdf-wrap").hidden&&el("ai-pdf").checked;
+    el("intro-label").textContent=generate?"Отдельное задание для текста на бланке":"Текст на бланке PDF";
+    el("intro").placeholder=generate?"Например, опишите предложение без цен и сроков":"Основной текст без шапки и подписи";
+    el("intro").maxLength=generate?3000:30000;
+    el("doc-help").textContent=!selected ? "Для переноса письма в Б24 выберите бланк." :
+      free(selected) ? "Б24 подставит этот текст в PDF отдельно от email. Шапка и подпись уже есть на бланке." :
+      "Текст документа уже есть в бланке. В Sellbird меняется только сопроводительное письмо."+
+      (selected==="490"?" Скрипт Б24 добавит презентацию и референс-лист при оформлении.":"");
+    if (el("intro-wrap").hidden && focusField===el("intro")) focusField=el("body");
+  }
+  function recipe() {
+    return {mode,subject:el("subject").value,body:el("body").value,document:el("document").value,
+      intro:free(el("document").value)?el("intro").value:"",
+      generateIntro:!el("ai-pdf-wrap").hidden&&el("ai-pdf").checked};
+  }
+  function chooseTemplate(item,edit=false) {
+    activeTemplate=item||null;
+    el("template").value=item?.id||"";
+    for (const k of ["name","subject","body","document","intro"]) el(k).value=item?.[k]||"";
+    el("scope").value=item?.scope==="common" && book.manager?"common":"personal";
+    const writable=item&&(item.scope==="personal"||book.manager);
+    el("save-template").textContent=writable?"Обновить шаблон":item?"Сохранить как личный":"Сохранить";
+    el("copy-template").hidden=!writable;
+    el("save-as").open=edit;
+    el("ai-pdf").checked=!!item?.generateIntro;
+    modeUI(item?.mode||"fixed");
+    formDirty=false;
+  }
+  function insertSlot(name) {
+    const field=focusField;
+    const insert="{{"+name+"}}";
+    field.setRangeText(insert,field.selectionStart,field.selectionEnd,"end");
+    field.focus();
+    formDirty=true;
+  }
+  async function library() {
+    const prior=el("document").value;
+    book=await api("library");
+    for (const select of all("[data-forms]")) {
+      const current=select.value;
+      select.replaceChildren(option("Только email",""),...Object.entries(book.documents).map(([v,n])=>option(n,v)));
+      select.value=current||"";
+    }
+    el("document").value=prior;
+    el("scope").replaceChildren(option("Личная","personal"));
+    if(book.manager) el("scope").add(option("Общая","common"));
+    if(activeTemplate?.scope==="common"&&book.manager) el("scope").value="common";
+    el("slots").replaceChildren(...book.variables.map(k=>button("+ "+k,()=>insertSlot(k))));
+    el("template").replaceChildren(option("Без шаблона",""));
+    el("library").replaceChildren();
+    for (const [scope,name] of [["personal","Личные"],["common","Общие"]]) {
+      const items=book.templates.filter(t=>t.scope===scope);
+      const list=group("sbl-stack",node("h3",name+" · "+items.length));
+      const opt=node("optgroup"); opt.label=name;
+      if(!items.length) list.append(blank("Пока нет шаблонов"));
+      for(const row of items) {
+        opt.append(option(row.name,row.id));
+        const select=edit=>{if(changeOK()){chooseTemplate(row,edit);navigate("compose");}};
+        const actions=group("sbl-actions",button("Использовать",()=>select(false),"sbl-primary"));
+        if (scope==="personal"||book.manager) {
+          actions.append(button("Изменить",()=>select(true)),button("Удалить",()=>{
+            if (!confirm("Удалить "+(scope==="common"?"общий ":"")+"шаблон «"+row.name+"»? Готовые письма сохранятся.")) return;
+            run(async()=>{
+              await api("template-remove",{id:row.id,revision:row.revision});
+              if(activeTemplate?.id===row.id) {activeTemplate=null;el("copy-template").hidden=true;el("save-template").textContent="Сохранить";}
+              await library();msg("Шаблон удалён.","ok");
+            });
+          }));
+        }
+        list.append(group("sbl-tile",node("strong",row.name),node("small",modes[row.mode]+" · "+titleOf(row)),
+          node("p",row.subject||row.body.slice(0,160)),actions));
+      }
+      if(items.length) el("template").append(opt);
+      el("library").append(list);
+    }
+    el("template").value=activeTemplate?.id||"";
+    el("forms-info").hidden=!book.crm;
+  }
+  async function loadForms() {
+    const list=el("forms-list");
+    list.replaceChildren(blank("Читаем список из Б24…"));
+    try {
+      const {forms}=await api("crm-forms");
+      list.replaceChildren();
+      for (const [id,label] of Object.entries(forms)) {
+        const use=button("Выбрать бланк",()=>{
+          el("document").value=id;docUI();formDirty=true;navigate("compose");
+        });
+        list.append(group("sbl-row",group("",node("strong",label),
+          node("small",free(id)?"Текст на бланке вводит автор":"Основной текст уже в бланке")),use));
+      }
+      if(!Object.keys(forms).length) list.append(blank("Не найдено поддерживаемых бланков Б24."));
+    } catch(e) {list.replaceChildren(blank(e.message));}
+  }
+  function saveTemplate(copy) {
+    const scope=el("scope").value;
+    const existing=!copy && activeTemplate && (activeTemplate.scope==="personal"||book.manager);
+    if (existing && activeTemplate.scope!==scope) return msg("Чтобы сменить библиотеку, нажмите «Как копию».","bad");
+    if(scope==="common" && !confirm("Сохранить в общей библиотеке? Шаблон увидят все сотрудники с доступом к Sellbird.")) return;
+    const data={...recipe(),scope,name:el("name").value};
+    if(existing) Object.assign(data,{id:activeTemplate.id,revision:activeTemplate.revision});
+    run(async()=>{
+      const saved=await api("template-save",data);
+      await library();chooseTemplate(saved);
+      msg("Шаблон «"+saved.name+"» сохранён.","ok");
+    },"Сохраняем шаблон…");
+  }
+
+  function counter() {
+    el("count").textContent="Выбрано "+chosen.size;
+    el("selected-h").hidden=!chosen.size;
+    el("selected").replaceChildren();
+    for(const [key,p] of chosen) {
+      const rm=button("Убрать",()=>{
+        chosen.delete(key);
+        for (const input of all("[data-company]")) if(input.dataset.company===key) input.checked=false;
+        counter();
+      },"sbl-link");
+      rm.setAttribute("aria-label","Убрать "+p.email);
+      const text=group("",node("strong",p.company||p.email),node("small",p.email));
+      el("selected").append(group("sbl-person",group("sbl-row",text,rm)));
+    }
+  }
+  function selectRecipient(key,recipient) {
+    if(!chosen.has(key)&&chosen.size>=book.batchLimit) {
+      msg("В одной партии до "+book.batchLimit+" адресатов.","bad");return false;
+    }
+    const mail=recipient.email.trim().toLowerCase();
+    if(!mail) {msg("Укажите контакт с email.","bad");return false;}
+    if([...chosen].some(([k,p])=>k!==key&&p.email.toLowerCase()===mail)) {
+      msg("Повтор адреса. Получатель уже в списке.","bad");return false;
+    }
+    chosen.set(key,{...recipient,email:mail});counter();return true;
+  }
+  function recipientRow(company,src) {
+    const key=src+":"+company.id;
+    const contacts=company.contacts||[];
+    const n=node("div","","sbl-person");
+    const cb=node("input");cb.type="checkbox";cb.dataset.company=key;
+    cb.checked=chosen.has(key);
+    const label=node("label","","sbl-check");
+    label.append(cb,node("span",company.company||contacts[0]?.email||"Не указано название"));
+    n.append(label);
+    const select=node("select");
+    select.setAttribute("aria-label","Получатель · "+(company.company||key));
+    if(contacts.length>1) select.add(option("Выберите контакт",""));
+    const selected=chosen.get(key);
+    contacts.forEach((c,i)=>{
+      const full=[c.first,c.last].filter(Boolean).join(" ");
+      select.add(option([full||"Общая почта",c.position,c.email].filter(Boolean).join(" · "),String(i)));
+      if(selected && selected.email===c.email.toLowerCase() && selected.contactId===c.contactId) select.value=String(i);
+    });
+    const recipient=()=>({...contacts[Number(select.value)],company:company.company||"",industry:company.industry||""});
+    if(!contacts.length) {
+      cb.disabled=true;
+      n.append(node("small","Нет email. Добавьте адрес вручную после проверки."));
+    } else {
+      n.append(select);
+      cb.disabled=select.value==="";
+      cb.addEventListener("change",()=>{
+        if(cb.checked) cb.checked=selectRecipient(key,recipient());
+        else {chosen.delete(key);counter();}
+      });
+      select.addEventListener("change",()=>{
+        cb.disabled=select.value==="";
+        if(cb.disabled) {cb.checked=false;chosen.delete(key);counter();return;}
+        if(cb.checked&&!selectRecipient(key,recipient())) {cb.checked=false;chosen.delete(key);counter();}
+      });
+    }
+    return n;
+  }
+  function pager(target,rows,offset,jump) {
+    const next=rows.next??(rows.total>offset+50?offset+50:null);
+    target.replaceChildren();
+    if(offset>0) target.append(button("Назад",()=>jump(Math.max(offset-50,0))));
+    if(offset>0||next) target.append(node("small","Страница "+(Math.floor(offset/50)+1)));
+    if(next) target.append(button("Далее",()=>jump(next)));
+  }
+  async function recipients(start=0) {
+    const seq=++dirSeq;
+    offset=start;
+    checkedSwitch("source",source);
+    el("manual").hidden=source!=="manual";
+    el("search-area").hidden=source==="manual";
+    if(source==="manual") return;
+    const dest=el("candidates");
+    dest.replaceChildren(blank("Загружаем компании…"));
+    el("all").disabled=true;
+    el("pages").replaceChildren();
+    try {
+      const res=await api(source,{query:el("term").value.trim(),offset});
+      if(seq!==dirSeq) return;
+      dir=res.items;
+      dest.replaceChildren(...dir.map(c=>recipientRow(c,source)));
+      pager(el("pages"),res,offset,recipients);
+      const hasAny=dir.length>0;
+      el("all").disabled=!hasAny;
+      if(!hasAny) dest.append(blank(el("term").value.trim()?"Совпадений нет. Измените запрос.":
+        source==="directory"?"Личная база пока пуста. Выберите компании Б24 или добавьте получателя вручную.":
+        "Нет компаний, где вы указаны ответственным. Перейдите в «Мой Sellbird» или добавьте адресата вручную."));
+    } catch (e) { if(seq===dirSeq) dest.replaceChildren(blank(e.message)); }
+  }
+  function clearRecipients() {
+    chosen.clear();
+    for(const cb of all("[data-company]")) cb.checked=false;
+    counter();
+  }
+  function line(label, value, key, record) {
+    const tag=node("label",label);
+    const input=node(key==="subject"?"input":"textarea");
+    if (key==="subject") input.type="text";
+    else input.rows=5;
+    input.maxLength=key==="subject"?250:30000;
+    input.value=value;
+    input.addEventListener("input",()=>{record[key]=input.value;previewDirty=true;});
+    tag.append(input);return tag;
+  }
+  function previewList() {
+    const list=el("preview-list");
+    list.replaceChildren();
+    let first=true;
+    for(const entry of review) {
+      const row=entry.row;
+      const title=[row.company,row.email].filter(Boolean).join(" · ");
+      if(entry.error||entry.saved) {
+        const problem=node("span",entry.error||entry.saved,entry.error?"sbl-problem":"muted");
+        list.append(group("sbl-tile",node("strong",title),problem));continue;
+      }
+      const details=node("details"), summary=node("summary",title);
+      details.append(summary);
+      const cb=node("input");cb.type="checkbox";cb.checked=entry.include;
+      cb.addEventListener("change",()=>{entry.include=cb.checked;refreshButton();});
+      const label=node("label","","sbl-check");label.append(cb,node("span","Сохранить этот черновик"));
+      const item=group("sbl-row",label,node("small",titleOf(row)));
+      const tile=group("sbl-tile",item,details);
+      list.append(tile);
+      details.append(line("Тема",row.subject,"subject",row),line("Текст email",row.body,"body",row));
+      if(free(row.document)) details.append(line("Текст на бланке PDF",row.intro,"intro",row));
+      details.open=first;first=false;
+    }
+    el("retry").hidden=!review.some(row=>row.retryable);
+    refreshButton();
+  }
+  async function prepare(again=false) {
+    stop=false;
+    if(!again) {
+      const people=[...chosen.values()];
+      if(!people.length) throw Error("Выберите хотя бы одного получателя.");
+      const spec=recipe();
+      const result=await api("preview",{spec,rows:people});
+      lastReview=spec;
+      review=result.rows.map(({index,error,brief,pdfBrief,...row})=>({
+        row:error?people[index]:row,brief,pdfBrief,error,include:!error,retryable:!!brief
+      }));
+      previewDirty=false;
+    }
+    el("preview-list").replaceChildren();
+    show("review");
+    const targets=review.filter(r=>r.retryable);
+    if(targets.length) {
+      el("retry").hidden=true;
+      el("preview-list").append(blank("Идёт подготовка писем. Тексты появятся здесь перед сохранением."));
+      el("stop").hidden=false;
+      for(const [i,entry] of targets.entries()) {
+        if(stop||kpiLeaving) {entry.error="Генерация остановлена.";entry.include=false;continue;}
+        msg("Codex готовит письмо "+(i+1)+" из "+targets.length+" · "+entry.row.company);
+        try {
+          const result=await request("personal/suggest",{brief:entry.brief,...(entry.pdfBrief?{pdfBrief:entry.pdfBrief}:{})});
+          if(entry.pdfBrief&&!result.intro) throw Error("Нет текста для бланка. Повторите подготовку.");
+          if(entry.pdfBrief) entry.row.intro=result.intro;
+          if(!result.subject||!result.body) throw Error("Не удалось получить тему и текст.");
+          entry.row.subject=lastReview.subject||result.subject;
+          entry.row.body=result.body;
+          entry.include=true;entry.retryable=false;entry.error="";
+          previewDirty=true;
+        } catch(e) {entry.error=e.message;entry.include=false; if(/вход|лимит|занят|готовит другое|подключени/iu.test(e.message)) stop=true;}
+      }
+    }
+    previewList();
+    const errors=review.filter(x=>x.error).length;
+    msg(errors?"Требуют проверки "+errors+". Остальные письма можно сохранить.":"Проверьте письма перед сохранением.",errors?"bad":"");
+  }
+  async function refreshOutbox() {
+    if(typeof kpiRefreshOutbox==="function") return kpiRefreshOutbox();
+    return true;
+  }
+  async function saveReview() {
+    const group=review.filter(e=>e.include&&!e.error&&!e.saved);
+    if(!group.length) throw Error("Отметьте письма для сохранения.");
+    const result=await api("create",{rows:group.map(e=>e.row)});
+    if(!Array.isArray(result.rows)||result.rows.length!==group.length) throw Error("Проверьте исходящие перед повтором.");
+    let n=0,dupes=0,skips=0;
+    for(const [i,row] of result.rows.entries()) {
+      if(row.state==="created"){group[i].saved="Черновик создан";n++;}
+      else if(row.state==="duplicate"){group[i].saved="Уже есть в исходящих";dupes++;}
+      else {group[i].error="Недоступный адрес или отказ от писем.";skips++;}
+      group[i].include=false;
+    }
+    previewDirty=review.some(e=>!e.saved&&!e.error);
+    previewList();
+    const refreshed=await refreshOutbox();
+    msg("Создано "+n+" · Уже были "+dupes+" · Пропущено "+skips+
+        (refreshed?". Ничего не отправлено.":". Обновите список исходящих."),skips?"bad":"ok");
+  }
+
+  async function draftList(start=0) {
+    draftOffset=start;const seq=++draftSeq;
+    show("exchange");checkedSwitch("folder",folder);
+    const dst=el("drafts");
+    el("draft-pages").replaceChildren();
+    dst.replaceChildren(blank("Загружаем письма…"));
+    try {
+      const result=await api(folder,{offset:start});
+      if(seq!==draftSeq) return;
+      dst.replaceChildren();
+      if(!result.items.length) dst.append(blank(folder==="pending"?"Нет личных черновиков.":"Нет доступных черновиков Б24 на этой странице."));
+      for(const row of result.items) {
+        const remote=folder==="crm-cards";
+        const buttons=group("sbl-actions");
+        const caption=[remote?"Б24 № "+row.id:row.letterId?"Связано с Б24 № "+row.letterId:"Sellbird",
+                       row.company,row.email,titleOf(row)].filter(Boolean).join(" · ");
+        if(remote) buttons.append(button("Сравнить и перенести в Sellbird",()=>compare("pull","",row.id)));
+        else {
+          buttons.append(button("Открыть",()=>run(()=>editDraft(row.id))));
+          if(book.crm) {
+            if(row.letterId) buttons.append(button("Из Б24",()=>compare("pull",row.id)));
+            buttons.append(button(row.letterId?"В Б24":"Сравнить с Б24",()=>compare("push",row.id)));
+          }
+        }
+        dst.append(group("sbl-tile",node("strong",row.subject||"Без темы"),node("small",caption),buttons));
+      }
+      pager(el("draft-pages"),result,start,draftList);
+    } catch(e) { if(seq===draftSeq) dst.replaceChildren(blank(e.message)); }
+  }
+  async function editDraft(id) {
+    const row=await api("one",{id});
+    editing=row;
+    editDirty=false;
+    el("edit-to").textContent=[row.company,row.email,row.letterId?"Б24 № "+row.letterId:""].filter(Boolean).join(" · ");
+    for(const k of ["subject","body","document","intro"]) el("edit-"+k).value=row[k]||"";
+    el("edit-intro-wrap").hidden=!free(row.document);
+    show("edit");msg("Сохранение меняет только этот черновик Sellbird.");
+  }
+  async function updateDraft() {
+    const row={};
+    for (const k of ["company","email","companyId","contactId","letterId"]) row[k]=editing[k]||"";
+    for (const k of ["subject","body","document","intro"]) row[k]=el("edit-"+k).value;
+    if(!free(row.document)) row.intro="";
+    await api("update",{id:editing.id,revision:editing.revision,row});
+    editDirty=false;
+    await refreshOutbox();await draftList(draftOffset);msg("Правки сохранены в Sellbird. В Б24 изменений нет.","ok");
+  }
+  function comparisonColumn(title,row,other) {
+    const column=group("sbl-tile",node("h3",title));
+    if(!row){column.append(blank("Здесь будет создан новый черновик."));return column;}
+    for(const [key,name] of [["company","Компания"],["email","Кому"],["subject","Тема"],["body","Текст email"],
+                             ["document","Бланк Б24"],["intro","Текст на бланке PDF"]]) {
+      if(key==="intro"&&!row[key]&&!other?.[key]) continue;
+      const label=key==="document"?titleOf(row):row[key];
+      column.append(group("sbl-diff-item"+(other&&other[key]!==row[key]?" sbl-changed":""),
+                          node("small",name),node("div",label||"—")));
+    }
+    return column;
+  }
+  function compare(direction,id,letterId="") {
+    run(async()=>{
+      const diff=await api("compare",{id,letterId,direction});
+      const push=direction==="push";
+      const cap=push?(diff.remote?"Обновить черновик Б24":"Создать черновик Б24"):
+                       (diff.local?"Обновить в Sellbird":"Создать в Sellbird");
+      ticket=diff.same?null:{token:diff.ticket,caption:cap};
+      el("direction").textContent=push?"Из Sellbird в Битрикс24":"Из Битрикс24 в Sellbird";
+      el("diff").replaceChildren(comparisonColumn("Sellbird",diff.local,diff.remote),
+          comparisonColumn("Битрикс24"+(diff.remote?" · № "+diff.remote.id:""),diff.remote,diff.local));
+      el("impact").textContent=diff.same?"Тексты и бланк совпадают. Изменений нет.":
+        (push?"Письмо останется в «Черновике» без номера и отправки. Штатный скрипт Б24 может заполнить поля и создать контакт в CRM.":
+        "Изменится только личный черновик Sellbird. В Битрикс24 ничего не запишется.")+
+        (diff.unbound?" Компания не связана с Б24. Проверьте адресата в CRM перед дальнейшим оформлением.":"");
+      show("compare");
+      if(ticket) msg("Проверьте направление и содержание письма. Подтверждение действует 10 минут.");
+    },"Сверяем обе версии…");
+  }
+  async function sync() {
+    if(!ticket) throw Error("Откройте сравнение заново.");
+    const token=ticket.token;
+    ticket=null;
+    const result=await api("confirm",{ticket:token,confirmed:true});
+    await refreshOutbox();folder="pending";await draftList();
+    msg("Черновики связаны с карточкой Б24 № "+result.letterId+". Письмо не отправлено.","ok");
+  }
+  async function open(where) {
+    if(processing) return;
+    if(typeof _desk!=="undefined"&&_desk.editing) {
+      if(typeof showToast==="function") showToast("Сначала завершите редактирование открытого черновика.","error");
+      return;
+    }
+    if(!box.open) box.showModal();
+    show(where);
+    run(async()=>{
+      await library();
+      if(!book.crm) {
+        all('[data-source="crm-companies"],[data-folder="crm-cards"]').forEach(b=>b.disabled=true);
+        el("drafts").replaceChildren();
+      }
+      modeUI(mode);
+      if(where==="exchange") await draftList();
+      else if(where==="compose") await recipients(offset);
+      msg();
+    });
+  }
+  function close() {
+    if(processing || !dirtyOK() || !leaveReview()) return;
+    ticket=null;editDirty=false;previewDirty=false;review=[];el("preview-list").replaceChildren();
+    box.close();
+  }
+  function navigate(where) {
+    if(processing||!dirtyOK()||!leaveReview()) return;
+    editDirty=false;previewDirty=false;
+    if(where==="exchange") {draftList();return;}
+    show(where);
+    if(where==="library") run(async()=>{await library();el("forms-info").open=false;msg();});
+    if(where==="compose") recipients(offset);
+  }
+  box.addEventListener("keydown",e=>e.stopPropagation());
+  box.addEventListener("cancel",e=>{e.preventDefault();close();});
+  el("close").onclick=close;
+  document.querySelectorAll("[data-sbl-open]").forEach(b=>b.onclick=()=>open(b.dataset.sblOpen));
+  all("[data-tab]").forEach(b=>b.onclick=()=>navigate(b.dataset.tab));
+  all("[data-back]").forEach(b=>b.onclick=()=>navigate("exchange"));
+  all("[data-mode]").forEach(b=>b.onclick=()=>{if(mode!==b.dataset.mode) formDirty=true;modeUI(b.dataset.mode);});
+  all("[data-folder]").forEach(b=>b.onclick=()=>{folder=b.dataset.folder;draftList();});
+  all("[data-source]").forEach(b=>b.onclick=()=>{
+    source=b.dataset.source;el("term").value="";recipients();
+  });
+  for (const field of ["subject","body","intro"]) el(field).onfocus=e=>focusField=e.target;
+  el("document").onchange=docUI;
+  el("ai-pdf").onchange=docUI;
+  el("forms-info").ontoggle=()=>{if(el("forms-info").open) loadForms();};
+  el("start").onclick=()=>{if(changeOK()){chooseTemplate(null,true);navigate("compose");}};
+  el("new").onclick=()=>{if(changeOK()){chooseTemplate(null);msg();}};
+  el("save-template").onclick=()=>saveTemplate(false);
+  el("copy-template").onclick=()=>saveTemplate(true);
+  el("template").onchange=()=>{
+    if(!changeOK()){el("template").value=activeTemplate?.id||"";return;}
+    chooseTemplate(book.templates.find(t=>t.id===el("template").value));
+    msg();
+  };
+  box.querySelector(".sbl-editor").addEventListener("input",e=>{if(e.target!==el("template")) formDirty=true;});
+  box.querySelector('[data-panel="edit"]').addEventListener("input",()=>editDirty=true);
+  el("edit-document").onchange=()=>el("edit-intro-wrap").hidden=!free(el("edit-document").value);
+  el("search").onsubmit=e=>{e.preventDefault();recipients();};
+  el("all").onclick=()=>{
+    msg();
+    for(const cb of all("[data-company]")) if(!cb.disabled&&!cb.checked) cb.click();
+    if(all("[data-company]").some(cb=>cb.disabled))msg("Выбраны доступные адресаты. Если контактов несколько, выберите нужный.");
+  };
+  el("clear-list").onclick=clearRecipients;
+  el("clear").onclick=()=>{
+    for(const cb of all("[data-company]")) {cb.checked=false;chosen.delete(cb.dataset.company);}
+    counter();
+  };
+  el("manual").onsubmit=e=>{
+    e.preventDefault();
+    const person=Object.fromEntries(new FormData(e.target));
+    if(selectRecipient("manual:"+(++manualNumber),person)) {e.target.reset();msg("Адресат добавлен.","ok");}
+  };
+  el("go-back").onclick=()=>navigate("compose");
+  el("stop").onclick=()=>{stop=true;msg("Остановимся после текущего письма.");};
+  el("retry").onclick=()=>run(()=>prepare(true),"Повторяем подготовку…");
+  el("action").onclick=()=>{
+    if(page==="compose") run(()=>prepare(),"Проверяем адресатов и поля…");
+    else if(page==="review") run(saveReview,"Сохраняем личные черновики…");
+    else if(page==="compare") run(sync,"Сверяем изменения и сохраняем…");
+    else if(page==="edit") run(updateDraft,"Сохраняем…");
+    else if(page==="exchange") run(()=>draftList(draftOffset));
+  };
+  counter();
+})();

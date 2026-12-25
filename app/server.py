@@ -43,7 +43,7 @@ PAGE_HEAD = (b'<!doctype html><html lang="ru"><head><meta charset="utf-8">'
              b'<link rel="icon" type="image/png" href="/assets/favicon.png"><link rel="icon" href="/assets/favicon.ico" sizes="any">'
              b'<link rel="apple-touch-icon" href="/assets/icon-180.png"></head><body>')
 ASSET_TYPES = {".woff2": "font/woff2", ".png": "image/png", ".ico": "image/x-icon", ".svg": "image/svg+xml",
-               ".js": "text/javascript; charset=utf-8"}
+               ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 PLAN_METRICS = {"gross_profit", "revenue"}
 BITRIX_APP_PATHS = {"/bitrix24/ttkgpt/", "/bitrix24/ttkgpt/install", "/bitrix24/ttkgpt/activate"}

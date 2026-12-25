@@ -419,6 +419,13 @@ CREATE TABLE IF NOT EXISTS retired_logins (login TEXT PRIMARY KEY COLLATE NOCASE
 CREATE TABLE IF NOT EXISTS workmail_accounts (
     login TEXT PRIMARY KEY, mailbox TEXT UNIQUE COLLATE NOCASE NOT NULL, revision TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sellbird_templates (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, revision TEXT NOT NULL,
+    name TEXT NOT NULL, mode TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+    document TEXT NOT NULL, intro TEXT NOT NULL, generate_intro INTEGER NOT NULL DEFAULT 0,
+    updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS sellbird_template_owner ON sellbird_templates(owner, name);
 CREATE TABLE IF NOT EXISTS workmail_migrations (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS workmail_purge_queue (
     login TEXT NOT NULL, mailbox TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(login,mailbox)

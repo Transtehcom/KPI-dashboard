@@ -10,10 +10,12 @@ from pathlib import Path
 from .sellbird_session import PanelUnavailable
 from . import sellbird_profiles, mail_credentials, workmail
 
-from . import section_access
+from . import section_access, sellbird_desk
 
 PREFIX = "/sellbird"
 COMPOSE_FORM = Path(__file__).with_name("sellbird_compose.html")
+LETTER_DESK = Path(__file__).with_name("sellbird_letters.html")
+LETTER_ASSETS = Path(__file__).resolve().parents[1] / "web" / "assets"
 AUTH_SCRIPT = Path(__file__).with_name("sellbird_auth.js")
 PANEL_SCRIPT = Path(__file__).with_name("sellbird_summary.js")
 PUBLIC_ORIGIN = "https://kpi.transtehcom.ru"
@@ -62,7 +64,16 @@ def mounted_content(path, data, prefix, *, drafts_only=False):
                     '<a class="btn btn-primary" href="#outbox">Открыть исходящие</a></div></div>')
         data = re.sub(rb'<div id="settings" class="section">.*?(?=<!-- Controls -->)', settings.encode(),
                       data, count=1, flags=re.S)
-        form = COMPOSE_FORM.read_bytes()
+        # The dashboard caches public assets for a day. Keep open workspaces on matching files.
+        def asset(ext):
+            name = "sellbird-letters." + ext
+            stat = (LETTER_ASSETS / name).stat()
+            return f"/assets/{name}?v={stat.st_mtime_ns}-{stat.st_size}"
+
+        editor = (f'<link rel="stylesheet" href="{asset("css")}">'
+                  f'<script defer src="{asset("js")}"></script></head>')
+        data = data.replace(b"</head>", editor.encode(), 1)
+        form = LETTER_DESK.read_bytes() + COMPOSE_FORM.read_bytes()
         if drafts_only:
             form = re.sub(rb'<button [^>]*id="personal-dispatch"[^>]*>.*?</button>', b"", form)
             data = data.replace(b'<h1 tabindex="-1">Your agent</h1>',
@@ -233,6 +244,16 @@ def serve(handler, url):
             not (path == "/" or path.startswith(("/api/", "/static/")))):
         return handler.send_json({"error": "Путь не найден"}, 404)
     route = decoded.rstrip("/")
+    if route == "/api/personal/letterbook":
+        return handler.send_json({"error":"Внутренний маршрут кабинета."},403)
+    if path.startswith("/api/kpi-letters/"):
+        try:
+            length = int(handler.headers.get("Content-Length",0))
+        except ValueError:
+            length = -1
+        if handler.headers.get("Transfer-Encoding"):
+            return handler.send_json({"error":"Проверьте формат запроса."},400)
+        return sellbird_desk.handle(handler,url,panel,key,me,path[len("/api/kpi-letters/"):],length)
     # Going live must not, by itself, enable dispatch, approvals or campaign actions.
     drafts_only = handler.app.config.get("sellbird_drafts_only", mode == "live") is not False
     suggest = path == "/api/personal/suggest" and mode == "live" and handler.command == "POST"

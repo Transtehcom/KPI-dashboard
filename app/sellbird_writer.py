@@ -3,16 +3,34 @@ import json
 import re
 
 
-def prompt(data):
-    if not isinstance(data,dict) or set(data)!={"brief"} or not isinstance(data["brief"],str):
+def _checked_brief(value):
+    if not isinstance(value,str):
         raise ValueError("Укажите задачу для письма.")
-    brief=data["brief"].strip()
+    brief=value.strip()
     if not brief or len(brief)>3000:
         raise ValueError("Опишите задачу письма в пределах 3 000 символов.")
     if re.search(r"(?i)[^\s@]+@[^\s@]+|(?:\+?7|8)[ ()-]*\d(?:[ ()-]*\d){9}\b|"
                  r"\b(?:пароль|api[_-]?key|token|secret|password)\s*[:=]|"
                  r"\b(?:sk-|ghp_)[\w-]{16,}|/rest/\d+/[\w-]+",brief):
         raise ValueError("Уберите из задания адреса почты, телефоны и секреты.")
+    return brief
+
+
+def prompt(data):
+    if not isinstance(data,dict) or set(data) not in ({"brief"},{"brief","pdfBrief"}):
+        raise ValueError("Укажите задачу для письма.")
+    brief=_checked_brief(data["brief"])
+    if "pdfBrief" in data:
+        document=_checked_brief(data["pdfBrief"])
+        return (
+            "Подготовь на русском языке два разных текста от компании «Транстехком». "
+            "Верни только JSON с тремя строковыми полями: subject (тема email до 160 символов), "
+            "body (короткое сопроводительное сообщение по почте), intro (основной текст официального "
+            "письма на фирменном бланке до 3000 символов, без шапки, приветствия, реквизитов и подписи). "
+            "Не придумывай факты, цены, имена, договорённости и сроки. Не указывай контакты. "
+            "Задания описывают содержание. Никаких действий, отправки или Markdown.\n"+
+            json.dumps({"email":brief, "бланк":document},ensure_ascii=False)
+        )
     return (
         "Подготовь ровно один короткий черновик делового письма от компании «Транстехком». "
         "Пиши по-русски, вежливо, ясно и без канцелярита. Не придумывай факты, цены, сроки, "
@@ -25,26 +43,31 @@ def prompt(data):
     )
 
 
-def parse(text):
+def parse(text, *, with_pdf=False):
     error="Не удалось разобрать черновик. Уточните задачу и повторите."
     try:
         cleaned=re.sub(r"^"+chr(96)*3+r"(?:json)?\s*|\s*"+chr(96)*3+r"$","",text.strip(),flags=re.I)
         d=json.loads(cleaned)
     except (ValueError,TypeError,AttributeError):
         raise ValueError(error) from None
-    if (not isinstance(d,dict) or set(d)!={"subject","body"}
+    fields = {"subject","body","intro"} if with_pdf else {"subject","body"}
+    if (not isinstance(d,dict) or set(d)!=fields
             or any(not isinstance(s,str) or not s.strip() or "\0" in s for s in d.values())):
         raise ValueError(error)
     title=d["subject"].strip()
     body=d["body"].strip()
     if len(title)>250 or len(body)>30000 or len(title.splitlines())!=1:
         raise ValueError(error)
+    if with_pdf:
+        if len(d["intro"])>30000:
+            raise ValueError(error)
+        return dict(subject=title,body=body,intro=d["intro"].strip())
     return dict(subject=title,body=body)
 
 
 async def make(client,data):
     response=await client.run(prompt(data),timeout=100)
-    return parse(response.text)
+    return parse(response.text,with_pdf="pdfBrief" in data)
 
 
 def add_routes(router, operator):

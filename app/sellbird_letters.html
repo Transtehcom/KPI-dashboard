@@ -1,0 +1,133 @@
+<div class="sbl-entry" translate="no">
+  <div class="sbl-entry-title">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-companies"></use></svg>
+    <div><strong>Письма по компаниям</strong><small>Один получатель на черновик</small></div>
+  </div>
+  <div class="sbl-actions">
+    <button class="btn" type="button" data-sbl-open="library">Шаблоны</button>
+    <button class="btn" type="button" data-sbl-open="exchange">Обмен с Б24</button>
+    <button class="btn btn-primary" type="button" data-sbl-open="compose">Подготовить письма</button>
+  </div>
+</div>
+<dialog id="sbl" aria-labelledby="sbl-title" translate="no" lang="ru">
+  <header class="sbl-top">
+    <div class="sbl-row">
+      <strong id="sbl-title">Письма по компаниям</strong>
+      <span class="sbl-safe">Только черновики</span>
+      <button type="button" id="sbl-close" aria-label="Закрыть подготовку писем" title="Закрыть">×</button>
+    </div>
+    <nav aria-label="Подготовка писем" class="sbl-tabs">
+      <button data-tab="compose" type="button">Подготовка</button>
+      <button data-tab="library" type="button">Шаблоны</button>
+      <button data-tab="exchange" type="button">Черновики и Б24</button>
+    </nav>
+  </header>
+  <main class="sbl-main" id="sbl-main">
+    <section data-panel="compose">
+      <div class="sbl-grid">
+        <div class="sbl-editor">
+          <div class="sbl-row"><h2>Письмо</h2><button class="sbl-link" id="sbl-new" type="button">Очистить поля</button></div>
+          <label>Шаблон
+            <select id="sbl-template"><option value="">Без шаблона</option></select>
+          </label>
+          <div class="sbl-switch" id="sbl-modes" role="group" aria-label="Режим подготовки">
+            <button type="button" data-mode="fixed" aria-pressed="true">Одинаковый текст</button>
+            <button type="button" data-mode="fields" aria-pressed="false">С подстановками</button>
+            <button type="button" data-mode="codex" aria-pressed="false">С Codex</button>
+          </div>
+          <p id="sbl-mode-help"></p>
+          <div id="sbl-slots" class="sbl-actions" hidden></div>
+          <label>Тема email<input type="text" id="sbl-subject" autocomplete="off" maxlength="250" placeholder="Например, предложение о сотрудничестве"></label>
+          <label><span id="sbl-body-label">Текст email</span><textarea rows="6" id="sbl-body" maxlength="30000" placeholder="Вставьте утверждённый текст письма"></textarea></label>
+          <label>Бланк официального письма в Б24
+            <select id="sbl-document" data-forms></select>
+          </label>
+          <p id="sbl-doc-help"></p>
+          <label id="sbl-ai-pdf-wrap" class="sbl-check" hidden><input type="checkbox" id="sbl-ai-pdf">Также подготовить текст бланка с Codex</label>
+          <label id="sbl-intro-wrap" hidden><span id="sbl-intro-label">Текст на бланке PDF</span>
+            <textarea rows="5" id="sbl-intro" maxlength="30000" placeholder="Основной текст без шапки и подписи"></textarea>
+          </label>
+          <details id="sbl-save-as">
+            <summary>Сохранить в библиотеке</summary>
+            <label>Название шаблона<input id="sbl-name" maxlength="100" placeholder="Например, запрос спецификации"></label>
+            <div class="sbl-row">
+              <select id="sbl-scope" aria-label="Библиотека шаблона"><option value="personal">Личная</option></select>
+              <button type="button" class="sbl-primary" id="sbl-save-template">Сохранить</button>
+              <button type="button" id="sbl-copy-template" hidden>Как копию</button>
+            </div>
+          </details>
+        </div>
+        <div class="sbl-directory">
+          <div class="sbl-row"><h2>Получатели</h2><span class="sbl-chip" id="sbl-count">Выбрано 0</span></div>
+          <div class="sbl-switch" role="group" aria-label="Источник компаний">
+            <button type="button" data-source="directory" aria-pressed="true">Мой Sellbird</button>
+            <button type="button" data-source="crm-companies" aria-pressed="false">Мои компании Б24</button>
+            <button type="button" data-source="manual" aria-pressed="false">Вручную</button>
+          </div>
+          <div id="sbl-search-area">
+            <form class="sbl-row" id="sbl-search">
+              <input aria-label="Найти компанию" type="search" maxlength="100" placeholder="Название компании" autocomplete="off" id="sbl-term">
+              <button>Найти</button>
+            </form>
+            <div class="sbl-row">
+              <button type="button" class="sbl-link" id="sbl-all">Выбрать страницу</button>
+              <button type="button" class="sbl-link" id="sbl-clear">Снять выбор на странице</button>
+            </div>
+            <div id="sbl-candidates" class="sbl-list"></div>
+            <div id="sbl-pages" class="sbl-row"></div>
+          </div>
+          <form id="sbl-manual" hidden>
+            <label>Название компании<input name="company" maxlength="250" required></label>
+            <label>Email получателя<input type="email" name="email" maxlength="254" required></label>
+            <div class="sbl-two"><label>Имя<input name="first" maxlength="100"></label><label>Отчество<input name="middle" maxlength="100"></label></div>
+            <label>Фамилия<input name="last" maxlength="100"></label>
+            <label>Должность<input name="position" maxlength="150"></label>
+            <button>Добавить получателя</button>
+          </form>
+          <div class="sbl-row" id="sbl-selected-h"><h3>В списке</h3><button type="button" id="sbl-clear-list" class="sbl-link">Очистить список</button></div>
+          <div id="sbl-selected" class="sbl-list"></div>
+        </div>
+      </div>
+    </section>
+    <section data-panel="library" hidden>
+      <div class="sbl-row"><h2>Библиотека шаблонов</h2><button type="button" id="sbl-start" class="sbl-primary">Новый шаблон</button></div>
+      <p>Личные шаблоны доступны только вам. Общими шаблонами управляют администраторы.</p>
+      <details id="sbl-forms-info"><summary>Бланки «Исходящих писем» Б24</summary><div id="sbl-forms-list" class="sbl-stack"></div></details>
+      <div class="sbl-two" id="sbl-library"></div>
+    </section>
+    <section data-panel="review" hidden>
+      <div class="sbl-row"><h2>Проверка писем</h2><button type="button" class="sbl-link" id="sbl-go-back">Вернуться к подготовке</button></div>
+      <p>Проверьте адресатов, тексты и бланки. Можно изменить любое письмо или снять отметку. Создание черновиков не передаёт их в Б24.</p>
+      <div class="sbl-row"><strong id="sbl-review-count"></strong><button class="sbl-link" type="button" id="sbl-retry" hidden>Повторить для ошибок</button></div>
+      <div id="sbl-preview-list"></div>
+    </section>
+    <section data-panel="exchange" hidden>
+      <h2>Черновики и Б24</h2>
+      <p>Здесь доступны ваши несогласованные письма и собственные черновики Б24 без исходящего номера, готового файла, ссылки и КП. Изменения переносятся по одному после сравнения.</p>
+      <div class="sbl-switch" role="group" aria-label="Откуда открыть черновик">
+        <button type="button" data-folder="pending" aria-pressed="true">В Sellbird</button>
+        <button type="button" data-folder="crm-cards" aria-pressed="false">В Битрикс24</button>
+      </div>
+      <div id="sbl-drafts"></div>
+      <div id="sbl-draft-pages" class="sbl-row"></div>
+    </section>
+    <section data-panel="compare" hidden>
+      <div class="sbl-row"><h2 id="sbl-direction"></h2><button type="button" class="sbl-link" data-back>К списку</button></div>
+      <p id="sbl-impact"></p>
+      <div class="sbl-two" id="sbl-diff"></div>
+    </section>
+    <section data-panel="edit" hidden>
+      <div class="sbl-row"><h2>Изменить черновик Sellbird</h2><button type="button" class="sbl-link" data-back>К списку</button></div>
+      <p id="sbl-edit-to"></p>
+      <label>Тема черновика<input id="sbl-edit-subject" maxlength="250"></label>
+      <label>Текст email<textarea rows="7" maxlength="30000" id="sbl-edit-body"></textarea></label>
+      <label>Бланк Б24<select data-forms id="sbl-edit-document"></select></label>
+      <label hidden id="sbl-edit-intro-wrap">Текст на бланке PDF<textarea rows="7" maxlength="30000" id="sbl-edit-intro"></textarea></label>
+    </section>
+  </main>
+  <footer class="sbl-footer">
+    <div role="status" aria-live="polite" id="sbl-status"></div>
+    <button type="button" id="sbl-stop" hidden>Остановить</button>
+    <button type="button" id="sbl-action" class="sbl-primary">Просмотреть письма</button>
+  </footer>
+</dialog>

@@ -39,6 +39,19 @@ class OperatorTest(unittest.TestCase):
         self.assertEqual(preview["subject"],"Поставка")
         client.run.assert_awaited_once()
 
+    def test_codex_email_and_official_text_are_separate_and_explicit(self):
+        data={"brief":"Только сопровождение","pdfBrief":"Предложение на бланке"}
+        response='{"subject":"Вопрос","body":"Добрый день","intro":"Предлагаем поставку."}'
+        self.assertIn("Предложение на бланке",writer.prompt(data))
+        client=SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(text=response)))
+        self.assertEqual(asyncio.run(writer.make(client,data))["intro"],"Предлагаем поставку.")
+        with self.assertRaises(ValueError):
+            writer.parse(response)
+        with self.assertRaises(ValueError):
+            writer.prompt(dict(data,pdfBrief="Отправить a@example.test"))
+        with self.assertRaises(ValueError):
+            writer.parse('{"subject":"Вопрос","body":"Один текст"}',with_pdf=True)
+
     def test_browser_only_accepts_codex_https_and_local_callback(self):
         from app.sellbird_operator import valid_browser_login
         from urllib.parse import urlencode
