@@ -1,6 +1,25 @@
 /* Sellbird runs on the dashboard origin. No part of this editor approves or dispatches mail. */
 (() => {
   "use strict";
+  // Some office proxies remove the nonstandard port from Host. Never loosen
+  // the origin check, resend a write or carry a private workspace URL across.
+  if (location.origin==="https://kpi.transtehcom.ru:8443" && typeof authFetch==="function") {
+    let entered=false;
+    const mark=()=>{entered=true;};
+    document.addEventListener?.("input",mark,true);
+    authFetch("/api/kpi-letters/library",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
+      .then(async r=>{
+        if (r.status!==403 || (await r.json()).error!=="Недопустимый источник запроса") return;
+        const entry="https://kpi.transtehcom.ru/sellbird/";
+        if (!entered) return leaveWorkspace(entry);
+        const link=document.createElement("a");
+        link.href=entry;
+        link.textContent="Скопируйте введённый текст и откройте Sellbird по основному адресу.";
+        document.querySelector(".sbl-entry")?.prepend(link);
+      })
+      .catch(()=>{})
+      .finally(()=>document.removeEventListener?.("input",mark,true));
+  }
   const box = document.getElementById("sbl");
   if (!box || typeof authFetch !== "function") return;
   document.body.append(box);
