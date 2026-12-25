@@ -22,6 +22,7 @@
 
 https://kpi.transtehcom.ru:8443 {
 	import office_https
+	respond /routecheck* 403
 	import santa_app
 	reverse_proxy 127.0.0.1:8081
 }
@@ -40,6 +41,7 @@ https://360.transtehcom.ru:8443 {
 
 https://kpi.transtehcom.ru:443 {
 	import office_lan_https
+	respond /routecheck* 403
 	import santa_app
 	reverse_proxy 127.0.0.1:8081
 }
