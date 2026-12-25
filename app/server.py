@@ -705,6 +705,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path == "/routecheck" or u.path.startswith("/routecheck/"):
+            from . import routecheck
+            return routecheck.serve(self, u)
         link = getattr(self.app, "hh", None)
         if link and (u.path == "/api/hh/callback" or (link.local and u.path == "/hh-finish")):
             return link.callback(self, ticket=u.path == "/hh-finish")
@@ -734,6 +737,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == "/routecheck" or u.path.startswith("/routecheck/"):
+            from . import routecheck
+            return routecheck.serve(self, u)
         if u.path == "/sellbird" or u.path.startswith("/sellbird/"):
             return sellbird_panel.serve(self, u)
         if u.path in BITRIX_APP_PATHS:
