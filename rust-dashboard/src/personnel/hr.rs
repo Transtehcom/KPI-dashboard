@@ -341,17 +341,17 @@ fn task_totals(
     Ok(Some((stamp, result)))
 }
 
-pub(super) fn report(v: &View<'_>, details: bool) -> Checked<Value> {
+pub(super) fn snapshot(v: &View<'_>) -> Checked<(Value, Option<Vec<NaiveDate>>)> {
     let settings = &v.cfg["zup"]["hr_trial"];
     if v.cfg["mode"] != "live" || settings["enabled"] != true {
-        return Ok(json!({"available":false}));
+        return Ok((json!({"available":false}), None));
     }
     let mut query =
         v.db.prepare("SELECT checked,updated,error,payload FROM hr_trial_report WHERE id=1")?;
     let mut rows = query.query([])?;
     let mut result = json!({"available":false,"checked":null,"updated":null,"error":null});
     let Some(row) = rows.next()? else {
-        return Ok(result);
+        return Ok((result, None));
     };
     for key in ["checked", "updated", "error"] {
         result[key] = row.get::<_, Option<String>>(key)?.into();
@@ -360,20 +360,12 @@ pub(super) fn report(v: &View<'_>, details: bool) -> Checked<Value> {
         .get::<_, Option<String>>("payload")?
         .filter(|s| !s.is_empty())
     else {
-        return Ok(result);
+        return Ok((result, None));
     };
-    let mut data: Value = serde_json::from_str(&raw)?;
+    let data: Value = serde_json::from_str(&raw)?;
     let Some(months) = valid_periods(settings, &data) else {
-        return Ok(result);
+        return Ok((result, None));
     };
-    let totals = task_totals(v.db, settings, &months, details)?;
-    for item in data["months"].as_array_mut().ok_or(Failure::Internal)? {
-        item["tasks"] = item["month"]
-            .as_str()
-            .and_then(|month| totals.as_ref()?.1.get(month))
-            .cloned()
-            .unwrap_or(Value::Null);
-    }
     if let Value::Object(fields) = data {
         result
             .as_object_mut()
@@ -381,6 +373,64 @@ pub(super) fn report(v: &View<'_>, details: bool) -> Checked<Value> {
             .extend(fields);
     }
     result["available"] = true.into();
+    Ok((result, Some(months)))
+}
+
+pub(super) fn report(v: &View<'_>, details: bool) -> Checked<Value> {
+    let (mut result, months) = snapshot(v)?;
+    let Some(months) = months else {
+        return Ok(result);
+    };
+    let totals = task_totals(v.db, &v.cfg["zup"]["hr_trial"], &months, details)?;
+    for item in result["months"].as_array_mut().ok_or(Failure::Internal)? {
+        item["tasks"] = item["month"]
+            .as_str()
+            .and_then(|month| totals.as_ref()?.1.get(month))
+            .cloned()
+            .unwrap_or(Value::Null);
+    }
     result["tasks_asof"] = totals.map(|(stamp, _)| stamp).into();
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hiring_counts_do_not_require_the_b24_task_ledger() {
+        // SAFETY: SQLite initialization has no arguments and is idempotent.
+        assert_eq!(
+            unsafe { rusqlite::ffi::sqlite3_initialize() },
+            rusqlite::ffi::SQLITE_OK
+        );
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(r#"CREATE TABLE hr_trial_report(id INTEGER,checked TEXT,updated TEXT,error TEXT,payload TEXT);
+            INSERT INTO hr_trial_report(id,payload) VALUES(1,'{"months":[{"month":"2026-12","hired":3}]}');"#).unwrap();
+        let cfg = json!({"mode":"live","zup":{"hr_trial":{"enabled":true,"months":["2026-11","2026-12"]}}});
+        let v = View {
+            db: &db,
+            cfg: &cfg,
+            rules: &Value::Null,
+            me: &Value::Null,
+            q: &Default::default(),
+            body: &Value::Null,
+            now: "2026-12-26T09:00:00".parse().unwrap(),
+            path: "/api/employee",
+            method: "GET",
+        };
+        let (data, _) = snapshot(&v).ok().expect("query detached snapshot");
+        assert_eq!(data["months"][0]["hired"], 3);
+        assert!(data["months"][0].get("tasks").is_none());
+        db.execute(
+            "UPDATE hr_trial_report SET payload=?",
+            [r#"{"months":[{"month":"2020-12","hired":1}]}"#],
+        )
+        .unwrap();
+        assert!(snapshot(&v)
+            .ok()
+            .expect("query detached snapshot")
+            .0
+            .get("months")
+            .is_none());
+    }
 }

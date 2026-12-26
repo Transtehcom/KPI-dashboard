@@ -43,13 +43,18 @@ def benchmark(source,repeats):
                 for name in ("_report_cache","_operations_cache"):
                     getattr(app,name,{}).clear()
                 current=url+("&" if "?" in url else "?")+"__measurement="+str(ordinal)
-                def read(reverse):
+                def read(reverse,retry=True):
+                    started=dt.datetime.now().isoformat(timespec="minutes")
                     refs=ports[::-1] if reverse else ports
                     pair_result=[measure(port,cookie,current) for port,cookie in refs]
                     if reverse:pair_result.reverse()
                     a,b=pair_result
                     assert a[0]==b[0]==200 and b[1]=="rust",(label,a[:3],b[:3])
                     diff=differences(a[4],b[4])
+                    # The sales panel displays wall time truncated to a minute.
+                    # Rerun a pair that straddled the minute instead of ignoring this field.
+                    if retry and diff==["/panel/now"] and started!=dt.datetime.now().isoformat(timespec="minutes"):
+                        return read(reverse,False)
                     assert not diff,(label,diff)
                     return (a[3],b[3],b[2])
                 fresh=read(ordinal%2)

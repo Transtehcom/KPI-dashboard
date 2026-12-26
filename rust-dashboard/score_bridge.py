@@ -88,6 +88,11 @@ class NativeEngine(legacy.Engine):
                     hash(repr(self.rules)), hash(repr(self.config)),
                 )
                 if version != self._version:
+                    # The compatibility engine keeps references to these settings.
+                    # They may have been replaced, not just edited in place.
+                    self.holidays = self.config.get("holidays", [])
+                    self.workdays = self.config.get("workdays", [])
+                    self.min_call = self.config.get("bitrix24", {}).get("min_call_seconds", 120)
                     self._months.clear()
                     self._active.clear()
                     self._datasets = None

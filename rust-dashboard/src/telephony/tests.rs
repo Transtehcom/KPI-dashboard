@@ -220,13 +220,15 @@ struct AudioFixture {
 impl AudioFixture {
     fn new() -> Self {
         let mut demo = Fixture::new();
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        // Windows can return the same timestamp to tests running in parallel.
+        let mut bytes = [0u8; 16];
+        getrandom::getrandom(&mut bytes).unwrap();
+        let nonce = u128::from_le_bytes(bytes);
         let temp = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join(format!("telephony-{nonce}"));
+        std::fs::create_dir_all(temp.parent().unwrap()).unwrap();
+        std::fs::create_dir(&temp).unwrap();
         let root = temp.join("records");
         std::fs::create_dir_all(root.join("2026-03")).unwrap();
         std::fs::write(root.join("2026-03/get.mp3"), b"0123456789").unwrap();

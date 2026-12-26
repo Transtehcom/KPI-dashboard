@@ -59,6 +59,7 @@ fn revision(db: &Connection) -> Result<(i64, i64)> {
 struct Runtime {
     port: u16,
     assets: Assets,
+    personnel_script: Arc<Output>,
     rules: Value,
     cfg: Mutex<Arc<Value>>,
     access: Mutex<access::Access>,
@@ -167,6 +168,10 @@ impl Runtime {
             let (code, data) = reply?;
             return Ok(plain(Output::json(code, data)));
         }
+        // This bundle is common to authorized viewers, but is never a public asset.
+        if path == "/api/personnel/app.js" && method == "GET" {
+            return Ok((self.personnel_script.clone(), "static"));
+        }
         let keep =
             cache::cacheable(method, path) && !v.q.contains_key("refresh") && r.url.len() < 4096;
         let key = Key::new(
@@ -188,15 +193,6 @@ impl Runtime {
         } else {
             None
         };
-        if path == "/api/personnel/app.js" && method == "GET" {
-            let mut out = Output::data(
-                200,
-                "text/javascript; charset=utf-8",
-                personnel::app_script()?,
-            );
-            out.header("Cross-Origin-Resource-Policy", "same-origin".into());
-            return Ok(plain(out));
-        }
         if let Some(result) =
             telephony::audio(v, &r.peer, r.headers.get("Range").map(String::as_str))
         {
@@ -344,6 +340,12 @@ fn run() -> Result<()> {
     }
     let rules = serde_json::from_slice(&fs::read(root.join("kpi_rules.json"))?)?;
     let assets = Assets::load(&root.join("web"))?;
+    let mut personnel_script = Output::data(
+        200,
+        "text/javascript; charset=utf-8",
+        personnel::app_script()?,
+    );
+    personnel_script.header("Cross-Origin-Resource-Policy", "same-origin".into());
     let server = Arc::new(Server::http(("127.0.0.1", port))?);
     port = server.server_addr().to_ip().ok_or("address")?.port();
     let dll = if use_dll && !native_only {
@@ -372,6 +374,7 @@ fn run() -> Result<()> {
     let runtime = Arc::new(Runtime {
         port,
         assets,
+        personnel_script: Arc::new(personnel_script),
         rules,
         cfg: Mutex::new(Arc::new(cfg)),
         access: Mutex::default(),

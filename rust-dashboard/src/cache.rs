@@ -45,7 +45,6 @@ pub fn cacheable(method: &str, path: &str) -> bool {
                 | "/api/hr-summary"
                 | "/api/hr-trial"
                 | "/api/personnel"
-                | "/api/personnel/app.js"
                 | "/api/personnel/version"
         )
 }

@@ -66,20 +66,49 @@ impl Channel {
             sink,
         })
     }
-    fn exchange(&mut self, mut data: Value, body: &[u8]) -> Result<(Header, Vec<u8>)> {
+    fn exchange(
+        &mut self,
+        data: Value,
+        body: &[u8],
+        limit: std::time::Duration,
+    ) -> Result<(Header, Vec<u8>)> {
+        // The watchdog never resends work. A lost response could follow a committed edit.
+        let (ready, done) = std::sync::mpsc::channel();
+        let Self {
+            child,
+            source,
+            sink,
+        } = self;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _ = ready.send(Self::transfer(source, sink, data, body));
+            });
+            match done.recv_timeout(limit) {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = child.kill();
+                    Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
+                }
+            }
+        })
+    }
+    fn transfer(
+        source: &mut BufReader<ChildStdout>,
+        sink: &mut ChildStdin,
+        mut data: Value,
+        body: &[u8],
+    ) -> Result<(Header, Vec<u8>)> {
         data["size"] = body.len().into();
         let meta = serde_json::to_vec(&data)?;
         if meta.len() >= (1 << 18) - 1 {
             return Err("frame too long".into());
         }
-        self.sink.write_all(&meta)?;
-        self.sink.write_all(b"\n")?;
-        self.sink.write_all(body)?;
-        self.sink.flush()?;
+        sink.write_all(&meta)?;
+        sink.write_all(b"\n")?;
+        sink.write_all(body)?;
+        sink.flush()?;
         let mut frame = Vec::new();
-        (&mut self.source)
-            .take(131072)
-            .read_until(b'\n', &mut frame)?;
+        source.take(131072).read_until(b'\n', &mut frame)?;
         if frame.last() != Some(&b'\n') {
             return Err("incomplete frame".into());
         }
@@ -88,7 +117,7 @@ impl Channel {
             return Err("invalid compatibility response".into());
         }
         let mut content = vec![0; info.size];
-        self.source.read_exact(&mut content)?;
+        source.read_exact(&mut content)?;
         Ok((info, content))
     }
 }
@@ -117,14 +146,29 @@ impl Pool {
         self.settings.native_only
     }
     fn call(&self, lane: usize, meta: Value, body: &[u8]) -> Result<(Header, Vec<u8>)> {
-        let mut current = lock(&self.workers[lane]);
+        use std::{
+            sync::TryLockError,
+            time::{Duration, Instant},
+        };
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut current = loop {
+            match self.workers[lane].try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(err)) => break err.into_inner(),
+                Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(_) => return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into()),
+            }
+        };
         if current.is_none() {
             *current = Some(Channel::spawn(&self.settings)?);
         }
-        let reply = current
-            .as_mut()
-            .expect("started worker")
-            .exchange(meta, body);
+        let reply =
+            current
+                .as_mut()
+                .expect("started worker")
+                .exchange(meta, body, Duration::from_secs(60));
         if reply.is_err() {
             *current = None;
         }
@@ -152,7 +196,21 @@ impl Pool {
         };
         let meta = json!({"method":input.method,"path":if personal{&input.url}else{&input.path},
             "query":input.q,"port":self.settings.port,"token":input.token,"headers":input.headers});
-        let (header, buf) = self.call(lane, meta, &input.raw)?;
+        let (header, buf) = match self.call(lane, meta, &input.raw) {
+            Ok(reply) => reply,
+            Err(error) => match error.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+                Some(std::io::ErrorKind::TimedOut) => {
+                    return Ok(Output::error(
+                        504,
+                        "Истекло время ожидания. Проверьте результат перед повтором.",
+                    ))
+                }
+                Some(std::io::ErrorKind::WouldBlock) => {
+                    return Ok(Output::error(503, "Раздел занят. Попробуйте ещё раз."))
+                }
+                _ => return Err(error),
+            },
+        };
         let mime = header
             .headers
             .get("Content-Type")
@@ -188,5 +246,56 @@ impl Pool {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    fn worker(code: &str) -> Channel {
+        let mut cmd = Command::new("python");
+        cmd.args(["-B", "-I", "-u", "-c", code])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd
+            .spawn()
+            .expect("Python used by the local reference tests");
+        let source = BufReader::new(child.stdout.take().unwrap());
+        let sink = child.stdin.take().unwrap();
+        Channel {
+            child,
+            source,
+            sink,
+        }
+    }
+    #[test]
+    fn stalled_workers_are_stopped_without_resending_a_write() {
+        let mut stopped = worker("import sys,time; sys.stdin.buffer.readline(); time.sleep(20)");
+        let started = Instant::now();
+        let reply = stopped.exchange(json!({"method":"POST"}), b"{}", Duration::from_millis(180));
+        assert!(reply.is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(stopped.child.wait().unwrap().code() != Some(0));
+        let mut healthy = worker(
+            r#"import sys,json
+for line in sys.stdin.buffer:
+    size=json.loads(line)['size']
+    data=sys.stdin.buffer.read(size)
+    print(json.dumps(dict(size=size,status=200,headers={})))
+    sys.stdout.buffer.write(data)"#,
+        );
+        for bytes in [b"{}", b"[]"] {
+            let reply = healthy
+                .exchange(json!({}), bytes, Duration::from_secs(5))
+                .unwrap();
+            assert_eq!(reply.1, bytes);
+        }
     }
 }

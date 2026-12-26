@@ -122,7 +122,8 @@ impl<'a> Card<'a> {
         if self.v.cfg["mode"] != "live" || self.v.cfg["zup"]["hr_trial"]["enabled"] != true {
             return Ok(Value::Null);
         }
-        let live = hr::report(self.v, false)?;
+        // This read only needs ZUP's hire count. Task totals are computed once for the KPI report.
+        let (live, _) = hr::snapshot(self.v)?;
         if let Some(row) = array(&live["months"])
             .iter()
             .find(|row| row["month"] == self.month)

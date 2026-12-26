@@ -125,6 +125,21 @@ class LocalServer(unittest.TestCase):
             code,headers,_=send(port,path,cookie=cookie)
             self.assertEqual((code,headers["x-ttk-engine"]),(200,"rust"),path)
 
+    def test_personnel_bundle_is_reused_only_after_authorization(self):
+        path="/api/personnel/app.js"
+        manager=self.sign_in("boss")
+        user=self.sign_in("peer")
+        self.invoke(path,expected=401)
+        for _ in range(2):
+            headers,body=self.invoke(path,cookie=manager)
+            self.assertEqual(body,server.personnel.app_script())
+            self.assertEqual(headers["x-ttk-cache"],"static")
+            self.assertEqual(headers["cache-control"],"no-store")
+            self.assertEqual(headers["cross-origin-resource-policy"],"same-origin")
+            self.invoke(path,cookie=user,expected=403)
+        self.invoke("/api/logout",{},manager)
+        self.invoke(path,cookie=manager,expected=401)
+
     def test_native_reports_and_exports(self):
         admin=self.sign_in("boss")
         user=self.sign_in("peer")

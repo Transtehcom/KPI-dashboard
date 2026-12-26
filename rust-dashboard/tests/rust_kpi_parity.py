@@ -141,6 +141,14 @@ class ScoreParity(unittest.TestCase):
         self.assertTrue(self.con.in_transaction)
         self.assertEqual(score(), original)
 
+    def test_calendar_replacement_refreshes_monthly_targets(self):
+        first = self.new.employee("pm", "2026-12")
+        self.cfg["holidays"] = ["2026-12-01", "2026-12-31"]
+        second = self.new.employee("pm", "2026-12")
+        self.assertEqual(second["working_days"], first["working_days"] - 1)
+        expected = app_shell(self.con, self.cfg, self.rules).employee("pm", "2026-12")
+        self.assertEqual(second, expected)
+
     def test_other_database_connection_invalidates_summary_and_overview(self):
         # A second connection writes to a shared in-memory store only.
         import sqlite3

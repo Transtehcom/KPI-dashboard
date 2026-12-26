@@ -5,15 +5,49 @@ from http.client import HTTPMessage
 import io
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 import sqlite3
 import sys
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-ROOT = Path(__file__).resolve().parents[1]
+def local_path(p):
+    # Rust canonicalize() uses a verbatim Windows path. WSL expects a drive letter.
+    value=str(p.resolve(strict=True))
+    if sys.platform=="win32" and value.startswith("\\\\?\\") and re.match(r"[a-zA-Z]:\\",value[4:]):
+        plain=Path(value[4:])
+        if not plain.samefile(p):
+            raise ValueError("Unexpected path")
+        return plain
+    return Path(value)
+
+ROOT = local_path(Path(__file__)).parents[1]
 sys.path[:0] = [str(ROOT),str(ROOT/"rust-dashboard")]
-from app import common, employees, server, sellbird_panel
+from app import common, employees, server, sellbird_panel, sellbird_profiles
+
+sellbird_profiles.WORKER=local_path(sellbird_profiles.WORKER)
+
+def demo_command(executable,argv):
+    if sys.platform!="win32" or executable not in (None,"wsl.exe"):
+        return False
+    if isinstance(argv,str):
+        # The Windows audit event receives the formatted command line.
+        parts=argv.rsplit(" ",2)
+        key=parts[-2] if len(parts)==3 else ""
+    elif isinstance(argv,(list,tuple)) and len(argv)>=2:
+        key=argv[-2]
+    else:
+        return False
+    if not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{32}",key):
+        return False
+    def mount(p):
+        return "/mnt/"+p.drive[0].lower()+p.as_posix()[2:]
+    expected=["wsl.exe","-d","Sellbird-Ubuntu","-u","sellbird","--cd","/tmp","--","env","-i",
+              "PATH=/usr/local/bin:/usr/bin:/bin","TTK_WINDOWS_PYTHON="+mount(Path(sys.executable).resolve()),
+              "/home/sellbird/app/.venv/bin/python","-I",mount(ROOT/"app"/"sellbird_workspace_worker.py"),key,"demo"]
+    return argv==subprocess.list2cmdline(expected) if isinstance(argv,str) else list(argv)==expected
 
 MAX_BODY=14_000_000
 BLOCKED = set(Path(__file__).with_name("offline-posts.txt").read_text(encoding="utf-8").splitlines())
@@ -26,9 +60,7 @@ def enforce_isolation(event,args):
         if not isinstance(endpoint,tuple) or endpoint[0] not in ("127.0.0.1","::1"):
             raise PermissionError(NOTE)
     if event=="subprocess.Popen":
-        argv=args[1]
-        if not (isinstance(argv,(tuple,list)) and len(argv)>=4 and str(argv[0]).lower()=="wsl.exe"
-                and str(argv[-3]).endswith("/app/sellbird_workspace_worker.py") and argv[-1]=="demo"):
+        if not demo_command(args[0],args[1]):
             raise PermissionError(NOTE)
 
 

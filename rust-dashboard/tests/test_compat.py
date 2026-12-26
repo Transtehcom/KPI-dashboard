@@ -8,6 +8,27 @@ from app import common,server
 import snapshot,compat
 
 
+@unittest.skipUnless(sys.platform=="win32","Windows WSL audit payload")
+class DemoLauncher(unittest.TestCase):
+    def test_only_the_original_demo_worker_command_is_permitted(self):
+        import subprocess
+        from app import sellbird_profiles
+        panel=sellbird_profiles.personal_panel("demo","a"*32)
+        with patch.object(panel,"_open",side_effect=OSError),patch.object(subprocess,"Popen",side_effect=RuntimeError) as attempt:
+            with self.assertRaises(RuntimeError):panel.connect()
+        command=attempt.call_args.args[0]
+        self.assertEqual(command[-1],"demo")
+        line=subprocess.list2cmdline(command)
+        for args in (command,line):
+            compat.enforce_isolation("subprocess.Popen",(None,args,None,None))
+        for change in (line+" extra",line.replace(" demo"," live"),line.replace("Sellbird-Ubuntu","other"),
+                       line.replace("a"*32,"wrong"),line.replace("sellbird_workspace_worker.py","worker.py")):
+            with self.assertRaises(PermissionError):
+                compat.enforce_isolation("subprocess.Popen",(None,change,None,None))
+        with self.assertRaises(PermissionError):
+            compat.enforce_isolation("subprocess.Popen",("other.exe",line,None,None))
+
+
 class WorkerTests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
