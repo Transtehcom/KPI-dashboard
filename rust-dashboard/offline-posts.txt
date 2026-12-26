@@ -1,0 +1,14 @@
+/api/sync
+/api/gpt-send
+/api/gpt-telegram
+/api/gpt-cancel
+/api/gpt-voice
+/api/gpt-upload
+/api/gpt-document-protection
+/api/gpt-document-delete
+/api/help
+/api/staff/workmail
+/api/calls-process
+/api/calls-job-cancel
+/api/call-feedback-reprocess
+/api/supplier-directory/gpt

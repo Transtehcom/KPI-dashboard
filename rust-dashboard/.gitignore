@@ -1,0 +1,8 @@
+/target/
+/runtime/
+/.env
+*.dll
+*.exe
+*.sqlite*
+*.log
+__pycache__/
