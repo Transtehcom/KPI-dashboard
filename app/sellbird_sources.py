@@ -4,6 +4,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.request
 from collections import defaultdict
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -178,7 +179,7 @@ def build(api,ut,users,other_keys,progress=lambda *args:None):
     progress("workspaces")
     more=other_keys()
     snap.counts["otherKeys"]=len(more)
-    snap.keys.update(more)
+    snap.include_workspaces(more)
     return snap
 
 
@@ -203,17 +204,24 @@ def live_keys():
     return set(result)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+
 def source(configuration,users,progress=lambda *a:None):
     b=configuration["bitrix24"]
     one=configuration["onec"]
     if (urlsplit(b["webhook"]).scheme!="https" or urlsplit(b["webhook"]).hostname!="crm.transtehcom.ru"
             or one["base_url"].lower().rstrip("/") not in ("http://192.168.10.20/ut","https://192.168.10.20/ut")):
         raise Incomplete("Проверьте адреса Б24 и 1С УТ.")
-    api=Bitrix24(dict(b,request_attempts=2,request_timeout_seconds=28,response_limit_bytes=12*1024*1024),
+    # Scope the connection to these two office hosts. Do not change the process-wide opener.
+    office=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    api=Bitrix24(dict(b,request_attempts=2,request_timeout_seconds=28,response_limit_bytes=12*1024*1024),opener=office,
                  log=lambda *a:None)
     if not users:
         raise Incomplete("Нет подтверждённых привязок к Б24.")
-    snapshot=build(api,OneC(dict(one,verify_ssl=True,request_timeout_seconds=30)),users,live_keys,progress)
+    snapshot=build(api,OneC(dict(one,verify_ssl=True,request_timeout_seconds=30),opener=office),users,live_keys,progress)
     if any(n==0 for k,n in snapshot.counts.items() if k!="otherKeys"):
         raise Incomplete("Один из заполненных справочников офиса пришёл пустым.")
     return snapshot
@@ -253,7 +261,10 @@ class Hourly:
         finally:
             self.busy.release()
 
-    def run(self):
+    def run(self,on_refresh=None):
         while not self.stop.is_set():
-            self.tick()
+            if self.clock()>=self.next_at:
+                ok=self.tick()
+                if on_refresh:
+                    on_refresh(ok)
             self.stop.wait(max(1,min(60,self.next_at-self.clock())))

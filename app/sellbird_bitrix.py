@@ -113,12 +113,12 @@ class Outgoing:
             start=0
             while True:
                 result=self._call("crm.contact.list",{
-                    "filter":{"@COMPANY_ID":list(own)}, "order":{"ID":"ASC"}, "start":start,
-                    "select":["ID","COMPANY_ID","NAME","LAST_NAME","SECOND_NAME","POST","EMAIL"]})
+                    "filter":{"@COMPANY_ID":list(own),"ASSIGNED_BY_ID":self.uid}, "order":{"ID":"ASC"}, "start":start,
+                    "select":["ID","COMPANY_ID","ASSIGNED_BY_ID","NAME","LAST_NAME","SECOND_NAME","POST","EMAIL"]})
                 for c in result["result"]:
                     company_id=str(c.get("COMPANY_ID"))
                     mail=_mail(c)
-                    if company_id not in own or not mail:
+                    if company_id not in own or not mail or str(c.get("ASSIGNED_BY_ID"))!=str(self.uid):
                         continue
                     own[company_id]["contacts"].append(dict(
                         email=mail,companyId=company_id,contactId=identifier(c["ID"]),first=c.get("NAME") or "",
@@ -170,13 +170,31 @@ class Outgoing:
             raise LetterError("Выберите доступный бланк Б24 перед переносом.",409)
         company=identifier(local.get("companyId"),True)
         contact=identifier(local.get("contactId"),True)
-        if company:
-            choices=self.companies("",0,only=company)["items"]
-            contacts=choices[0]["contacts"] if choices else []
-            if not any(r.get("contactId","")==contact and r["email"]==address(local["email"]) for r in contacts):
-                raise LetterError("Проверьте ответственного, контакт и основной email в Б24.",409)
-        elif contact:
+        if contact and not company:
             raise LetterError("Нельзя привязать контакт без компании.",409)
+        if not company:
+            return
+        # A cached directory is not sufficient authority for a manually confirmed CRM write.
+        def assigned(kind,key):
+            fields=["ID","EMAIL","ASSIGNED_BY_ID"]
+            if kind=="contact":
+                fields.append("COMPANY_ID")
+            rows=self._call("crm."+kind+".list",{"filter":{"ID":int(key),"ASSIGNED_BY_ID":self.uid},
+                                                   "select":fields})["result"]
+            match=[x for x in rows if str(x.get("ID"))==key and str(x.get("ASSIGNED_BY_ID"))==str(self.uid)]
+            if len(match)!=1:
+                raise LetterError("Проверьте ответственного в Б24.",409)
+            return match[0]
+        recipient=assigned("company",company)
+        if contact:
+            recipient=assigned("contact",contact)
+            if str(recipient.get("COMPANY_ID"))!=company:
+                links=self._call("crm.contact.company.items.get",{"id":int(contact)})["result"]
+                if not any(str(r.get("COMPANY_ID"))==company for r in links):
+                    raise LetterError("У контакта нет связи с выбранной компанией в Б24.",409)
+        emails={str(x.get("VALUE") or "").strip().lower() for x in recipient.get("EMAIL") or [] if isinstance(x,dict)}
+        if address(local["email"]) not in emails:
+            raise LetterError("Проверьте email получателя в Б24.",409)
 
     def _existing(self,ref):
         result=self._call("crm.item.list",{"entityTypeId":ENTITY,

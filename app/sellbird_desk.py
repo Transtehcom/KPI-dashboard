@@ -77,7 +77,7 @@ def handle(handler, url, panel, key, me, action, size):
                 return {"templates":letters.library(app.con,key), "manager":manager,"sender":me.get("name",""),
                         "documents":letters.DOCUMENTS,"free":sorted(letters.FREE_TEXT),
                         "variables":letters.VARIABLES,"batchLimit":letters.MAX_BATCH,
-                        "personalDirectory":hasattr(app,"directory_api"),"crm":bool(uid and
+                        "personalDirectory":getattr(app,"sellbird_clients",None) is not None,"crm":bool(uid and
                         app.config.get("mode")=="live" and (app.config.get("bitrix24") or {}).get("webhook"))}
         if action=="preview":
             return {"rows":letters.preview(data.get("spec"),data.get("rows"),me.get("name",""))}

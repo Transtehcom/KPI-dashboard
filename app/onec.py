@@ -85,7 +85,8 @@ class ResponseTooLarge(ValueError):
 
 
 class OneC:
-    def __init__(self, cfg, log=print):
+    def __init__(self, cfg, log=print, *, opener=None):
+        self.opener = opener
         self.cfg = cfg
         self.base = cfg.get("base_url", "").rstrip("/") + "/"
         self.log = log
@@ -96,7 +97,10 @@ class OneC:
         if self.cfg.get("user"):
             tok = base64.b64encode(f"{self.cfg['user']}:{self.cfg.get('password', '')}".encode("utf-8")).decode()
             req.add_header("Authorization", "Basic " + tok)
-        with urllib.request.urlopen(req, timeout=self.cfg.get("request_timeout_seconds",120), context=self.ctx) as r:
+        timeout = self.cfg.get("request_timeout_seconds",120)
+        response = (self.opener.open(req, timeout=timeout) if self.opener is not None else
+                    urllib.request.urlopen(req, timeout=timeout, context=self.ctx))
+        with response as r:
             data = r.read(limit + 1) if limit is not None else r.read()
         if limit is not None and len(data) > limit:
             raise ResponseTooLarge("Ответ 1С превышает допустимый размер")

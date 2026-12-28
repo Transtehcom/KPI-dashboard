@@ -1942,6 +1942,8 @@ def serve():
     if app.hh:
         app.hh.start_hourly(app)
     mail_stop = workmail.start(cfg, app.con)
+    from . import sellbird_clients
+    client_directory = sellbird_clients.install(app)
     url = f"http://localhost:{port}"
     print(f"Дашборд KPI работает: {url}  (Ctrl+C или закрытие окна — остановить)")
     if cfg.get("server", {}).get("open_browser", True):
@@ -1951,6 +1953,8 @@ def serve():
         httpd.serve_forever()
     finally:
         bot.telegram.stop.set()
+        if client_directory:
+            client_directory.stop()
         if app.hh:
             app.hh.stop_hourly()
         mail_stop.set()

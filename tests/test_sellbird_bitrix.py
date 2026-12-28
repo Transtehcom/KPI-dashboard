@@ -22,7 +22,7 @@ class Portal:
     def __init__(self):
         self.items=[bcard(),bcard(id=34,assignedById=8)]
         self.calls=[]
-        self.contact=dict(ID="20",COMPANY_ID="10",NAME="Алексей",EMAIL=[{"VALUE":"a@example.test"}])
+        self.contact=dict(ID="20",ASSIGNED_BY_ID="9",COMPANY_ID="10",NAME="Алексей",EMAIL=[{"VALUE":"a@example.test"}])
         self.company=dict(ID="10",ASSIGNED_BY_ID="9",TITLE="Завод",EMAIL=[])
         self.forms=[dict(ID=key,VALUE=name) for key,name in letters.DOCUMENTS.items()]
 
@@ -34,6 +34,8 @@ class Portal:
             return {"result":[self.company,dict(self.company,ID="11",ASSIGNED_BY_ID="8")]}
         if method=="crm.contact.list":
             return {"result":[self.contact,dict(self.contact,COMPANY_ID="11",ID="21")]}
+        if method=="crm.contact.company.items.get":
+            return {"result":[{"COMPANY_ID":getattr(self,"secondary",None)}]}
         if method=="crm.item.list":
             rows=self.items
             if "xmlId" in params["filter"]:
@@ -106,6 +108,15 @@ class BitrixTests(unittest.TestCase):
                           draft(document=""),draft(contactId="")):
             with self.subTest(candidate=candidate), self.assertRaises(letters.LetterError):
                 self.crm.create(candidate,"sb-"+"a"*32)
+        self.assertEqual(self.portal.writes(),[])
+
+    def test_owned_secondary_contact_and_mail_must_still_belong_to_sender(self):
+        self.portal.contact.update(COMPANY_ID="11",EMAIL=[{"VALUE":"m@example.test"},{"VALUE":"a@example.test"}])
+        self.portal.secondary="10"
+        self.crm.validate(draft())
+        self.portal.contact["ASSIGNED_BY_ID"]="13"
+        with self.assertRaises(letters.LetterError):
+            self.crm.validate(draft())
         self.assertEqual(self.portal.writes(),[])
 
     def test_update_only_content_fields_and_compare_versions(self):

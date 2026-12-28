@@ -1,4 +1,4 @@
-"""Server-side identity and access checks shared by every Sellbird pilot workspace."""
+"""Personal CRM cards and organization-wide duplicate checks for Sellbird."""
 import json
 import re
 import threading
@@ -105,12 +105,17 @@ class Snapshot:
     def __init__(self,users):
         self.users=frozenset(str(x) for x in users)
         self.keys=set()
+        self.workspace_keys=set()
         self.firms=defaultdict(dict)
         self.people=defaultdict(dict)
         self.counts={}
 
     def exclude(self,record):
         self.keys.update(identifiers(record))
+
+    def include_workspaces(self,keys):
+        # A local draft creates a Sellbird prospect. It must not be mistaken for a CRM handoff.
+        self.workspace_keys.update(keys)
 
     def company(self,key,owner,record):
         self.exclude(record)
@@ -130,7 +135,7 @@ class Snapshot:
 
 
 class Directory:
-    """Atomic replacement of CRM data. Only personal discoveries persist across pilot restarts."""
+    """Atomic replacement of CRM data. Only personal discoveries persist across restarts."""
     def __init__(self,con,clock=time.time,lock=None):
         self.con,self.clock=con,clock
         self.lock=lock or threading.RLock()
@@ -174,7 +179,8 @@ class Directory:
         keys=identifiers(candidate)
         with self.lock:
             self._require()
-            return not keys or not keys.isdisjoint(self.snapshot.keys) or not keys.isdisjoint(self.reserved)
+            return (not keys or not keys.isdisjoint(self.snapshot.keys)
+                    or not keys.isdisjoint(self.snapshot.workspace_keys) or not keys.isdisjoint(self.reserved))
 
     def accept(self,uid,candidates):
         """Recheck under the same lock as the write, including earlier rows in this batch."""

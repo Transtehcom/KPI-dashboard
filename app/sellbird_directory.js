@@ -1,4 +1,4 @@
-// Loaded by the isolated Sellbird pilot only. Never accept an employee id from the browser.
+// The server selects the workspace and the Bitrix owner from the current KPI session.
 const directoryView = (()=>{
   const modes={
     companies:["companies","Мои компании","Все компании Б24, за которые вы отвечаете."],
@@ -118,7 +118,14 @@ const directoryView = (()=>{
     heading.append(el("h1","",title),el("p","",description));
     heading.firstChild.tabIndex=-1;
     const sign=el("div","sb-login");
-    sign.append(el("span","sb-badge","Тест · Только черновики"),button("Выйти",logout));
+    if(document.documentElement.dataset.directoryMode==="pilot"){
+      sign.append(el("span","sb-badge","Тест · Только черновики"),button("Выйти",logout));
+    }else{
+      if(document.getElementById("kpi-drafts-only"))sign.append(el("span","sb-badge","Только черновики"));
+      const back=el("a","btn btn-sm","В дашборд");
+      back.href="/";
+      sign.append(back);
+    }
     header.replaceChildren(heading,sign);
     const root=el("div","sb-directory");
     root.setAttribute("translate","no");

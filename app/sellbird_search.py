@@ -1,4 +1,4 @@
-"""The only discovery path exposed in the pilot. Exclude before visiting a site and again before commit."""
+"""Sellbird discovery. Exclude before visiting a site and again before commit."""
 import json
 import re
 import threading

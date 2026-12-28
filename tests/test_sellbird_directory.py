@@ -117,3 +117,17 @@ class DirectoryTests(unittest.TestCase):
         self.assertEqual(second.page("11","new")["total"],1)
         self.assertEqual(second.page("22","new")["total"],0)
         self.assertTrue(second.excluded({"web":["https://sub.restart.test/contact"]}))
+
+    def test_saving_a_personal_draft_does_not_remove_the_finding_from_its_owner(self):
+        d=self.directory
+        lead={"name":"Новый завод","web":["factory.example"]}
+        self.assertEqual(d.accept("11",[lead]),1)
+        snapshot=sample()
+        snapshot.include_workspaces(identifiers({"emails":["info@factory.example","other@another.example"]}))
+        d.publish(snapshot)
+        self.assertEqual(d.page("11","new")["total"],1)
+        self.assertTrue(d.excluded({"web":["another.example"]}))
+        self.assertEqual(d.accept("22",[lead]),0)
+        snapshot.exclude(lead)
+        d.publish(snapshot)
+        self.assertEqual(d.page("11","new")["total"],0)

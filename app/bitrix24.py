@@ -47,7 +47,8 @@ def order_key(num):
 
 
 class Bitrix24:
-    def __init__(self, cfg, log=print):
+    def __init__(self, cfg, log=print, *, opener=None):
+        self.opener = opener
         self.cfg = cfg
         self.url = cfg["webhook"].rstrip("/") + "/"
         self.log = log
@@ -61,7 +62,8 @@ class Bitrix24:
         attempts = max(1, min(5, int(self.cfg.get("request_attempts", 5))))
         for attempt in range(attempts):
             try:
-                with urllib.request.urlopen(req, timeout=self.cfg.get("request_timeout_seconds",60)) as r:
+                open_request = self.opener.open if self.opener is not None else urllib.request.urlopen
+                with open_request(req, timeout=self.cfg.get("request_timeout_seconds",60)) as r:
                     limit=self.cfg.get("response_limit_bytes")
                     body=r.read(limit+1) if limit is not None else r.read()
                     if limit is not None and len(body)>limit:

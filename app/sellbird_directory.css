@@ -1,8 +1,10 @@
 
-/* Scoped to the three directory screens of the isolated pilot. */
+/* Keep Codex and the existing draft exchange visible in dashboard workspaces. */
+#sellbird-owner{font-size:13px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:28%;color:var(--fg2)}
+@media(max-width:620px){#sellbird-owner{display:none}}
 #pilot-owner{margin-left:auto;font-size:13px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%;color:var(--fg2)}
 .section[data-directory] > :not(.section-head,#screen-nav,.sb-directory),
-[data-tab="exchange"],[data-sbl-open="exchange"],#sbl [data-mode="codex"]{display:none!important}
+html[data-directory-mode="pilot"] :is([data-tab="exchange"],[data-sbl-open="exchange"],#sbl [data-mode="codex"]){display:none!important}
 .section[data-directory] .section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
 .sb-login,.sb-bar,.sb-pager,.sb-mail,.sb-related,.sb-channels{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .sb-bar{justify-content:space-between;scroll-margin-top:85px}
