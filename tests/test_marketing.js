@@ -34,6 +34,35 @@ for (const view of ["funnel","bars"]){
   assert.doesNotMatch(graph+box.element.innerHTML,/<script>|<img |undefined|NaN|Infinity/);
   assert.match(graph,/Проверить связь/);
 }
+// A single known assignment must not hide other managers or replace their distribution times.
+{
+  const first={owner:"11",name:"Анна",at:"2026-12-01T10:10:00",kind:"Попытка звонка"};
+  const lead={id:"1",tags:["KPI"],deals:[],check:[],manager:"Анна",owner:"11",first,
+    distributed:"2026-12-01T10:00:00",seconds:600,assignment:{owner:"11",at:"2026-12-01T10:04:00"},exact_seconds:360};
+  const other={...lead,id:"2",manager:"Мария",owner:"12",first:{...first,owner:"12",name:"Мария"},
+    distributed:first.at,seconds:0,assignment:null,exact_seconds:null};
+  const render=(rows,selected)=>{
+    const report={...data,rows,assignments:rows.filter(r=>r.assignment).length,
+      managers:rows.map(r=>({id:r.owner,name:r.manager,count:1,seconds:r.seconds})),
+      exact_managers:rows.filter(r=>r.assignment).map(r=>({id:r.owner,name:r.manager,count:1,seconds:r.exact_seconds}))};
+    ctx.funnel(box,report,{selected},()=>{},{drawFunnel:()=>"",periodHtml:()=>"",bindPeriod(){},hbars:()=>""});
+    return box.element.innerHTML.split("Среднее время до первого касания")[1].split("</section>")[0];
+  };
+  const block=render([lead,other]);
+  const cards=[...block.matchAll(/<button[^>]+data-group="([^"]+)"[^>]*class="mk-manager"[^>]*>(.*?)<\/button>/gs)];
+  assert.deepEqual(cards.map(m=>m[2].match(/<b>(.*?)<\/b>/)[1]),["10 мин","0 с","6 мин"]);
+  assert.match(cards[1][2],/Мария/);
+  assert.doesNotMatch(block,/<details/);
+  for(const [index,stamp,duration] of [[0,"10:00","10 мин"],[2,"10:04","6 мин"]]){
+    render([lead,other],cards[index][1]);
+    const detail=box.element.querySelector(".mk-detail").querySelector(".mk-scroll").innerHTML;
+    assert.ok(detail.includes(stamp)&&detail.includes(duration));
+    assert.doesNotMatch(detail,/Мария/);
+  }
+  const noHistory=render([other]);
+  assert.match(noHistory,/Мария/);
+  assert.doesNotMatch(noHistory,/Назначений из истории|От назначения ответственному/);
+}
 const src={name:"Test",draft:true,marketing_trial:{items:{marketing_companies:{candidates:25,goal:50,rows:[]}}},
   marketing_scores:{marketing_companies:.5},items:[{n:1,weight:.25,code:"marketing_companies",title:"KPI",pct:null,payout:0}]};
 const card=ctx.trial(src);

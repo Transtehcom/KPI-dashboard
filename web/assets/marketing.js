@@ -55,7 +55,9 @@ const style = `<style>
 .mk .mk-pager{justify-content:flex-end;padding:12px 0 0}.mk .mk-detail:empty{display:none}
 .mk article .panel-b{display:grid;gap:12px;align-content:start}.mk .mk-stat{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.mk .mk-stat small{font-size:13px;color:var(--fg-2)}
 .mk .mk-cardhead{display:grid;gap:4px}.mk .mk-cardhead .eyebrow{color:var(--accent);font-size:11px}
-.mk .mk-method{border-top:1px solid var(--line);padding:8px 0 0;font-size:12px;color:var(--fg-2)}.mk .mk-method summary{cursor:pointer;color:var(--accent);font-weight:600}.mk .mk-method p{margin:8px 0}
+.mk .mk-assigned{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+.mk .mk-assigned .mk-chips{justify-content:space-between;margin-bottom:6px}
+.mk .mk-assigned .mk-people{grid-template-columns:repeat(auto-fill,minmax(min(205px,100%),1fr))}
 @media(min-width:1450px){.mk.mk-trial .mk-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:850px){.mk .mk-grid,.mk .mk-pairs{grid-template-columns:minmax(0,1fr)}.mk .mk-step{gap:8px;grid-template-columns:1fr 50px 66px}.mk .mk-step .mk-track{grid-row:2;grid-column:1/-1}.mk .mk-value{font-size:25px}}
 @media(prefers-reduced-motion:no-preference){.mk .mk-track i{animation:mk-in .52s cubic-bezier(.15,.76,.38,1) both}@keyframes mk-in{from{transform:scaleX(0)}}}
@@ -199,23 +201,24 @@ export function funnel(container,data,filters,change,ui){
   function people(exact){
     const list=exact?data.exact_managers:data.managers;
     return list.map(m=>{
-      const key=(exact?'exact':'estimate')+m.id,cl=exact?'exact_seconds':'seconds',since=exact?'Назначение':'Распределение';
+      const key=(exact?'exact':'distributed')+m.id,cl=exact?'exact_seconds':'seconds',since=exact?'Назначение':'Вход в «Распределённые»';
       const pick=rows.filter(r=>r.first?.owner===m.id&&r[cl]!=null);
-      groups[key]={title:m.name+' · '+since.toLowerCase(),head:['Лид',since,'Первое касание','Время до касания','Сейчас отвечает'],
+      groups[key]={title:m.name+(exact?' · от назначения':' · от входа в «Распределённые»'),head:['Лид',since,'Первое касание','Время до касания','Сейчас отвечает'],
         rows:pick.map(r=>[record(r),exact?assigned(r):date(r.distributed),first(r),duration(r[cl]),esc(r.manager)])};
       return `<button type="button" data-group="${key}" class="mk-manager"><strong>${esc(m.name)}</strong>
         <b>${duration(m.seconds)}</b><span class="muted small">Лидов с касанием · ${m.count}</span></button>`;
     }).join('');
   }
-  const exact=people(true), approx=people(false);
+  const distributed=people(false), exact=people(true);
   const timeBlock=`<section class="panel"><div class="panel-h"><h2>Среднее время до первого касания</h2>
-      ${chip('assigned','Назначений из истории',data.assignments)}</div>
-      <div class="panel-b"><p>От назначения ответственному до первой попытки связи. Недозвон учитывается. Группировка по тому, кто сделал первую попытку. Время календарное.</p>
-      ${exact?'<div class="mk-people">'+exact+'</div>':'<div class="mk-info">Нет лидов, у которых подтверждены и момент назначения этому менеджеру, и первое касание после него.</div>'}
-      <details class="mk-method" ${exact?'':'open'}><summary>От входа в «Распределённые» · отдельный ориентир</summary>
-      <p>Переход на стадию может произойти раньше назначения. Эти интервалы не входят в среднее по назначениям.</p>
-      ${approx?'<div class="mk-people">'+approx+'</div>':'<p>Нет пар «распределение и касание».</p>'}
-      </details></div></section>`;
+      <span class="muted small">Лидов в расчёте · ${fmt(data.managers.reduce((n,m)=>n+m.count,0))}</span></div>
+      <div class="panel-b"><p>От первого входа в «Распределённые» до первой попытки связи, включая недозвон. Лид учитывается у менеджера, который сделал эту попытку. Время календарное.</p>
+      ${distributed?'<div class="mk-people">'+distributed+'</div>':'<div class="mk-info">Нет лидов с известным временем входа в «Распределённые» и последующим касанием.</div>'}
+      ${data.assignments?`<div class="mk-assigned">
+        <div class="mk-chips"><strong>От назначения ответственному</strong>${chip('assigned','Назначений из истории',data.assignments)}</div>
+        ${exact?'<p>Отдельное среднее по лидам, где время назначения известно и первую попытку связи сделал назначенный менеджер.</p><div class="mk-people">'+exact+'</div>':
+          '<p>По этим назначениям пока нет подтверждённого первого касания назначенного менеджера.</p>'}
+      </div>`:''}</div></section>`;
   const $=s=>root.querySelector(s);
   root.innerHTML=style+`<div class="head"><div><div class="eyebrow">Битрикс24 · CRM · Маркетинг</div><h1>Воронка маркетинговых лидов</h1>
     <div class="sub">По дате создания лидов с тегами · ${date(data.start)} – ${date(data.end)} · Обновлено ${date(data.stamp)}</div></div>${filterBar}</div>
