@@ -236,7 +236,8 @@ def serve(handler, url):
         return
     if not url.path.startswith(prefix + "/"):
         return panel_error(handler, url, "Нет доступа к кабинету", 403)
-    panel = sellbird_profiles.personal_panel(mode, key)
+    pilot = mode=="demo" and hasattr(handler.app, "directory_api")
+    panel = sellbird_profiles.personal_panel("pilot" if pilot else mode, key)
     path = url.path[len(prefix):]
     decoded = unquote(path)
     if (url.params or "\\" in decoded or "%" in decoded or "//" in decoded or
@@ -244,6 +245,16 @@ def serve(handler, url):
             not (path == "/" or path.startswith(("/api/", "/static/")))):
         return handler.send_json({"error": "Путь не найден"}, 404)
     route = decoded.rstrip("/")
+    if pilot:
+        if route!=path and path.startswith("/api/"):
+            return handler.send_json({"error":"Проверьте адрес."},400)
+        if path in ("/api/directory/page","/api/directory/find","/api/kpi-letters/crm-companies",
+                    "/api/kpi-letters/crm-contacts","/api/kpi-letters/crm-new"):
+            return handler.app.directory_api(handler,key,me,path,url)
+        if handler.command!="GET" and not (
+                path=="/api/personal/draft" or re.fullmatch(r"/api/outbox/[A-Za-z0-9_-]+/edit",path) or
+                re.fullmatch(r"/api/kpi-letters/(library|template-save|template-remove|directory|pending|one|preview|create|update)",path)):
+            return handler.send_json({"error":"Тестовый кабинет. Доступны только черновики."},403)
     if route == "/api/personal/letterbook":
         return handler.send_json({"error":"Внутренний маршрут кабинета."},403)
     if path.startswith("/api/kpi-letters/"):
@@ -353,6 +364,9 @@ def serve(handler, url):
             raise PanelUnavailable
         if res.status == 200:
             data = mounted_content(path, data, prefix, drafts_only=drafts_only)
+            if pilot:
+                from .sellbird_pilot import mount_directory
+                data=mount_directory(path,data)
     except (PanelUnavailable, OSError, ValueError, KeyError, http.client.HTTPException):
         return panel_error(handler, url, "Панель Sellbird временно недоступна. Повторите попытку позже.")
     handler.send_response(res.status)

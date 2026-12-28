@@ -52,7 +52,7 @@ def claim_workspace(lease):
 
 def main():
     key, mode = sys.argv[1:]
-    if not re.fullmatch(r"[a-f0-9]{32}", key) or mode not in ("demo", "live"):
+    if not re.fullmatch(r"[a-f0-9]{32}", key) or mode not in ("demo", "live", "pilot"):
         raise ValueError("Invalid workspace")
     os.umask(0o077)
     root = Path("/home/sellbird/kpi-workspaces") / mode / key
@@ -201,6 +201,17 @@ def serve_personal(root, mode, operator):
         return await deliver(request)
 
     app = dash.build_app(routers=[router])
+    if mode=="pilot":
+        from fastapi.responses import JSONResponse
+
+        @app.middleware("http")
+        async def drafts_only(request, call_next):
+            path=request.url.path
+            if request.method not in ("GET","HEAD") and not (request.method=="POST" and (
+                    path in ("/api/pane/code","/api/pane/redeem","/api/personal/draft","/api/personal/letterbook")
+                    or re.fullmatch(r"/api/outbox/[A-Za-z0-9_-]+/edit",path))):
+                return JSONResponse({"error":"На стенде доступны только черновики."},status_code=403)
+            return await call_next(request)
     app.state.home = Home.for_root(root, mode="hosted")
     # Keep one bound socket through publication and startup. Another workspace
     # cannot take this port between selecting it and serving the first request.

@@ -51,6 +51,8 @@ async function showPersonalSender(el) {
     const r = await authFetch("/api/personal/account");
     if (!r.ok) throw new Error();
     const a = await r.json();
+    const pilotOwner=document.getElementById("pilot-owner");
+    if (pilotOwner) pilotOwner.textContent=a.name;
     if (document.getElementById("kpi-drafts-only")) {
       el.textContent = el.id === "personal-settings" ? a.name + " · Только черновики. Отправка отключена." : a.name;
       return;

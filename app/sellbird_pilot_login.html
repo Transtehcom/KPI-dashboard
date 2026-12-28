@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sellbird · Тестовый кабинет</title>
+<link rel="icon" href="/assets/sellbird-mark.svg">
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;background:#f4f7f6;color:#15212a;font:15px/1.5 system-ui,sans-serif;display:grid;place-items:center;padding:18px}
+main{width:min(415px,100%);background:white;padding:clamp(23px,5vw,36px);border:1px solid #dfe6e4;border-radius:20px;box-shadow:0 12px 50px #1937460c}
+header{display:flex;align-items:center;gap:10px;font-size:23px;letter-spacing:-.7px}header span{font-size:12px;letter-spacing:0;border-radius:20px;padding:4px 10px;background:#eaf1f5;color:#244b62;margin-left:auto}
+h1{font-size:25px;line-height:1.2;letter-spacing:-.7px;margin:29px 0 7px}p{margin:0 0 24px;color:#51636e}
+label{display:block;font-size:14px;font-weight:550;margin-top:15px}
+input,button{padding:11px 13px;border:1px solid #b5c3c6;border-radius:9px;font:inherit;width:100%;margin-top:5px}
+input{font-size:16px;background:#fbfcfc;font-weight:400}input:focus{outline:2px solid #5f96b3}
+button{color:white;background:#244b62;border-color:transparent;font-weight:600;cursor:pointer;margin-top:22px}
+button:disabled{opacity:.7}footer{margin-top:22px;text-align:center;color:#5a6c76;font-size:13px}
+#note:not(:empty){display:block;color:#a3301e;margin-top:10px;font-size:14px}
+</style>
+<script defer src="/login.js"></script>
+</head>
+<body>
+<main>
+<header><img width="34" height="34" src="/assets/sellbird-mark.svg" alt=""><b>Sellbird</b><span>Тестовая версия</span></header>
+<h1>Мои клиенты</h1>
+<p>Войдите под своей учётной записью дашборда KPI.</p>
+<form method="post" action="/api/login">
+<label>Логин<input name="login" required autofocus maxlength="100" autocomplete="username"></label>
+<label>Пароль<input name="password" type="password" required autocomplete="current-password"></label>
+<output id="note" role="alert"></output>
+<button type="submit">Войти в Sellbird</button>
+</form>
+<footer>Отправка писем отключена</footer>
+</main>
+</body></html>

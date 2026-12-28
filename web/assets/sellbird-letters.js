@@ -532,7 +532,7 @@
     run(async()=>{
       await library();
       if(!book.crm) {
-        all('[data-source="crm-companies"],[data-folder="crm-cards"]').forEach(b=>b.disabled=true);
+        all('[data-source="crm-companies"],[data-folder="crm-cards"]').forEach(b=>b.disabled=!book.personalDirectory||!b.dataset.source);
         el("drafts").replaceChildren();
       }
       modeUI(mode);
