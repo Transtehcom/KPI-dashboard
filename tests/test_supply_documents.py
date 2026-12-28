@@ -81,6 +81,51 @@ class SupplyDocumentsTest(unittest.TestCase):
         self.assertFalse(result["known"])
         self.assertIsNone(result["percent"])
 
+    def test_december_contract_reference_or_attachment_counts_once(self):
+        order_files="Catalog_ЗаказПоставщикуПрисоединенныеФайлы"
+        def file(key,owner,name,**other):
+            return dict(Ref_Key=key,ВладелецФайла_Key=owner,Description=name,Расширение="pdf",**other)
+        def order(key,contract,when="2026-12-14"):
+            return dict(Ref_Key=key,Number=key,Date=when,Договор_Key=contract,ДокументОснование="req")
+        dataset={
+            "Document_ЗаказКлиента":[],
+            "Document_ТТК_ЗаявкаВОтделСнабжения":[{"Ref_Key":"req","ОтветственныйСнабжение":{"Description":"Снабжение"}}],
+            "Document_ЗаказПоставщику":[order("800","a"),order("805","b"),order("806","c"),
+                order("file",None),order("none","00000000-0000-0000-0000-000000000000"),
+                order("deleted","removed"),order("missing","unknown"),order("cardfile","z"),
+                order("november","a","2026-11-30")],
+            "Catalog_ДоговорыКонтрагентов":[{"Ref_Key":"a","Description":"Договор - Заявка"},
+                {"Ref_Key":"b","Description":"Основной договор"},{"Ref_Key":"c","Description":"Договор поставки"},
+                {"Ref_Key":"removed","Description":"Основной договор","DeletionMark":True}],
+            "Catalog_ДоговорыКонтрагентовПрисоединенныеФайлы":[file("cf","z","скан договора")],
+            order_files:[file("1","800","Заявка с заказчиком"),file("2","805","Счет"),
+                file("3","806","CCF_003670"),file("4","806","договор"),file("5","file","ДОГ. 17"),
+                file("6","none","счет"),file("7","none","договор",DeletionMark=True),
+                file("8","none","договор",IsFolder=True),file("9","november","Договор")],
+            "Catalog_Файлы":[]}
+        class Source:
+            def _odata(self,entity,params):
+                if entity==order_files:
+                    assert "Base64Data" not in params["$select"]
+                start=params.get("$skip",0)
+                return dataset[entity][start:start+params.get("$top",500)]
+        rows=fetch(Source(),{},{"снабжение":"supply"},dt.date(2026,11,1),dt.date(2026,12,31))
+        self.assertEqual([r["has_contract"] for r in rows],[1,1,1,1,0,0,0,1,0])
+        self.assertEqual(json.loads(rows[1]["files"]),["Счет.pdf"])
+        self.assertEqual(json.loads(rows[4]["files"]),["счет.pdf"])
+        self.assertEqual(json.loads(rows[-1]["files"]),[])
+        replace_rows(self.con,"supply_contracts",rows)
+        self.con.execute("INSERT INTO dataset_state VALUES('supply_contracts','2026-11-01','2026-12-31','now')")
+        with patch("app.engine.today", return_value=dt.date(2026,12,28)):
+            card=Engine(self.con,load_rules(),CONFIG).compute("supply","2026-12")
+        item=next(i for i in card["items"] if i["code"]=="exec_discipline")
+        self.assertEqual([x["value"] for x in item["extra"][:2]],[8,5])
+        cells={row["ref"]:row["cells"] for row in item["entry"]["rows"]}
+        self.assertEqual(cells["800"][-2:],["Поле «Договор»","Да"])
+        self.assertEqual(cells["806"][-2:],["Поле и файл","Да"])
+        self.assertEqual(cells["file"][-2:],["Файл договора","Да"])
+        self.assertEqual(cells["none"][-1],"Нет")
+
     def test_monthly_kpi_uses_order_fraction_and_readonly_details(self):
         config = copy.deepcopy(CONFIG)
         next(e for e in config["employees"] if e["login"]=="supply")["b24_user_id"] = 15
