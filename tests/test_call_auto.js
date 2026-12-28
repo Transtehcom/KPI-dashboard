@@ -58,7 +58,11 @@ function submit(value) { value.nodes.form.handlers.submit({preventDefault() {}})
   panel.nodes = {'[data-auto-toggle]': node(), '[data-auto-state]': node()};
   panel.querySelector = key => panel.nodes[key];
   const update = context.mountCallAuto(panel, models);
-  update(saved);
+  update({...saved,batch:true});
+  assert.match(panel.nodes['[data-auto-state]'].textContent,/Batch.*Astra.*High.*без Fast/);
+  assert.match(panel.nodes['[data-auto-state]'].textContent,/по подписке.*Sol/);
+  update({...saved,batch:false});
+  assert.doesNotMatch(panel.nodes['[data-auto-state]'].textContent,/Batch/);
   const toggle = panel.nodes['[data-auto-toggle]'];
   assert.equal(toggle.checked, true);
   toggle.checked = false;

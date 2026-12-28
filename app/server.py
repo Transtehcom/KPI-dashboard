@@ -1376,11 +1376,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not is_mgr:
                         return JsonResponse({"error": "Доступно только руководителю"}, 403)
                     return JsonResponse({**app.processing_jobs().listing(), "busy": call_records.status()["running"],
-                                         "auto": daily_calls.get_settings(app.con)})
+                                         "auto": daily_calls.admin_settings(app.con,app.config)})
                 if path == "/api/calls-auto" and method == "GET":
                     if not is_mgr:
                         return JsonResponse({"error": "Доступно только администратору"}, 403)
-                    return JsonResponse(daily_calls.get_settings(app.con))
+                    return JsonResponse(daily_calls.admin_settings(app.con,app.config))
                 if path == "/api/call-transcript":  # расшифровка — те же права, что на прослушивание, и запись в журнал
                     row = call_records.get(app.con, q.get("id") or "")
                     if not row:
@@ -1495,7 +1495,8 @@ class Handler(BaseHTTPRequestHandler):
                     return JsonResponse({"error": "Изменять данные может только руководитель"}, 403)
                 if path == "/api/calls-auto" and method == "POST":
                     try:
-                        return JsonResponse(daily_calls.set_settings(app.con, b, me["login"]))
+                        daily_calls.set_settings(app.con, b, me["login"])
+                        return JsonResponse(daily_calls.admin_settings(app.con,app.config))
                     except daily_calls.SettingsConflict as exc:
                         return JsonResponse({"error": str(exc)}, 409)
                     except ValueError as exc:

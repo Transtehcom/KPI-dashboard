@@ -4245,13 +4245,13 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     });
   }
 
-  function chooseCallAuto(options) {
+  function chooseCallAuto(options, batch = false) {
     return new Promise((resolve) => {
       const dialog = document.createElement("dialog");
       dialog.className = "payment-confirm";
       dialog.setAttribute("aria-labelledby", "call-auto-title");
       dialog.innerHTML = `<form><h2 id="call-auto-title">Настройки авторазбора</h2>
-        <p class="muted small">Выберите параметры для этого включения. Запуск с понедельника по пятницу в 17:30 UTC+5.</p>
+        <p class="muted small">${batch ? "Основной разбор — OpenAI Batch, Astra 6.3 High без Fast. Ниже выберите резервную модель по подписке на случай исчерпания API." : "Выберите параметры для этого включения."} Запуск с понедельника по пятницу в 17:30 UTC+5.</p>
         <div class="call-auto-fields">
           <label>Модель<select name="model" required><option value="" disabled selected>Выберите модель</option>${Object.entries(options.models).map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join("")}</select></label>
           <label>Уровень мышления<select name="effort" required disabled><option value="" disabled selected>Выберите уровень</option></select></label>
@@ -4291,7 +4291,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       if (pending) return;
       toggle.checked = value.enabled;
       toggle.disabled = false;
-      label.textContent = value.enabled ? `Включён · За ${value.period === "yesterday" ? "предыдущий" : "текущий"} день · ${options.models[value.model] || value.model} · ${options.efforts[value.effort] || value.effort}${value.fast ? " · Fast" : ""}` : "Авторазбор выключен";
+      const selected = `${options.models[value.model] || value.model} · ${options.efforts[value.effort] || value.effort}${value.fast ? " · Fast" : ""}`;
+      const route = value.batch
+        ? `OpenAI Batch · GPT-6.3 Astra High · без Fast · до 24 ч. Резерв по подписке — ${selected}. Ручной разбор по подписке.`
+        : selected;
+      label.textContent = value.enabled ? `Включён · За ${value.period === "yesterday" ? "предыдущий" : "текущий"} день · ${route}` : "Авторазбор выключен";
     };
     toggle.addEventListener("change", async () => {
       if (!current || pending) return;
@@ -4299,7 +4303,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       toggle.checked = current.enabled;
       toggle.disabled = pending = true;
       try {
-        const selection = enabling ? await chooseCallAuto(options) : {};
+        const selection = enabling ? await chooseCallAuto(options, current.batch) : {};
         if (selection) update(await api("/api/calls-auto", {enabled: enabling, revision, ...selection}));
       } catch (error) {
         if (error.message === "auth") return;
@@ -4469,7 +4473,12 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const hint = document.getElementById("cJobsHint"), list = document.getElementById("cJobsList");
       if (hint) hint.textContent = `Параллельно задач: до ${st.workers}. Расшифровка аудио — по очереди. Время сервиса: ${st.timezone}.`;
       if (list) {
-        const markup = st.jobs.length ? `<table class="dt"><thead><tr><th>Задача / модель</th><th>Запуск</th><th>Статус</th><th>Готово / всего</th><th></th></tr></thead><tbody>${st.jobs.map((j) => `<tr><td>${esc(j.id.slice(0, 8))}<div class="muted small">${esc(Object.fromEntries(MODELS)[j.model] || j.model)} · ${esc(Object.fromEntries(EFFORTS)[j.effort] || j.effort)}</div></td><td>${esc(dtLabel(j.run_at))}</td><td style="white-space:normal;min-width:240px;max-width:420px">${esc(labels[j.status] || j.status)}<div class="muted small">${esc(j.message || "")}</div>${j.errors && j.errors.length ? `<details open><summary style="color:var(--bad)">Причины ошибок · ${nf(j.errors.length)}</summary><div style="max-height:160px;overflow:auto">${j.errors.map((e) => `<div class="small" style="color:var(--bad);margin-top:4px">${esc(e.id)}: ${esc(e.message)}</div>`).join("")}</div></details>` : ""}</td><td>${nf(j.done)} / ${nf(j.total)}${j.failed ? `<div class="small">Ошибок: ${nf(j.failed)}</div>` : ""}${j.skipped ? `<div class="muted small">Уже обработаны: ${nf(j.skipped)}</div>` : ""}</td><td>${["queued", "running"].includes(j.status) ? `<button type="button" class="btn" data-cancel-job="${esc(j.id)}">Отменить</button>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Задач пока нет.${manual ? " Выберите звонки и нажмите «Обработать…»." : ""}</div>`;
+        const route = j => {
+          const model = `${Object.fromEntries(MODELS)[j.model] || j.model} · ${Object.fromEntries(EFFORTS)[j.effort] || j.effort}`;
+          if (!j.batch_phase) return esc(model);
+          return `Batch · Astra 6.3 High<div>Резерв · ${esc(model)}</div>`;
+        };
+        const markup = st.jobs.length ? `<table class="dt"><thead><tr><th>Задача / модель</th><th>Запуск</th><th>Статус</th><th>Готово / всего</th><th></th></tr></thead><tbody>${st.jobs.map((j) => `<tr><td>${esc(j.id.slice(0, 8))}<div class="muted small">${route(j)}</div></td><td>${esc(dtLabel(j.batch_phase ? j.started || j.created : j.run_at))}</td><td style="white-space:normal;min-width:240px;max-width:420px">${esc(j.batch_pending && j.status === "queued" ? "Ожидает Batch" : labels[j.status] || j.status)}<div class="muted small">${esc(j.message || "")}</div>${j.batch_phase ? `<div class="small">API · ${nf(j.batch_done)} &nbsp; Подписка · ${nf(j.subscription_done)} &nbsp; Локально · ${nf(j.local_done)}</div>` : ""}${j.errors && j.errors.length ? `<details open><summary style="color:var(--bad)">Причины ошибок · ${nf(j.errors.length)}</summary><div style="max-height:160px;overflow:auto">${j.errors.map((e) => `<div class="small" style="color:var(--bad);margin-top:4px">${esc(e.id)}: ${esc(e.message)}</div>`).join("")}</div></details>` : ""}</td><td>${nf(j.done)} / ${nf(j.total)}${j.failed ? `<div class="small">Ошибок: ${nf(j.failed)}</div>` : ""}${j.skipped ? `<div class="muted small">Уже обработаны: ${nf(j.skipped)}</div>` : ""}</td><td>${["queued", "running"].includes(j.status) ? `<button type="button" class="btn" data-cancel-job="${esc(j.id)}">Отменить</button>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Задач пока нет.${manual ? " Выберите звонки и нажмите «Обработать…»." : ""}</div>`;
         if (list._jobsHtml !== markup) { list.innerHTML = markup; list._jobsHtml = markup; }
       }
       const previous = state.cJobStates || {}, next = Object.fromEntries(st.jobs.map((j) => [j.id, j.status]));

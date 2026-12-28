@@ -23,6 +23,12 @@ vm.runInContext(html.slice(start,end)+'\nthis.watch=watchJob; this.startProc=sta
  assert.match(nodes.cJobsList.innerHTML,/Model label/);
  assert.ok(!nodes.cJobsList.innerHTML.includes('<unsafe>'));
  assert.match(nodes.cJobsHint.textContent,/3/);
+ const plain=response;
+ response={...response,jobs:[{...response.jobs[0],batch_phase:"waiting",batch_pending:true,batch_done:4,subscription_done:2,local_done:1}]};
+ await context.watch();
+ assert.match(nodes.cJobsList.innerHTML,/Ожидает Batch/);
+ assert.match(nodes.cJobsList.innerHTML,/API · 4.*Подписка · 2.*Локально · 1/);
+ response=plain;
  nodes.cRunAt.value='2026-11-11T13:00';nodes.cRunAt.handlers.input();
  await context.startProc({id:'call1'});
  const request=calls.find(([path])=>path.startsWith('/api/calls-process'));

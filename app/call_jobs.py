@@ -6,7 +6,7 @@ import threading
 import uuid
 
 from .common import db_lock
-from . import call_analysis, call_records, transcripts
+from . import call_analysis, call_batch, call_records, transcripts
 
 
 TERMINAL = {"completed", "completed_with_errors", "cancelled", "failed", "blocked", "interrupted"}
@@ -34,6 +34,10 @@ class JobQueue:
         if not recover:
             return  # A separate producer may enqueue without owning the running workers.
         with db_lock():
+            # Resume persisted remote batches, including submissions interrupted before acknowledgement.
+            con.execute("UPDATE call_processing_jobs SET status='queued',run_at=?,current=NULL "
+                        "WHERE status IN ('running','cancelling') AND id IN (SELECT job FROM call_api_batches)",
+                        (timestamp(),))
             con.execute("UPDATE call_processing_jobs SET status='interrupted', finished=?, "
                         "message='Прервано перезапуском сервиса; создайте новую задачу для продолжения' "
                         "WHERE status IN ('running','cancelling')", (timestamp(),))
@@ -75,6 +79,8 @@ class JobQueue:
             result.pop("ids", None)
             result["errors"] = json.loads(result.get("errors") or "[]")
             result["feedback_recheck"] = bool(self.con.execute("SELECT 1 FROM call_feedback_rechecks WHERE id=?", (jid,)).fetchone())
+            if (result["author"] or "").startswith("auto:daily-calls:"):
+                call_batch.annotate(self.con, result)
             return result
 
     def listing(self):
@@ -90,9 +96,11 @@ class JobQueue:
                 "timezone": dt.datetime.now().astimezone().strftime("UTC%z")}
 
     def create(self, ids, force=False, model=call_analysis.MODEL, effort=call_analysis.EFFORT,
-               run_at=None, author="", feedback=None, fast=False, skip_processed=False):
+               run_at=None, author="", feedback=None, fast=False, skip_processed=False, batch=False):
         call_analysis.validate_selection(model, effort)
         call_analysis.validate_fast(fast)
+        if batch and (force or feedback is not None or not re.fullmatch(r"auto:daily-calls:\d{4}-\d{2}-\d{2}",author)):
+            raise ValueError("Пакетный режим доступен только для авторазбора")
         if type(skip_processed) is not bool:
             raise ValueError("Укажите, пропускать ли готовые разборы")
         if not isinstance(ids, (list, tuple)) or not ids or len(ids) > 10000:
@@ -136,6 +144,8 @@ class JobQueue:
                               "queued", len(ids), "Ожидает указанного времени" if scheduled else "В очереди"))
             self.con.execute("UPDATE call_processing_jobs SET fast=?,skip_processed=? WHERE id=?",
                              (int(fast), int(skip_processed), jid))
+            if batch:
+                self.con.execute("INSERT INTO call_api_batches(job,phase) VALUES (?,'prepare')", (jid,))
             if feedback is not None:
                 from . import call_recheck
                 call_recheck.enqueue(self.con, jid, ids[0], feedback, author, now)
@@ -155,7 +165,14 @@ class JobQueue:
             if row["status"] in TERMINAL:
                 return row
             active = self.active.get(jid)
-            if active:
+            if row.get("batch_phase"):
+                self.con.execute("UPDATE call_api_batches SET cancel_requested=1 WHERE job=?", (jid,))
+                if active:
+                    active[0].set()
+                    self.update(jid, status="cancelling", message="Отмена пакета")
+                else:
+                    self.update(jid, status="queued", run_at=timestamp(), message="Отмена пакета")
+            elif active:
                 active[0].set()
                 self.update(jid, status="cancelling", message="Отмена: текущий звонок завершится, следующие не начнутся")
             else:
@@ -203,12 +220,14 @@ class JobQueue:
                                     "ORDER BY run_at,created,rowid LIMIT ?", (due, slots)).fetchall()
             for row in rows:
                 job, event = dict(row), threading.Event()
-                self.update(job["id"], status="running", started=timestamp(), message="Начинаем обработку")
+                if job["id"] in self.active:
+                    continue
+                self.update(job["id"], status="running", started=job["started"] or timestamp(), message="Начинаем обработку")
                 worker = threading.Thread(target=self.work, args=(job, event), daemon=True)
                 self.active[job["id"]] = (event, worker)
                 worker.start()
 
-    def process_call(self, rid, force, cancel):
+    def prepare_call(self, rid, force, cancel):
         with db_lock():
             plan = call_analysis.todo(self.con, [rid], accept_old=getattr(self.current, "skip_processed", False))
             if not force and rid not in plan:
@@ -238,6 +257,15 @@ class JobQueue:
             return "failed"
         if cancel.is_set():
             return "cancelled"
+        return row
+
+    def process_call(self, rid, force, cancel):
+        if not force and call_batch.reserved(self.con,rid,self.current.job_id):
+            self.current.error = "Звонок уже передан на пакетный разбор."
+            return "skipped"
+        row = self.prepare_call(rid,force,cancel)
+        if isinstance(row,str):
+            return row
         titles = {e["login"]: e.get("title") for e in self.config.get("employees", [])}
         from . import call_recheck
         with db_lock():
@@ -259,10 +287,15 @@ class JobQueue:
         jid, done, failed, skipped = job["id"], 0, 0, 0
         state, message = "completed", "Готово"
         errors = []
+        is_batch = False
         try:
             self.current.config = {**self.config, "codex_fast": bool(job.get("fast", 0))}
             self.current.skip_processed = bool(job.get("skip_processed", 0))
             self.current.model, self.current.effort, self.current.job_id = job["model"], job["effort"], jid
+            is_batch = call_batch.exists(self.con, jid)
+            if is_batch:
+                call_batch.work(self, job, cancel)
+                return
             for index, rid in enumerate(json.loads(job["ids"]), 1):
                 if cancel.is_set():
                     break
@@ -295,19 +328,24 @@ class JobQueue:
             if cancel.is_set():
                 state, message = "cancelled", "Отменено; результаты завершённых звонков сохранены"
         except Exception as exc:
-            state, message = "failed", f"Ошибка: {type(exc).__name__}: {exc}"[:1000]
+            if is_batch:
+                self.update(jid,status="failed",message=f"Ошибка пакетной обработки ({type(exc).__name__})",
+                            current=None,finished=timestamp())
+            else:
+                state, message = "failed", f"Ошибка: {type(exc).__name__}: {exc}"[:1000]
         finally:
             with db_lock():
-                # Cancel may arrive after the last loop check but before final state is saved.
-                if cancel.is_set():
-                    state, message = "cancelled", "Отменено; результаты завершённых звонков сохранены"
-                elif state == "completed" and failed:
-                    state = "completed_with_errors" if done or skipped else "failed"
-                    message = f"Обработано {done}, ошибок {failed}"
-                self.update(jid, status=state, message=message, current=None, finished=timestamp())
-                self.con.execute("UPDATE call_feedback_rechecks SET status=?,error=?,finished=? WHERE id=? AND status IN ('queued','running')",
-                                 (state, message, timestamp(), jid))
-                self.con.commit()
+                if not is_batch:
+                    # Cancel may arrive after the last loop check but before final state is saved.
+                    if cancel.is_set():
+                        state, message = "cancelled", "Отменено; результаты завершённых звонков сохранены"
+                    elif state == "completed" and failed:
+                        state = "completed_with_errors" if done or skipped else "failed"
+                        message = f"Обработано {done}, ошибок {failed}"
+                    self.update(jid, status=state, message=message, current=None, finished=timestamp())
+                    self.con.execute("UPDATE call_feedback_rechecks SET status=?,error=?,finished=? WHERE id=? AND status IN ('queued','running')",
+                                     (state, message, timestamp(), jid))
+                    self.con.commit()
                 self.active.pop(jid, None)
                 if not self.active:
                     self.call_locks.clear()

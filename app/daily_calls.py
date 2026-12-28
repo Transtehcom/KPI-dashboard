@@ -5,7 +5,7 @@ import json
 import os
 import time
 
-from . import call_analysis, call_records
+from . import call_analysis, call_api, call_records
 from .call_jobs import JobQueue, TERMINAL
 from .common import db_lock
 
@@ -27,6 +27,10 @@ def get_settings(con):
     result.pop('id', None)
     result['enabled'], result['fast'] = bool(result['enabled']), bool(result['fast'])
     return {**result, 'time': '17:30', 'timezone': 'UTC+05:00'}
+
+
+def admin_settings(con,config):
+    return {**get_settings(con), "batch":call_api.client_for(config) is not None}
 
 
 def set_settings(con, values, author):
@@ -106,8 +110,10 @@ def enqueue(con, config, now=None, dry_run=False, selection=None, scheduled_revi
                 result['already_processed'] = len(ready) - len(pending)
                 result['pending'] = len(pending)
                 if pending and not dry_run:
+                    # The external producer may have a different Windows profile. Only the server opens the key.
+                    batch = scheduled_revision is not None and config.get("mode")=="live" and not config.get("test_snapshot")
                     result['job'] = queue.create(pending, model=selection['model'], effort=selection['effort'],
-                                                 fast=selection['fast'], author=author)
+                                                 fast=selection['fast'], author=author, batch=batch)
             con.commit()
         except Exception:
             con.rollback()
@@ -125,6 +131,10 @@ def wait_for_jobs(con, config, result, now=None, selection=None, scheduled_revis
             if progress != previous:
                 print(json.dumps(job, ensure_ascii=False), flush=True)
                 previous = progress
+            if job.get('batch_pending') and job['status']=='queued':
+                # The dashboard persists the remote job and polls it without keeping a Codex turn open.
+                print("Пакет ожидает результата. Дальше задание выполняет сервер дашборда.",flush=True)
+                return 0
             if job['status'] in TERMINAL:
                 break
             time.sleep(3)

@@ -387,16 +387,26 @@ def roles_of(turns, n):
     return "".join(roles)
 
 
-def analyze_masked(segments, meta, config, crm_names=(), model=MODEL, effort=EFFORT):
-    """Разобрать расшифровку: (результат с метками вместо персональных данных, роли по предложениям, таблица замен,
-    сведения о вызове, текст для Codex)."""
+def masked_prompt(segments, meta, crm_names=()):
+    """The CLI and Batch API receive the same masked text and never the replacement dictionary."""
     numbered = sentences(segments)
     ps = Pseudonymizer(crm_names, canonical_crm=meta.get("client_kind") == "COMPANY")
     prompt = build_prompt(meta, [(t, ps.mask(s)) for t, s in numbered])
+    return prompt, len(numbered), ps.mapping
+
+
+def metadata(r, titles):
+    return {"direction": r["direction"], "duration": r["duration"], "position": titles.get(r["emp"]),
+            "client_kind": str(dict(r).get("client_ref") or "").split(":", 1)[0]}
+
+
+def analyze_masked(segments, meta, config, crm_names=(), model=MODEL, effort=EFFORT):
+    """Разобрать расшифровку с теми же правилами обезличивания, что и пакетный запрос."""
+    prompt, count, mapping = masked_prompt(segments, meta, crm_names)
     call = run_codex(prompt, config, model=model, effort=effort)
     res = call.pop("result")
-    roles = roles_of(res.pop("turns", None), len(numbered))
-    return res, roles, ps.mapping, call, prompt
+    roles = roles_of(res.pop("turns", None), count)
+    return res, roles, mapping, call, prompt
 
 
 def analyze(segments, meta, config, crm_names=()):
@@ -494,9 +504,7 @@ def analyze_row(con, config, r, titles, log=print, model=MODEL, effort=EFFORT):
     t = time.time()
     try:
         res, roles, mapping, call, _ = analyze_masked(
-            segs, {"direction": r["direction"], "duration": r["duration"], "position": titles.get(r["emp"]),
-                   "client_kind": str(dict(r).get("client_ref") or "").split(":", 1)[0]},
-            config, [r["client"] or ""], model, effort)
+            segs, metadata(r, titles), config, [r["client"] or ""], model, effort)
     except Exception as e:  # noqa
         if LIMIT_RE.search(str(e)):
             log(f"Разбор звонков: лимит Codex ({str(e)[:120]})")

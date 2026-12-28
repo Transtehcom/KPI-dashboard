@@ -89,6 +89,15 @@ CREATE TABLE IF NOT EXISTS call_processing_jobs (
  total INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,
  skipped INTEGER NOT NULL DEFAULT 0, current TEXT, message TEXT);
 CREATE INDEX IF NOT EXISTS ix_call_jobs_due ON call_processing_jobs(status,run_at);
+-- Only the existing weekday job can opt into API processing. No key or transcript here.
+CREATE TABLE IF NOT EXISTS call_api_batches (
+ job TEXT PRIMARY KEY, phase TEXT NOT NULL, input_id TEXT, remote_id TEXT,
+ sent_at TEXT, checked_at TEXT, retries INTEGER NOT NULL DEFAULT 0,
+ cancel_requested INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS call_batch_items (
+ job TEXT NOT NULL, record TEXT NOT NULL, custom_id TEXT UNIQUE, digest TEXT,
+ status TEXT NOT NULL, error TEXT, PRIMARY KEY(job,record));
+CREATE INDEX IF NOT EXISTS ix_call_batch_pending ON call_batch_items(record,status);
 CREATE TABLE IF NOT EXISTS call_auto_settings (
  id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL,
  model TEXT NOT NULL, effort TEXT NOT NULL, fast INTEGER NOT NULL, period TEXT NOT NULL,
