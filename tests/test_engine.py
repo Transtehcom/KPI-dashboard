@@ -316,6 +316,19 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(comp["target"], 15 * wd)
         self.assertLess(comp["target"], 320)
 
+    def test_pm_december_bonus_swaps_only_for_december_2026(self):
+        codes = ["conversion_sales", "gross_profit", "qualified_leads", "operational_activity", "receivables_overdue"]
+        normal = [3000, 3000, 1000, 1000, 2000]
+        for month, amounts in (("2026-11", normal), ("2026-12", [1000, 1000, 3000, 3000, 2000]), ("2027-01", normal)):
+            with self.subTest(month=month):
+                result = self.engine.compute("pm", month)
+                self.assertEqual([x["code"] for x in result["items"]], codes)
+                self.assertEqual([x["amount"] for x in result["items"]], amounts)
+                self.assertEqual(sum(x["amount"] for x in result["items"]), 10000)
+                self.assertEqual(result["kpi_bonus"], 10000)
+                group = next(g for g in self.engine.overview(month)["groups"] if g["position"] == "pm")
+                self.assertEqual([round(x["weight"] * 10000) for x in group["columns"]], amounts)
+
     def test_pm_december_kp_plan_and_pace_change_without_reducing_calls(self):
         insert(self.con, "kp", [{"id": f"k{i}", "emp": "pm", "dt": "2026-12-10"} for i in range(66)])
         with mock.patch("app.engine.today", return_value=dt.date(2026, 12, 15)):
