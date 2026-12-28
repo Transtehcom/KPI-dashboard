@@ -133,30 +133,46 @@ def positive_id(value):
     return found[1] if found else None
 
 
-def has_inn(value):
+def has_inn(value, *, allow_nine=False):
     num=re.sub(r'\s','',str(value or ''))
-    return num if re.fullmatch(r'(?:\d{10}|\d{12})',num) and int(num)>0 else None
+    lengths=(9,10,12) if allow_nine else (10,12)
+    return num if len(num) in lengths and num.isascii() and num.isdecimal() and int(num)>0 else None
 
 
-def company_audit(companies,requisites,region,source,*,client_types):
+_COUNTRY_FIELDS=("REG_ADDRESS_COUNTRY_CODE","REG_ADDRESS_COUNTRY","ADDRESS_COUNTRY_CODE","ADDRESS_COUNTRY")
+_UZ={"узбекистан","республика узбекистан","uz","uzb","860","uzbekistan","republic of uzbekistan"}
+_RU={"россия","российская федерация","рф","ru","rus","643","russia","russian federation"}
+
+
+def _allow_nine_digits(company,region,labels):
+    # The portal stores enumeration IDs. Resolve their display labels before matching.
+    countries={norm(company.get(k)) for k in _COUNTRY_FIELDS}
+    raw=company.get(region)
+    regions={re.sub(r"^\d+\s*[-–—]\s*","",norm(labels.get(str(v),v)))
+             for v in (raw if isinstance(raw,(list,tuple)) else [raw])}
+    if countries & _RU or regions & _RU:
+        return False
+    return bool((countries | regions) & _UZ or regions & {"снг","cis"})
+
+
+def company_audit(companies,requisites,region,source,*,client_types,region_labels=None):
     """Retain all company facts for leads. Only client cards participate in KPI 4."""
-    inns=collections.defaultdict(set)
+    by_company=collections.defaultdict(list)
     for row in requisites:
-        if str(row.get("ENTITY_TYPE_ID"))!="4":
-            continue
-        inn=has_inn(row.get('RQ_INN'))
-        if inn:
-            inns[str(row["ENTITY_ID"])].add(inn)
+        if str(row.get("ENTITY_TYPE_ID"))=="4":
+            by_company[str(row["ENTITY_ID"])].append(row.get('RQ_INN'))
     similar=collections.defaultdict(set)
     result={}
     for c in companies:
         ident=str(c['ID'])
+        allow_nine=_allow_nine_digits(c,region,region_labels or {})
+        inns={num for raw in by_company[ident] if (num:=has_inn(raw, allow_nine=allow_nine))}
         name=norm(c.get('TITLE'))
         if name:
-            for inn in inns[ident]:
+            for inn in inns:
                 similar[inn,name].add(ident)
         branch=bool(re.search(r'\bфилиал\b',name.replace('_',' ')))
-        result[ident]=dict(created=Bitrix24.ekb(c.get("DATE_CREATE")),inn=bool(inns[ident]),
+        result[ident]=dict(created=Bitrix24.ekb(c.get("DATE_CREATE")),inn=bool(inns),
                 name=bool(name),industry=filled(c.get('INDUSTRY')),region=filled(c.get(region)),
                 company_type=filled(c.get('COMPANY_TYPE')),source=filled(c.get(source)),
                 client=str(c.get("COMPANY_TYPE") or "").strip() in client_types,
@@ -200,11 +216,12 @@ def client_type_ids(reader):
 def company_snapshot(a):
     fields=a.call("crm.company.fields")["result"]
     region,source=code(fields,'Регион'),code(fields,'Источник')
+    labels={str(item["ID"]):item.get("VALUE") for item in fields[region].get("items") or [] if "ID" in item}
     companies=a.listing('crm.company.list',{'select':['ID','TITLE','DATE_CREATE','INDUSTRY',
-        'COMPANY_TYPE','WEB',region,source]})
+        'COMPANY_TYPE','WEB',region,source,*_COUNTRY_FIELDS]})
     requisites=a.listing('crm.requisite.list',{'filter':{'ENTITY_TYPE_ID':4},
                         'select':['ID','ENTITY_TYPE_ID','ENTITY_ID','RQ_INN']})
-    return company_audit(companies,requisites,region,source,client_types=client_type_ids(a))
+    return company_audit(companies,requisites,region,source,client_types=client_type_ids(a),region_labels=labels)
 
 def comment_flags(texts):
     """No client text leaves the reader. These signals never imply managerial approval."""

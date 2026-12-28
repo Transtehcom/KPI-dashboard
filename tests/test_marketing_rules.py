@@ -66,6 +66,51 @@ class MarketingRules(unittest.TestCase):
                       tasks=dict(rows=[],parents=[]),current=dict(stamp=self.stamp,pending=pending))
         return marketing_kpi.build(self.db,self.cfg,self.author,"2026-12",evidence,self.people)
 
+    def test_nine_digit_inn_for_uzbekistan_and_cis_in_leads_and_company_audit(self):
+        companies=[
+            company(1,"Проект, АО",R="100 - СНГ",inn="123 456 789"),
+            company(2,"Завод, ООО",REG_ADDRESS_COUNTRY_CODE="UZ",inn="123456788"),
+            company(3,"Сервис, ООО",ADDRESS_COUNTRY="Республика Узбекистан",inn="012345678"),
+            company(4,"Машзавод, АО",R="Узбекистан",inn="123456787")]
+        leads=[lead(1,1,["Новые"]),lead(2,2,["Инвестиции"]),
+               dict(lead(3,1,["Инвестиции"]),excluded=True,status="Не целевой")]
+        data=self.calculate(companies,leads)["items"]
+        self.assertEqual(data["marketing_companies"]["rows"][0]["strict"],"review")
+        self.assertEqual([x["strict"] for x in data["marketing_investments"]["rows"]],["review","non_target"])
+        self.assertEqual(data["marketing_crm"]["issues"],[])
+        self.assertNotIn("123456789",str(data))
+
+    def test_nine_digit_inn_requires_region_or_country_and_never_relaxes_russian_checks(self):
+        cases=[
+            ({},False),({"R":"СНГ"},True),({"R":"100 – снг"},True),({"R":"не СНГ"},False),
+            ({"R":"100 - СНГ","REG_ADDRESS_COUNTRY_CODE":"RU"},False),
+            ({"R":"СНГ","ADDRESS_COUNTRY":"Российская Федерация"},False),
+            ({"R":"Россия","REG_ADDRESS_COUNTRY":"Россия"},False),
+            ({"R":"Россия","inn":"1234567890"},True),({"R":"Пермь","inn":"123456789012"},True),
+            ({"R":"СНГ","inn":"000000000"},False),({"R":"Узбекистан","inn":"01234567"},False),
+            ({"R":"СНГ","inn":"12345678901"},False),({"R":"СНГ","inn":"12345678а"},False)]
+        for attrs,ok in cases:
+            with self.subTest(attrs=attrs):
+                rec=company(7,"Тест, ООО",**{"inn":"123456789",**attrs})
+                data=self.calculate([rec])["items"]["marketing_crm"]
+                self.assertEqual(not data["issues"],ok)
+
+    def test_cis_enum_is_resolved_by_label_and_duplicate_detection_is_preserved(self):
+        class Portal(CompanyReader):
+            def call(self,method):
+                fields=super().call(method)
+                fields["result"]["R"].update(type="enumeration",items=[
+                    {"ID":"89","VALUE":"100 - СНГ"},{"ID":"100","VALUE":"Пермский край"}])
+                return fields
+        source=Portal([company(i,"Фирма, ООО",R=v,inn="123456789")
+                       for i,v in enumerate(["89",89,"100"],1)],self.labels)
+        rows,audit,groups=marketing_source.company_snapshot(source)
+        self.assertTrue(rows["1"]["inn"])
+        self.assertTrue(rows["2"]["inn"])
+        self.assertFalse(rows["3"]["inn"])
+        self.assertEqual(audit["missing"]["inn"],1)
+        self.assertEqual(groups,[("1","2")])
+
     def test_only_selected_author_and_tags_are_counted_no_double_credit(self):
         companies=[company(i,"Фирма "+str(i)+", ООО") for i in range(1,6)]
         leads=[lead(1,1,[]),lead(2,1,["Стартапы"]),lead(3,2,["БПЛА","Инвестиции"]),
