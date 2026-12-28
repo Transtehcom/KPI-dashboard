@@ -140,6 +140,29 @@ class LocalServer(unittest.TestCase):
         self.invoke("/api/logout",{},manager)
         self.invoke(path,cookie=manager,expected=401)
 
+    def test_journal_is_private_read_only_and_bounded(self):
+        admin=self.sign_in("boss")
+        user=self.sign_in("peer")
+        path="/api/sync?journal=1"
+        self.invoke(path,expected=401)
+        self.invoke(path,cookie=user,expected=403)
+        with closing(sqlite3.connect(self.root/"dashboard.sqlite")) as db,db:
+            db.executemany("INSERT INTO sync_log(started,finished,status,message) VALUES (?,?,?,?)",[
+                (str(n),str(n+1),"ok" if n==21 else "error",
+                 "Ошибка https://example.test/rest/12/private-link key token=private-key") for n in range(22)])
+        headers,body=self.invoke(path,cookie=admin)
+        self.assertEqual(headers["x-ttk-engine"],"rust")
+        self.assertEqual(len(body["history"]),20)
+        self.assertEqual(body["current_log"],"")
+        self.assertEqual(body["history"][0]["started"],"21")
+        self.assertEqual(body["history"][0],body["last_sync"])
+        self.assertNotIn("private-",str(body))
+        for actor in (admin,user):
+            data=self.invoke("/api/sync",cookie=actor)[1]
+            self.assertNotIn("history",data)
+            self.assertNotIn("private-",str(data))
+        self.invoke("/api/sync",{},admin,expected=409)
+
     def test_native_reports_and_exports(self):
         admin=self.sign_in("boss")
         user=self.sign_in("peer")

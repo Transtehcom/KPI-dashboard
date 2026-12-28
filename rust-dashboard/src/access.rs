@@ -146,7 +146,7 @@ impl Access {
     pub fn respond(&mut self, view: &View<'_>, token: &str) -> Option<Reply> {
         let result = match (view.method, view.path) {
             ("GET" | "POST", "/api/bootstrap") => bootstrap::build(view).map(|data| (200, data)),
-            ("GET", "/api/sync") => bootstrap::sync_progress(view).map(|data| (200, data)),
+            ("GET", "/api/sync") => bootstrap::sync_progress(view),
             (_, "/api/presence") => self.heartbeat(view, token),
             ("GET", "/api/staff") if staff::available(view) => {
                 self.staff(view).map(|data| (200, data))

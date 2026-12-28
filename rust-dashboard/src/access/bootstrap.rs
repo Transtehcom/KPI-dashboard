@@ -147,31 +147,49 @@ pub(crate) fn hr_login(cfg: &Value) -> Option<&str> {
     }
 }
 
-fn last_sync(db: &Connection, admin: bool) -> Checked<Option<Value>> {
-    Ok(db
-        .query_row(
-            "SELECT id,started,finished,status,message FROM sync_log ORDER BY id DESC LIMIT 1",
-            [],
-            |row| {
-                let mut item = json!({"id":row.get::<_,i64>(0)?,
+// Keep the journal format and the masking rules aligned with app/sync.py.
+fn recent_syncs(db: &Connection, admin: bool, limit: i64) -> Checked<Vec<Value>> {
+    use std::sync::LazyLock;
+    static PRIVATE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r#"(?i)https?://[^\s<>"']+|/rest/\d+/[^\s<>"']+|Bearer\s+\S+|\b(?:access_token|refresh_token|token|password|passwd|secret|client_secret|api[_-]?key|пароль)\s*[:=]\s*\S+"#
+    ).expect("sync log masking pattern")
+    });
+    let mut stmt = db.prepare(
+        "SELECT id,started,finished,status,message FROM sync_log ORDER BY id DESC LIMIT ?",
+    )?;
+    let records = stmt.query_map([limit], |row| {
+        let mut item = json!({"id":row.get::<_,i64>(0)?,
             "started":row.get::<_,Option<String>>(1)?,"finished":row.get::<_,Option<String>>(2)?,
             "status":row.get::<_,Option<String>>(3)?});
-                if admin {
-                    item["message"] = row.get::<_, Option<String>>(4)?.into();
-                }
-                Ok(item)
-            },
-        )
-        .optional()?)
+        if admin {
+            let text = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+            item["message"] = PRIVATE.replace_all(&text, "[СКРЫТО]").into_owned().into();
+        }
+        Ok(item)
+    })?;
+    Ok(records.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-pub(super) fn sync_progress(view: &View<'_>) -> Checked<Value> {
+pub(super) fn sync_progress(view: &View<'_>) -> Checked<(u16, Value)> {
     let admin = manager(view.me);
-    let mut result = json!({"started":null,"running":false,"last_sync":last_sync(view.db,admin)?});
+    let journal = view.q.get("journal").is_some_and(|q| q == "1");
+    if journal && !admin {
+        return Ok((
+            403,
+            json!({"error":"Журнал доступен только администратору."}),
+        ));
+    }
+    let history = recent_syncs(view.db, admin, if journal { 20 } else { 1 })?;
+    let mut result = json!({"started":null,"running":false,"last_sync":history.first()});
     if admin {
         result["step"] = "".into();
     }
-    Ok(result)
+    if journal {
+        result["current_log"] = "".into();
+        result["history"] = history.into();
+    }
+    Ok((200, result))
 }
 
 fn mailbox(view: &View<'_>) -> Checked<bool> {
@@ -260,7 +278,7 @@ pub(super) fn build(view: &View<'_>) -> Checked<Value> {
         "department_kpi":department_kpi,"metric_kinds":metrics,"marketing_funnel":marketing_funnel,
         "hr_login":if admin {hr_login(cfg)} else {None}, "visible_sections":sections,
         "mode":cfg["mode"].as_str().unwrap_or("demo"), "payout_mode":rules["payout"]["mode"].as_str().unwrap_or("binary"),
-        "criteria_titles":cfg["criteria_titles"],"last_sync":last_sync(db,admin)?,
+        "criteria_titles":cfg["criteria_titles"],"last_sync":recent_syncs(db,admin,1)?.first(),
         "sync_running":cfg["sync_running"]==true,"operations_enabled":cfg["operations"]["enabled"]==true
     });
     if let (Value::Object(result), Value::Object(fields)) = (&mut response, details) {
