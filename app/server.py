@@ -247,8 +247,10 @@ class App:
 
     def last_sync(self, is_mgr):
         last = sync.last_sync(self.con)
-        if is_mgr or not last:
+        if not last:
             return last
+        if is_mgr:
+            return dict(last, message=sync.display_message(last["message"]))
         return {key: last[key] for key in ("id", "started", "finished", "status")}
 
     def bootstrap(self, me):
@@ -1868,9 +1870,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/sync" and method == "POST":
                 return JsonResponse(sync.start_background(app.con, app.config))
             if path == "/api/sync":  # ход синхронизации; когда закончилась — итог последней
+                journal = q.get("journal") == "1"
                 with app.lock:
-                    last = app.last_sync(is_mgr)
-                progress = sync.progress()
+                    if journal:
+                        current = app.session_user(self.token())
+                        if not current or current.get("role") != "manager":
+                            return JsonResponse({"error":"Журнал доступен только администратору."},403)
+                        history = sync.history(app.con)
+                        last = history[0] if history else None
+                    else:
+                        last = app.last_sync(is_mgr)
+                    progress = sync.progress(journal=journal)
+                if journal:
+                    progress["history"] = history
                 if not is_mgr:
                     progress.pop("step", None)
                 return JsonResponse({**progress, "last_sync": last})

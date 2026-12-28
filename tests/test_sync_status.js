@@ -2,13 +2,20 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const html=fs.readFileSync('web/index.html','utf8');
-const badgeContext={state:{boot:{last_sync:{status:'ok',finished:'2026-11-13T14:52:00',message:'Обновлено'}}},
+const badgeContext={PREVIEW:null,state:{boot:{mode:'live',me:{role:'manager'},last_sync:{status:'ok',finished:'2026-11-13T14:52:00',message:'Обновлено'}}},
   esc:String,fmtCell:()=> '13-11-2026 14:52'};
 vm.runInNewContext(html.slice(html.indexOf('  function syncInfo()'),html.indexOf('  // синхронизация идёт')),badgeContext);
 const badge=badgeContext.syncInfo();
 assert.ok(badge.includes('class="dot ok"'));
 assert.equal(badge.replace(/<[^>]*>/g,''),'13-11-2026 14:52','sync badge displays only the date and time');
-assert.ok(badge.includes('title="Обновлено"'),'sync details remain available on hover');
+assert.match(badge,/<button[^>]+aria-haspopup="dialog"/);
+assert.match(badge,/Открыть журнал обновлений/);
+assert.ok(!badge.includes('title="Обновлено"'),'long logs never go into the native tooltip');
+badgeContext.state.boot.last_sync = null;
+assert.match(badgeContext.syncInfo(),/<button/);
+badgeContext.state.boot.me.role = 'employee';
+assert.doesNotMatch(badgeContext.syncInfo(),/<button/);
+assert.match(html,/src="\/assets\/sync-journal\.js/);
 const start=html.indexOf('  let syncTimer = null;');
 const source=html.slice(start,html.indexOf('  function renderShell()',start));
 function fixture(){
@@ -60,6 +67,14 @@ function fixture(){
   active.setStatus({running:true,step:'1С: supplier_orders'});
   await active.tick();assert.equal(active.button.title,'1С: supplier_orders');
   assert.equal(active.timers[0].ms,3000);
+  const open=fixture(),updates=[];
+  open.context.DashboardSyncJournal={isOpen:()=>true,update:s=>updates.push(s)};
+  open.context.api=async path=>{open.calls.push(path);return {running:true,step:"ЗУП",current_log:"Подготовка\\nЗУП",history:[]}};
+  open.context.watchSync();
+  await open.tick();
+  assert.deepEqual(open.calls,["/api/sync?journal=1"]);
+  assert.equal(updates[0].step,"ЗУП");
+  assert.equal(open.loaded(),0);
   const stale=fixture();let finish;
   stale.context.api=()=>new Promise(resolve=>finish=resolve);
   stale.context.watchSync();const oldTick=stale.tick();

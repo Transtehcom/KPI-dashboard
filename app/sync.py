@@ -1,5 +1,6 @@
 """Синхронизация: демо-данные или выгрузка из Битрикс24 и 1С."""
 import datetime as dt
+import re
 import threading
 import traceback
 from functools import lru_cache
@@ -20,14 +21,40 @@ B24_DATE_FIELDS = {"activities": "dt", "kp_letters": "dt", "tenders": None, "dea
 _running = threading.Lock()
 # ход текущей синхронизации: когда началась и какой шаг выполняется (для кнопки «Обновить данные»)
 _progress = {"started": None, "step": ""}
+_progress_lock = threading.Lock()
+_in_progress = []
+
+# The database keeps the original diagnostic for the scheduler. Web clients get
+# only the diagnostic text, without webhook URLs and authorization parameters.
+_PRIVATE = re.compile(
+    r"https?://[^\s<>\"']+|/rest/\d+/[^\s<>\"']+|Bearer\s+\S+|"
+    r"\b(?:access_token|refresh_token|token|password|passwd|secret|client_secret|api[_-]?key|пароль)\s*[:=]\s*\S+",
+    re.IGNORECASE,
+)
+
+
+def display_message(text):
+    return _PRIVATE.sub("[СКРЫТО]", text or "")
+
+
+def history(con):
+    rows = con.execute("SELECT id,started,finished,status,message FROM sync_log ORDER BY id DESC LIMIT 20")
+    return [dict(row, message=display_message(row["message"])) for row in rows]
 
 
 def is_running():
     return _running.locked()
 
 
-def progress():
-    return dict(_progress, running=is_running())
+def progress(*, journal=False):
+    with _progress_lock:
+        state = dict(_progress, running=is_running())
+        if journal:
+            state["current_log"] = "\n".join(_in_progress) if state["running"] else ""
+    state["step"] = display_message(state["step"])
+    if journal:
+        state["current_log"] = display_message(state["current_log"])
+    return state
 
 
 def start_background(con, config):
@@ -45,17 +72,23 @@ def run(con, config, force_demo=False):
         return _run_once(con, config, force_demo)
     finally:
         # A failed log write must not leave the hourly scheduler permanently busy.
-        _running.release()
+        with _progress_lock:
+            _in_progress.clear()
+            _running.release()
 
 
 def _run_once(con, config, force_demo):
     started = dt.datetime.now().isoformat(timespec="seconds")
-    _progress.update(started=started, step="Подготовка")
+    with _progress_lock:
+        _progress.update(started=started, step="Подготовка")
+        _in_progress[:] = ["Подготовка"]
 
     class Log(list):  # журнал синхронизации; последняя строка — текущий шаг
         def append(self, line):
             super().append(line)
-            _progress["step"] = line
+            with _progress_lock:
+                _progress["step"] = line
+                _in_progress.append(line)
 
     log = Log()
     status = "ok"
@@ -367,7 +400,8 @@ def _run_once(con, config, force_demo):
                         log.append(f"Ошибка записи в базу, данные не изменены: {e}")
                         traceback.print_exc()
                     else:
-                        log += [f"{src} → {table}: {len(rows)}" for src, table, rows, _ in writes]
+                        for src, table, rows, _ in writes:
+                            log.append(f"{src} → {table}: {len(rows)}")
                         if b24 and any(table == "call_records" for _, table, _, _ in writes):
                             call_records.start_background(con, config)  # аудио — в фоне, после синхронизации
                         if b24 and any(table == "fact_records" for _, table, _, _ in writes):

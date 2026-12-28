@@ -1,0 +1,58 @@
+/* Same header footprint. Only administrators can open the technical journal. */
+button.sync { border:0; background:none; padding:6px 0; border-radius:5px; font-weight:500; text-decoration:underline dotted; text-underline-offset:4px; }
+.top > .ctrl button.sync:hover, .top > .ctrl button.sync:focus-visible { color:var(--accent); background:var(--surface-2); }
+.payment-confirm.sync-journal { width:min(820px,calc(100vw - 24px)); max-height:88vh; max-height:88dvh; padding:0; font-size:13px; overflow:auto; }
+.sync-journal[open] { display:flex; flex-direction:column; }
+.sync-journal [hidden] { display:none!important; }
+.sync-journal > * { flex:none; margin-inline:22px; min-width:0; }
+.sync-journal .sj-title, .sj-pick, .sj-options, .sj-footer, .sj-headline { display:flex; align-items:center; gap:9px; }
+.sync-journal .sj-title { margin-block:17px 13px; justify-content:space-between; }
+.sj-title h2 { font:600 23px/1.2 var(--head); text-transform:uppercase; margin:0; letter-spacing:.02em; }
+.sj-close { border:0; background:var(--surface-2); color:var(--fg-2); border-radius:50%; width:32px; height:32px; line-height:1; font-size:23px; }
+.sj-close:hover { color:var(--accent); }
+.sj-live, .sj-alert { background:var(--info-soft); color:var(--info); padding:9px 12px; border-radius:var(--control-r); margin-bottom:12px; overflow-wrap:anywhere; }
+.sj-live { max-height:72px; overflow-y:auto; }
+.sj-alert { color:var(--bad); background:var(--bad-soft); }
+.sj-pick select, .sj-options input, .sj-options select { min-width:0; max-width:100%; height:36px; border:1px solid var(--line-strong); border-radius:var(--control-r); background:var(--surface); padding:6px 10px; font-size:13px; }
+.sj-pick select { flex:1; font-weight:600; }
+.sj-pick .btn { flex:none; }
+.sj-time, .sj-count { color:var(--fg-2); font-size:12px; }
+.sj-time { margin-top:7px; }
+.sync-journal .sj-options { flex-wrap:wrap; margin-block:16px 12px; }
+.sj-switch { display:flex; padding:3px; border-radius:var(--control-r); background:var(--surface-2); gap:2px; }
+.sj-switch button { background:transparent; color:var(--fg-2); padding:6px 10px; border:0; font-size:12px; font-weight:600; border-radius:6px; }
+.sj-switch button[aria-pressed=true] { color:var(--accent); background:var(--surface); box-shadow:var(--shadow); }
+#sj-source { flex:0 1 159px; }
+.sj-options input { flex:1 1 140px; }
+.sync-journal > .sj-list { flex:1 1 auto; min-height:95px; margin:0; padding:0 22px; overflow-y:auto; overscroll-behavior:contain; border-block:1px solid var(--line); list-style:none; user-select:text; }
+.sj-list li { display:grid; grid-template-columns:30px minmax(0,1fr); gap:8px; padding:10px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.sj-list li:last-child { border-bottom:0; }
+.sj-num { font:500 12px/1.55 var(--mono); color:var(--fg-3); text-align:end; padding-right:7px; }
+.sj-issue .sj-num { color:var(--bad); border-right:2px solid currentColor; }
+.sj-headline { flex-wrap:wrap; gap:5px 9px; }
+.sj-method, .sj-code { font:500 12px/1.5 var(--mono); padding:1px 6px; border-radius:5px; color:var(--teal-ink); background:var(--surface-2); }
+.sj-code { color:var(--bad); background:var(--bad-soft); }
+.sj-hint { margin:4px 0 0; color:var(--fg-2); }
+.sj-body summary { width:fit-content; color:var(--accent); font-size:12px; font-weight:600; cursor:pointer; margin-top:5px; }
+.sj-line, .sj-copy-text { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font:400 12px/1.6 var(--mono); }
+.sj-issue .sj-line { color:var(--bad); }
+.sj-issue pre.sj-line { color:var(--fg-2); padding:10px; margin-top:6px; border-radius:6px; background:var(--surface-2); }
+.sj-list li.sj-empty { display:block; text-align:center; color:var(--fg-2); padding:30px 0; }
+.sj-copy-text { width:100%; height:160px; color:var(--fg); background:var(--surface); }
+.sj-footer { justify-content:flex-end; padding:14px 0; flex-wrap:wrap; }
+.sj-count { margin-right:auto; }
+@media (max-width:620px) {
+  .sync-journal > * { margin-inline:13px; }
+  .sync-journal > .sj-list { padding-inline:12px; }
+  .sj-title h2 { font-size:20px; }
+  .sj-pick { flex-wrap:wrap; }
+  .sj-pick select { flex:1 0 100%; }
+  .sj-pick .btn { font-size:12px; height:30px; }
+  .sj-switch { width:100%; }
+  .sj-switch button { flex:1; padding-inline:3px; }
+  #sj-source, .sj-options input { flex:1 1 0; }
+  .sj-options { gap:6px; }
+  .sj-list li { grid-template-columns:24px minmax(0,1fr); }
+  .sj-footer .btn { padding-inline:9px; font-size:12px; }
+  .sj-count { flex-basis:100%; }
+}

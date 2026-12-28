@@ -63,6 +63,53 @@ class DashboardAccessTest(unittest.TestCase):
             self.assertEqual(self.get("sync")["step"], "internal")
             self.assertEqual(self.get("bootstrap")["last_sync"]["message"], "internal")
 
+    def test_journal_only_for_administrators_and_not_returned_to_passive_polling(self):
+        for i in range(24):
+            self.app.con.execute("INSERT INTO sync_log(started,finished,status,message) VALUES (?,?,?,?)",
+                                 (str(i),str(i+1),"ok" if i==23 else "error",f"step {i}"))
+        self.app.con.commit()
+        def journal():
+            return self.handler.api_response("GET","/api/sync",{"journal":"1"})
+        self.assertEqual(journal().code,403)
+        self.handler.headers.replace_header("Cookie","kpi_session="+self.app.new_session("boss"))
+        self.assertNotIn("history",self.get("sync"))
+        self.assertNotIn("current_log",self.get("sync"))
+        with patch("app.sync.start_background",side_effect=AssertionError("unexpected refresh")):
+            reply=journal()
+            self.assertEqual(reply.code,200)
+            result=reply.data
+            self.assertEqual([x["id"] for x in result["history"]],list(range(24,4,-1)))
+            self.assertEqual(result["last_sync"],result["history"][0])
+            self.assertEqual(result["history"][1]["message"],"step 22")
+            self.assertEqual(result["current_log"],"")
+        self.handler.headers=HTTPMessage()
+        self.assertEqual(journal().code,401)
+
+    def test_journal_protects_access_links_and_tracks_only_the_current_run(self):
+        self.handler.headers.replace_header("Cookie","kpi_session="+self.app.new_session("boss"))
+        self.app.con.execute("INSERT INTO sync_log(started,finished,status,message) VALUES (1,2,'error',?)",
+            ("Ошибка Битрикс24: https://example.test/rest/123/private-path/lead\nToken=private-token",))
+        self.app.con.commit()
+        def journal():
+            return self.handler.api_response("GET","/api/sync",{"journal":"1"}).data
+        self.assertNotIn("private-",str(journal()))
+        self.assertNotIn("private-",str(self.get("bootstrap")))
+        self.assertNotIn("private-",str(self.get("sync")))
+        def generation(con,config):
+            current=journal()
+            self.assertTrue(current["running"])
+            self.assertEqual(current["step"],"Подготовка")
+            self.assertEqual(current["current_log"],"Подготовка")
+            self.assertEqual(current["history"][0]["id"],1)
+            return {"company":2}
+        with patch("app.sync.employees.apply"),patch("app.sync.demo.generate",side_effect=generation):
+            sync.run(self.app.con,self.app.config,force_demo=True)
+        result=journal()
+        self.assertFalse(result["running"])
+        self.assertEqual(result["current_log"],"")
+        self.assertIn("company 2",result["history"][0]["message"])
+        self.assertEqual(result["history"][1]["id"],1)
+
     def test_password_reset_revokes_only_target_sessions(self):
         second = self.app.new_session("one")
         other = self.app.new_session("two")
