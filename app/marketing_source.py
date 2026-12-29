@@ -172,9 +172,7 @@ def company_audit(companies,requisites,region,source,*,client_types,region_label
             for inn in inns:
                 similar[inn,name].add(ident)
         branch=bool(re.search(r'\bфилиал\b',name.replace('_',' ')))
-        origin=str(c.get("LEAD_ID") or "")
         result[ident]=dict(created=Bitrix24.ekb(c.get("DATE_CREATE")),inn=bool(inns),
-                origin_lead=origin if re.fullmatch(r"[1-9][0-9]*",origin) else None,
                 name=bool(name),industry=filled(c.get('INDUSTRY')),region=filled(c.get(region)),
                 company_type=filled(c.get('COMPANY_TYPE')),source=filled(c.get(source)),
                 client=str(c.get("COMPANY_TYPE") or "").strip() in client_types,
@@ -219,7 +217,7 @@ def company_snapshot(a):
     fields=a.call("crm.company.fields")["result"]
     region,source=code(fields,'Регион'),code(fields,'Источник')
     labels={str(item["ID"]):item.get("VALUE") for item in fields[region].get("items") or [] if "ID" in item}
-    companies=a.listing('crm.company.list',{'select':['ID','LEAD_ID','TITLE','DATE_CREATE','INDUSTRY',
+    companies=a.listing('crm.company.list',{'select':['ID','TITLE','DATE_CREATE','INDUSTRY',
         'COMPANY_TYPE','WEB',region,source,*_COUNTRY_FIELDS]})
     requisites=a.listing('crm.requisite.list',{'filter':{'ENTITY_TYPE_ID':4},
                         'select':['ID','ENTITY_TYPE_ID','ENTITY_ID','RQ_INN']})

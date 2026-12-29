@@ -31,19 +31,26 @@ class History(unittest.TestCase):
         m.save(self.db,self.who,{"2026-12":(recent,self.trial)},stamp or self.stamp,
                archive={"before":"2026-11","rows":old})
 
-    def test_confirmed_company_is_resolved_across_months_before_filters_and_respects_access(self):
-        old=self.rows(lead(10,semantic="S"))
-        recent=self.rows(lead(11,"2026-12-01T15:00:00",semantic="S",tags=["Другой"]))
+    def test_ambiguity_survives_filters_access_and_old_single_company_origin(self):
+        old=self.rows(lead(10,semantic="S",owner="13",title="Скрытый лид"))
+        recent=self.rows(lead(11,"2026-12-01T15:00:00",tags=["Другой"]))
+        old[0]["company_confirmed"]=True
         for row in old+recent:
-            row["check"]=[dict(id="85",company="88",lead=None,created="2026-12-02T10:00:00",owner="13",won=True)]
-        m.confirm_company_links(old+recent,{"88":{"origin_lead":"10"}})
+            row["check"]=[dict(id="85",company="88",lead=None,created="2026-12-02T10:00:00",owner="12",won=True)]
         self.store(old,recent)
         report=m.report(self.db,self.cfg)
-        self.assertEqual((report["steps"]["created"],report["won_leads"],report["unmatched"]),(1,1,0))
-        self.assertEqual([r["id"] for r in report["rows"] if r["deals"]],["10"])
-        for filters in (dict(start="2026-12-01"),dict(tag="Другой"),dict(people=self.team[:2])):
+        self.assertEqual((report["steps"]["created"],report["won_leads"],report["unmatched"]),(0,0,1))
+        self.assertEqual({r["id"] for r in report["rows"] if r["check"]},{"10","11"})
+        for filters in (dict(start="2026-12-01"),dict(tag="Другой"),dict(people=self.team[:2]),
+                        dict(managers=["12"]),dict(department="ОП")):
             report=m.report(self.db,self.cfg,**filters)
-            self.assertEqual((report["steps"]["created"],report["won_leads"],report["unmatched"]),(0,0,0))
+            self.assertEqual((report["steps"]["created"],report["won_leads"],report["unmatched"]),(0,0,1))
+            self.assertEqual([r["id"] for r in report["rows"]],["11"])
+            self.assertNotIn("Скрытый лид",json.dumps(report,ensure_ascii=False))
+        self.assertEqual(m.report(self.db,self.cfg,people=self.team[2:])["unmatched"],0)
+        self.cfg["marketing"]["funnel_excluded_ids"]=[13]
+        self.assertEqual(m.report(self.db,self.cfg)["created_leads"],1)
+        self.cfg["marketing"]["funnel_excluded_ids"]=[]
         # A newer direct link overrides a cached company match even when the archive refresh fails.
         recent[0]["deals"]=[dict(id="85",company="88",lead="11",created="2026-12-02T10:00:00",owner="13",won=False)]
         recent[0]["check"]=[]
@@ -51,6 +58,16 @@ class History(unittest.TestCase):
         report=m.report(self.db,self.cfg)
         self.assertEqual((report["created_leads"],report["won_leads"],report["unmatched"]),(1,0,0))
         self.assertEqual([r["id"] for r in report["rows"] if r["deals"]],["11"])
+        self.assertEqual(m.report(self.db,self.cfg,end="2026-11-30")["unmatched"],0)
+
+    def test_all_company_leads_count_even_if_only_one_snapshot_has_the_deal(self):
+        old=self.rows(lead(10,semantic="F"))
+        recent=self.rows(lead(11,"2026-12-01T15:00:00"))
+        recent[0]["check"]=[dict(id="85",company="88",lead=None,created="2026-12-02T10:00:00",owner="12",won=True)]
+        self.store(old,recent)
+        report=m.report(self.db,self.cfg)
+        self.assertEqual((report["created_leads"],report["unmatched"]),(0,1))
+        self.assertEqual({r["id"] for r in report["rows"] if r["check"]},{"10","11"})
 
     def test_newer_direct_assignment_wins_over_stale_direct_deal_in_archive(self):
         old=self.rows(lead(10))
@@ -241,7 +258,7 @@ class RefreshTests(unittest.TestCase):
         def evidence(cfg,who,first,until,ids,parents,departments):
             return dict(leads=dict(leads=[],stamp=until,uid=7),added=dict(connected={},linkdata={}),
                         tasks=dict(rows=[],parents=[]),current=dict(stamp=until,pending=[]),
-                        companies=dict(rows={"88":{"origin_lead":"41","client":False}},summary=dict(total=0)))
+                        companies=dict(rows={},summary=dict(total=0)))
         real=m.dt.datetime
         class Now(real):
             day_of_refresh=20

@@ -66,12 +66,10 @@ class MarketingRules(unittest.TestCase):
                       tasks=dict(rows=[],parents=[]),current=dict(stamp=self.stamp,pending=pending))
         return marketing_kpi.build(self.db,self.cfg,self.author,"2026-12",evidence,self.people)
 
-    def test_company_snapshot_reads_exact_origin_lead_without_changing_client_audit(self):
-        cards=[company(1,"Первая, ООО",LEAD_ID=10),company(2,"Вторая, ООО",LEAD_ID="CO_10"),
-               company(3,"Третья, ООО",LEAD_ID=None),company(4,"Четвёртая, ООО")]
-        rows,audit,_=marketing_source.company_snapshot(CompanyReader(cards,self.labels))
-        self.assertEqual([rows[str(i)].get("origin_lead") for i in range(1,5)],["10",None,None,None])
-        self.assertEqual(audit["total"],4)
+    def test_company_snapshot_does_not_store_one_origin_as_proof_of_a_deal(self):
+        rows,audit,_=marketing_source.company_snapshot(CompanyReader([company(1,"Первая, ООО",LEAD_ID=10)],self.labels))
+        self.assertNotIn("origin_lead",rows["1"])
+        self.assertEqual(audit["total"],1)
 
     def test_nine_digit_inn_for_uzbekistan_and_cis_in_leads_and_company_audit(self):
         companies=[

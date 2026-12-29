@@ -36,16 +36,27 @@ def sort_stage(move):
     return move["ts"], (int(number) if number.isdigit() else 0)
 
 
-def enrich(leads, uid, stages, touches, deals, names, stamp, assignments=None):
-    """Calculate each lead once. Meeting and TKP are independent observed milestones."""
+def cache_deals(rows, deals, stamp):
+    """Keep raw links for each cohort. Only the combined timeline can resolve ambiguity."""
     direct, candidates = defaultdict(dict), defaultdict(dict)
+    linked_ids=set()
     for d in deals:
         if d["created"]>stamp or not d["id"]:
             continue
         if d["lead"]:
+            linked_ids.add(d["id"])
             direct[str(d["lead"])][d["id"]] = d
         elif d["company"]:
             candidates[str(d["company"])][d["id"]] = d
+    for r in rows:
+        r.pop("company_confirmed",None)
+        r["deals"]=[d for d in direct.get(r["id"],{}).values() if d["created"]>=r["created"]]
+        r["check"]=[d for d in candidates.get(r["company"],{}).values()
+                    if d["id"] not in linked_ids and d["created"]>r["created"]]
+
+
+def enrich(leads, uid, stages, touches, deals, names, stamp, assignments=None):
+    """Calculate each lead once. Meeting and TKP are independent observed milestones."""
     out = {}
     for lead in leads:
         lid = str(lead["id"])
@@ -97,52 +108,38 @@ def enrich(leads, uid, stages, touches, deals, names, stamp, assignments=None):
                     right = right.replace(second=0)
                 exact = int((right-dt.datetime.fromisoformat(assigned["at"])).total_seconds())
         owner = str(lead["owner"])
-        account = lead.get("company")
-        linked = [x for x in direct[lid].values() if x["created"]>=lead["created"]]
-        check = [x for x in candidates.get(account,{}).values()
-                 if lead["semantic"]=="S" and x["created"]>=lead["created"]]
         out[lid] = dict(id=lid, title=lead.get("title") or "Лид №"+lid, tags=tags,
             created=lead["created"],owner=owner,manager=names.get(owner) or "Сотрудник Б24 №"+owner,
-            company=account, status=lead["status"],semantic=lead["semantic"],closed_at=closed_at,
+            company=lead.get("company"), status=lead["status"],semantic=lead["semantic"],closed_at=closed_at,
             distributed=distributed,taken=taken if first else None,meeting=meeting,request=request,
             assignment=assigned,first=first,seconds=elapsed,exact_seconds=exact,no_touch=bool(closed and not unknown and not first),
-            unknown_touch=bool(closed and unknown and not first), deals=linked, check=check)
+            unknown_touch=bool(closed and unknown and not first))
+    cache_deals(out.values(),deals,stamp)
     return list(out.values())
 
 
-def confirm_company_links(rows, companies):
-    """Cache only the match, never a different lead ID from the company card."""
-    for r in rows:
-        if r["check"]:
-            origin=companies.get(r["company"],{}).get("origin_lead")
-            r["company_confirmed"]=bool(r["company"] and r["semantic"]=="S" and origin==r["id"])
-
-
-def _resolve_deals(rows):
-    """Resolve the combined archive and monthly snapshots before applying date or tag filters."""
+def _resolve_deals(rows, excluded):
+    """Decide once per deal across all marketing leads, before narrowing the viewer's slice."""
     # report() reads the archive first. A refreshed direct link supersedes an older one.
-    direct={d["id"]:r["id"] for r in rows for d in r["deals"]}
-    matches=defaultdict(set)
+    direct={d["id"]:(r["id"],d) for r in rows for d in r["deals"]}
+    candidates={d["id"]:d for r in rows for d in r["check"]
+                if d["id"] not in direct and not d["lead"] and d["company"]}
+    companies=defaultdict(dict)
     for r in rows:
-        if r.get("company_confirmed"):
-            for d in r["check"]:
-                if (d["id"] not in direct and not d["lead"] and d["company"]==r["company"]
-                        and d["created"]>=r["created"]):
-                    matches[d["id"]].add(r["id"])
-    # Conflicting snapshots cannot give two leads credit for the same deal.
-    confirmed={did:next(iter(ids)) for did,ids in matches.items() if len(ids)==1}
+        if r["company"] and str(r["owner"]) not in excluded:
+            companies[r["company"]][r["id"]]=r["created"]
+    linked, pending = defaultdict(list), defaultdict(list)
+    for lid,d in direct.values():
+        linked[lid].append(d)
+    for d in candidates.values():
+        earlier=[lid for lid,created in companies[d["company"]].items() if created<d["created"]]
+        if len(earlier)==1:
+            linked[earlier[0]].append(dict(d,via_company=True))
+        elif len(earlier)>1:
+            for lid in earlier:
+                pending[lid].append(d)
     for r in rows:
-        if not r["check"] and not r["deals"]:
-            yield r
-            continue
-        linked={d["id"]:d for d in r["deals"] if direct[d["id"]]==r["id"]}
-        pending=[]
-        for d in r["check"]:
-            if confirmed.get(d["id"])==r["id"]:
-                linked[d["id"]]=dict(d,via_company=True)
-            elif d["id"] not in direct and d["id"] not in confirmed:
-                pending.append(d)
-        yield dict(r,deals=list(linked.values()),check=pending)
+        yield dict(r,deals=linked.get(r["id"],[]),check=pending.get(r["id"],[]))
 
 
 def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end="", department=None):
@@ -155,7 +152,7 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
     by_department, manager_counts, tag_counts = defaultdict(int), defaultdict(int), defaultdict(int)
     chosen_tags = set(tag) if isinstance(tag,(list,tuple)) else ({tag} if tag else set())
     excluded=excluded_managers(cfg)
-    for r in _resolve_deals(raw):
+    for r in _resolve_deals(raw,excluded):
         if str(r["owner"]) in excluded:
             continue
         if permitted is not None and r["owner"] not in permitted:
@@ -301,8 +298,7 @@ def report(con, config, *, start="", end="", tag="", managers=None, people=None,
     timeline={}
     if archive:
         for item in json.loads(archive[2]):
-            if roster is None or item["owner"] in roster:
-                timeline[item["id"]]=item
+            timeline[item["id"]]=item
     for month, _, packed in months:
         if archive and month<archive[0]:
             continue
@@ -318,7 +314,7 @@ def report(con, config, *, start="", end="", tag="", managers=None, people=None,
         start=min((r["created"][:10] for r in rows),default=available[0]+"-01")
         end=stamp[:10]
     selected=[month for month in available if (not start or month>=start[:7]) and (not end or month<=end[:7])]
-    result=summarize(rows,config,permitted=roster,managers=managers,tag=tag,start=start,end=end,
+    result=summarize(timeline.values(),config,permitted=roster,managers=managers,tag=tag,start=start,end=end,
                      department=department)
     result.update(available=True,months=available,selected=selected,
                   author=who["name"],stamp=stamp,history_complete=history_updated==stamp,
@@ -417,11 +413,6 @@ def refresh(con, cfg):
         except Exception as exc:
             # Never replace older cohorts with zeroes or lose a valid monthly KPI update.
             print("Маркетинг · сохранена предыдущая история воронки",type(exc).__name__,flush=True)
-    companies=evidence["companies"]["rows"]
-    for rows,_ in snapshot.values():
-        confirm_company_links(rows,companies)
-    if archive is not None:
-        confirm_company_links(archive["rows"],companies)
     current=con.execute("SELECT position,b24_user_id FROM employees WHERE login=?", (person["login"],)).fetchone()
     if not current or current[0]!="marketing" or str(current[1])!=str(uid):
         raise ValueError("Профиль маркетолога изменился")

@@ -37,13 +37,10 @@ class Funnel(unittest.TestCase):
         self.cfg={"bitrix24":{"webhook":"https://example.test/rest/user/secret-value"}}
 
     def calculate(self, **kw):
-        companies=kw.pop("companies",{})
         params=dict(leads=self.leads,uid="7",stages={"1":self.events,"2":[move(4,"D","10:30:00")]},
                     touches={"1":[src.attempt(call())],"2":[]},deals=[deal(1),deal(2,won=True)],
                     names={"11":"Менеджер","12":"Другой"},stamp="2026-12-18T12:10:00")
         rows=m.enrich(**dict(params,**kw))
-        if companies:
-            m.confirm_company_links(rows,companies)
         return m.summarize(rows,self.cfg)
 
     def test_excluded_first_caller_is_not_timed_or_reassigned_to_the_current_owner(self):
@@ -170,16 +167,22 @@ class Funnel(unittest.TestCase):
         self.assertIsNone(d["created_pct"])
         self.assertEqual(d["managers"],[])
 
-    def test_company_match_not_conversion_or_double_count(self):
-        result=self.calculate(deals=[deal(1,lead=None,won=True),deal(1,lead=None,won=True),
-                                     deal(2,lead=None,company="102"),deal(3,lead="9")])
-        self.assertEqual(result["steps"]["created"],0)
-        self.assertEqual(result["won_pct"],0)
-        self.assertEqual(result["unmatched"],1)
+    def test_company_candidates_are_decided_at_each_deal_creation(self):
+        leads=[lead(1,semantic="F"),lead(2,company="101",created="2026-11-12T10:00:00"),
+               lead(3,company="101",tags=[]),lead(4,company="101",author="8")]
+        result=self.calculate(leads=leads,deals=[
+            deal(1,lead=None,created="2026-11-01T10:00:00"),
+            deal(2,lead=None,won=True),deal(2,lead=None,won=True),
+            deal(3,lead=None,created="2026-11-12T10:00:01"),deal(4,lead="9"),
+            deal(5,lead="2",created="2026-11-12T10:00:01")])
+        self.assertEqual((result["steps"]["created"],result["steps"]["won"],result["unmatched"]),(2,1,1))
+        self.assertEqual((result["created_leads"],result["won_leads"]),(2,1))
+        self.assertEqual({(r["id"],d["id"]) for r in result["rows"] for d in r["deals"]},{("1","2"),("2","5")})
+        self.assertEqual([(r["id"],[d["id"] for d in r["check"]]) for r in result["rows"]],
+                         [("2",["3"]),("1",["3"])])
 
     def test_direct_and_company_deals_count_once_per_deal_and_once_per_lead(self):
-        result=self.calculate(companies={"101":{"origin_lead":"1"}},
-            deals=[deal(1),deal(1,lead=None),deal(2,lead=None,won=True),deal(2,lead=None,won=True),
+        result=self.calculate(deals=[deal(1),deal(1,lead=None),deal(2,lead=None,won=True),deal(2,lead=None,won=True),
                    deal(3,lead=None,won=True),deal(4,lead="2"),deal(5,lead="9")])
         self.assertEqual((result["steps"]["created"],result["steps"]["won"],result["unmatched"]),(4,2,0))
         self.assertEqual((result["created_leads"],result["won_leads"]),(2,1))
@@ -187,13 +190,18 @@ class Funnel(unittest.TestCase):
         pairs={(r["id"],d["id"]):d.get("via_company",False) for r in result["rows"] for d in r["deals"]}
         self.assertEqual(pairs,{("1","1"):False,("1","2"):True,("1","3"):True,("2","4"):False})
 
-    def test_only_successful_lead_confirmed_by_same_company_after_creation(self):
-        result=self.calculate(companies={"101":{"origin_lead":"9"},"102":{"origin_lead":"2"}},
-            deals=[deal(1,lead=None,won=True),deal(2,lead=None,company="102"),
-                   deal(3,lead=None,created="2026-10-10T00:00:00")])
-        self.assertEqual((result["steps"]["created"],result["won_leads"],result["unmatched"]),(0,0,1))
-        self.assertEqual([d["id"] for r in result["rows"] for d in r["check"]],["1"])
-        self.assertNotIn("origin_lead",json.dumps(result))
+    def test_any_stage_can_supply_the_single_earlier_marketing_lead(self):
+        for semantic in ("P","F","S"):
+            result=self.calculate(leads=[lead(1,semantic=semantic),lead(2,company=None)],
+                deals=[deal(1,lead=None,won=True),deal(2,lead=None,company=None),
+                       deal(3,lead=None,created="2026-10-10T00:00:00"),deal(4,lead=None,company="105")])
+            self.assertEqual((result["steps"]["created"],result["won_leads"],result["unmatched"]),(1,1,0))
+            self.assertEqual([d["id"] for r in result["rows"] for d in r["deals"]],["1"])
+
+    def test_direct_link_elsewhere_blocks_company_fallback_in_duplicate_input(self):
+        for ids in ((None,"9"),("9",None)):
+            result=self.calculate(deals=[deal(1,lead=lid) for lid in ids])
+            self.assertEqual((result["steps"]["created"],result["unmatched"]),(0,0))
 
     def test_exact_and_approximate_timers_are_never_combined(self):
         self.assertEqual(self.calculate()["exact_managers"],[])

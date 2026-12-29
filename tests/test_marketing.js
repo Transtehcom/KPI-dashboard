@@ -34,21 +34,25 @@ for (const view of ["funnel","bars"]){
   assert.doesNotMatch(graph+box.element.innerHTML,/<script>|<img |undefined|NaN|Infinity/);
   assert.match(graph,/Проверить связь/);
 }
-// The deal list must distinguish a direct link, a proven company link and an unresolved match.
+// Explain the company rule and show every visible candidate with the date it entered the funnel.
 {
   const deal={id:"81",lead:"1",url:"/deal/81",created:"2026-12-02T10:00:00",won:false};
-  const lead={id:"1",tags:["KPI"],company:"100",company_url:"/company/100",title:"Лид",manager:"Анна",
+  const lead={id:"1",tags:["KPI"],company:"100",company_url:"/company/100",title:"Лид",manager:"Анна",created:"2026-10-07T10:07:00",
     deals:[deal,{...deal,id:"82",lead:null,via_company:true,won:true}],check:[{...deal,id:"83",lead:null}]};
+  const other={...lead,id:"2",title:"Второй лид",created:"2026-11-03T11:03:00",deals:[]};
   const detail=selected=>{
-    ctx.funnel(box,{...data,rows:[lead]},{selected},()=>{},{drawFunnel:()=>"",periodHtml:()=>"",bindPeriod(){},hbars:()=>""});
+    ctx.funnel(box,{...data,rows:[lead,other]},{selected},()=>{},{drawFunnel:()=>"",periodHtml:()=>"",bindPeriod(){},hbars:()=>""});
     return box.element.querySelector(".mk-detail").querySelector(".mk-scroll").innerHTML;
   };
   assert.match(detail("created"),/Прямая связь по ID лида/);
-  assert.match(detail("created"),/Подтверждено через компанию/);
+  assert.match(detail("created"),/Единственный маркетинговый лид/);
   assert.doesNotMatch(detail("won"),/Прямая связь/);
-  assert.match(detail("won"),/Подтверждено через компанию/);
+  assert.match(detail("won"),/Единственный маркетинговый лид/);
   assert.match(detail("check"),/В конверсию не входит/);
-  assert.doesNotMatch(detail("check"),/Подтверждено через компанию/);
+  assert.match(detail("check"),/несколько маркетинговых лидов/);
+  assert.match(detail("check"),/07\.10\.2026 10:07/);
+  assert.match(detail("check"),/03\.11\.2026 11:03/);
+  assert.equal((detail("check").match(/№ 83/g)||[]).length,1);
 }
 // A single known assignment must not hide other managers or replace their distribution times.
 {
