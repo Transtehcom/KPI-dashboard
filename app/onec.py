@@ -6,9 +6,12 @@
 import base64
 import csv
 import datetime as dt
+import http.client
 import json
 import os
 import ssl
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -84,6 +87,11 @@ class ResponseTooLarge(ValueError):
     pass
 
 
+class _NoOfficeRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class OneC:
     def __init__(self, cfg, log=print, *, opener=None):
         self.opener = opener
@@ -91,17 +99,36 @@ class OneC:
         self.base = cfg.get("base_url", "").rstrip("/") + "/"
         self.log = log
         self.ctx = None if cfg.get("verify_ssl", True) else ssl._create_unverified_context()
+        # Scope the proxy bypass to the office UT publication. Keep injected transports intact.
+        self._office = opener is None and self.base.lower() in (
+            "http://192.168.10.20/ut/", "https://192.168.10.20/ut/")
+        if self._office:
+            self.opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), _NoOfficeRedirect(),
+                urllib.request.HTTPSHandler(context=self.ctx))
 
     def _read(self, url, accept="application/json", limit=None):
+        if self._office and not url.startswith(self.base):
+            raise ValueError("Запрос за пределами публикации 1С")
         req = urllib.request.Request(url, headers={"Accept": accept})
         if self.cfg.get("user"):
             tok = base64.b64encode(f"{self.cfg['user']}:{self.cfg.get('password', '')}".encode("utf-8")).decode()
             req.add_header("Authorization", "Basic " + tok)
         timeout = self.cfg.get("request_timeout_seconds",120)
-        response = (self.opener.open(req, timeout=timeout) if self.opener is not None else
-                    urllib.request.urlopen(req, timeout=timeout, context=self.ctx))
-        with response as r:
-            data = r.read(limit + 1) if limit is not None else r.read()
+        for attempt in range(2):
+            try:
+                response = (self.opener.open(req, timeout=timeout) if self.opener is not None else
+                            urllib.request.urlopen(req, timeout=timeout, context=self.ctx))
+                with response as r:
+                    data = r.read(limit + 1) if limit is not None else r.read()
+                break
+            except (OSError, http.client.IncompleteRead) as exc:
+                cause = getattr(exc, "reason", exc)
+                if (not self._office or attempt or isinstance(exc, urllib.error.HTTPError)
+                        or not isinstance(cause, (ConnectionError, http.client.IncompleteRead))):
+                    raise
+                # Retry only this interrupted GET, never the entire sync or a rejected login.
+                time.sleep(0.5)
         if limit is not None and len(data) > limit:
             raise ResponseTooLarge("Ответ 1С превышает допустимый размер")
         return data

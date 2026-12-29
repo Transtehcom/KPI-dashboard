@@ -80,7 +80,23 @@ def _number(value):
 def _error(exc):
     """Exception URLs may contain private source information."""
     code = getattr(exc, "code", None)
-    return type(exc).__name__ + (f" HTTP {code}" if code else "")
+    name = type(exc).__name__
+    if isinstance(code, int):
+        return f"{name} HTTP {code}"
+    cause = getattr(exc, "reason", exc)
+    if not isinstance(cause, OSError):
+        return name
+    winerror = getattr(cause, "winerror", None)
+    if isinstance(winerror, int):
+        name += f" · WinError {winerror}"
+    elif isinstance(cause.errno, int):
+        name += f" · errno {cause.errno}"
+    for kind, reason in ((ConnectionRefusedError, "подключение отклонено"),
+                         (TimeoutError, "истекло время ожидания"),
+                         (ConnectionError, "соединение прервано")):
+        if isinstance(cause, kind):
+            return f"{name} · {reason}"
+    return name
 
 
 def _pages(onec, entity, params, page_size=200, register=False):
