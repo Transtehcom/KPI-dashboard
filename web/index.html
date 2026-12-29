@@ -1724,7 +1724,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
 
   function sellbirdButton() {
     if (PREVIEW || !state.boot?.visible_sections?.includes("sellbird") && state.boot?.me?.role !== "manager") return "";
-    return '<a class="sellbird-launch" href="/sellbird/" target="_blank" rel="noopener noreferrer" title="Открыть Sellbird" aria-label="Открыть Sellbird в новой вкладке"><img src="/assets/sellbird-mark.svg" width="32" height="22" alt=""></a>';
+    const entry = location.origin === "https://kpi.transtehcom.ru:8443" ? "https://kpi.transtehcom.ru/#sellbird" : "/#sellbird";
+    return '<a class="sellbird-launch" href="' + entry + '" target="_blank" rel="noopener noreferrer" title="Открыть Sellbird" aria-label="Открыть Sellbird в новой вкладке"><img src="/assets/sellbird-mark.svg" width="32" height="22" alt=""></a>';
   }
   function helpButton(label = false) {
     return `<button type="button" class="help-toggle" data-help-open aria-label="Помощь" title="Помощь">${label ? '<span class="help-label">Помощь</span>' : ''}<svg class="help-mark" viewBox="0 0 30 30" aria-hidden="true"><g><path d="M3 9a7 7 0 0 1 14 0c0 3-1.7 4.8-4 6.5-1.4 1-1.7 1.8-1.7 3.5H7c0-3.2.7-4.8 3.1-6.7 1.7-1.3 2.5-2 2.5-3.4a2.7 2.7 0 0 0-5.4.1Z"/><circle cx="9.2" cy="24" r="2.5"/></g><g><path d="M20 4q2.5-1.1 5 0l-1 15h-3Z"/><circle cx="22.5" cy="24" r="2.5"/></g></svg></button>`;
@@ -1921,7 +1922,12 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     if (!state.month || !months.includes(state.month)) state.month = PREVIEW ? PREVIEW.default_month : b.current_month;
     const isMgr = b.me.role === "manager";
     const h = (location.hash || "").replace("#", "");
-    if (h === "sellbird" && sellbirdButton()) { location.replace("/sellbird/"); return; }
+    if (h === "sellbird" && sellbirdButton()) {
+      // Start on the dashboard origin, then open the panel with the existing KPI session.
+      location.replace(location.origin === "https://kpi.transtehcom.ru:8443"
+        ? "https://kpi.transtehcom.ru/#sellbird" : "/sellbird/?via=kpi");
+      return;
+    }
     if (isFunnelHash(h)) state.fMode = funnelMode(h);
     if (!isMgr) state.login = b.me.login;
     if (!h || h === "home") { state.view = "home"; }

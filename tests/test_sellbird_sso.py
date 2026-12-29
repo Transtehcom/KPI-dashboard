@@ -266,6 +266,28 @@ class SellbirdAccessTests(unittest.TestCase):
         self.handler.send_header.assert_any_call("Cache-Control", "no-store")
         self.assertEqual(gzip.decompress(self.handler.wfile.getvalue()), b"// synthetic script\n" * 150)
 
+    def test_navigation_to_public_entry_restarts_on_kpi_without_exposing_a_workspace(self):
+        self.handler.app.config["mode"] = "live"
+        self.handler.headers.replace_header("Host","kpi.transtehcom.ru")
+        self.handler.headers["Sec-Fetch-Site"]="same-site"
+        self.handler.headers["Sec-Fetch-Mode"]="navigate"
+        self.handler.headers["Sec-Fetch-Dest"]="document"
+        self.handler.headers["Origin"]="https://kpi.transtehcom.ru:8443"
+        self.handler.app.session_user=Mock()
+        sellbird_panel.serve(self.handler,urlparse("/sellbird/"))
+        self.handler.send_response.assert_called_once_with(303)
+        self.handler.send_header.assert_any_call("Location","https://kpi.transtehcom.ru/#sellbird")
+        self.handler.app.session_user.assert_not_called()
+        self.panel.connect.assert_not_called()
+        for path in [self.prefix+"/", self.prefix+"/api/personal/account","/sellbird/?custom=1"]:
+            self.handler.send_json.reset_mock()
+            sellbird_panel.serve(self.handler,urlparse(path))
+            self.assertEqual(self.handler.send_json.call_args.args[1],403)
+        self.handler.command="POST"
+        sellbird_panel.serve(self.handler,urlparse("/sellbird/"))
+        self.assertEqual(self.handler.send_json.call_args.args[1],403)
+        self.handler.app.session_user.assert_not_called()
+
     def test_dashboard_https_origins_match_the_requested_host(self):
         self.handler.app.config["mode"] = "live"
         self.me["role"] = "manager"

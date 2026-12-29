@@ -206,6 +206,20 @@ def serve(handler, url):
     if (not valid_origins or (origins_sent and (len(origins_sent) != 1 or origins_sent[0] not in valid_origins))
             or handler.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none")
             or (handler.command != "GET" and not origins_sent)):
+        # A browser navigating to the public entry may have come through the other KPI port.
+        # Restart at the fixed dashboard URL before reading any session or private path.
+        if (mode == "live" and handler.command == "GET" and url.path in (PREFIX, PREFIX + "/")
+                and not (url.params or url.query or url.fragment) and valid_origins
+                and host[0] in ("kpi.transtehcom.ru", "kpi.transtehcom.ru:8443")
+                and handler.headers.get("Sec-Fetch-Mode") == "navigate"
+                and handler.headers.get("Sec-Fetch-Dest") == "document"
+                and (not origins_sent or origins_sent in ([PUBLIC_ORIGIN], [PUBLIC_ORIGIN + ":8443"], ["null"]))):
+            handler.send_response(303)
+            handler.send_header("Location", PUBLIC_ORIGIN + "/#sellbird")
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("Referrer-Policy", "no-referrer")
+            handler.end_headers()
+            return
         return handler.send_json({"error": "Недопустимый источник запроса"}, 403)
     try:
         with handler.app.lock:
