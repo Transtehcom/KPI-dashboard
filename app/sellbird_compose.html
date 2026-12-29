@@ -13,9 +13,18 @@
     <button class="btn" type="button" id="kpi-cancel">Убрать вариант</button>
   </div>
 </section>
+<div id="personal-company-box" hidden translate="no">
+  <label>Организация<input class="form-input" id="personal-company" maxlength="250" disabled></label>
+  <label id="personal-choice-box" hidden>Компания контакта в Б24<select class="form-input" id="personal-choice" disabled></select></label>
+  <p id="personal-linked" class="cal-hint"></p>
+</div>
 <label>Кому<input class="form-input" name="to" type="email" required></label>
 <label>Тема<input class="form-input" name="subject" maxlength="250" required></label>
 <label>Текст письма<textarea class="form-input" name="body" maxlength="30000" required></textarea></label>
+<div id="personal-files-box" hidden translate="no">
+  <label>Приложения к письму<input class="form-input" id="personal-files" type="file" multiple></label>
+  <p class="cal-hint">До 25 МБ. При сохранении в Б24 появится карточка с исходящим номером и PDF с текстом письма. Номер попадёт в реестр. Отправка отключена.</p>
+</div>
 <button class="btn btn-primary" type="submit">Сохранить черновик</button>
 <button class="btn" type="button" id="personal-dispatch">Отправить ранее согласованные</button>
 <span role="status" id="personal-status"></span></form></details>

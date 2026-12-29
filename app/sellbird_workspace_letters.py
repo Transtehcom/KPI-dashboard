@@ -103,13 +103,13 @@ def _write(db, key, row, letter_id):
          row["document"],row["intro"],letter_id or None,datetime.now(timezone.utc).isoformat()))
 
 
-def create(db, rows, *, letter_id="", exclusions=()):
+def create(db, rows, *, letter_id="", exclusions=(), registration_ids=None):
     """Insert native manual drafts and document metadata atomically. No approvals or jobs."""
     result = []
     with db:
         db.execute("BEGIN IMMEDIATE")
         _metadata(db)
-        for row in rows:
+        for index,row in enumerate(rows):
             email = row["email"]
             if letter_id:
                 existing = db.execute("SELECT item FROM ttk_letter_documents WHERE letter_id=?", (letter_id,)).fetchone()
@@ -136,7 +136,7 @@ def create(db, rows, *, letter_id="", exclusions=()):
                       (id,email,company,first_name,last_name,title,industry,source)
                       VALUES(?,?,?,?,?,?,?,'manual')""",
                     (person,email,row["company"],row["first"],row["last"],row["position"],row["industry"]))
-            key = uuid.uuid4().hex[:12]
+            key = registration_ids[index] if registration_ids else uuid.uuid4().hex[:12]
             now = datetime.now(timezone.utc).isoformat()
             db.execute("""INSERT INTO outbox
                    (id,kind,campaign_id,prospect_id,to_email,subject,body,status,send_at,provider,created_at,updated_at)
@@ -200,7 +200,12 @@ def execute(db, request, exclusions=()):
         if not isinstance(row,dict) or set(row)!=allowed or not all(isinstance(v,str) for v in row.values()):
             raise Conflict("Проверьте данные письма.")
     if action=="create":
-        return {"rows":create(db,rows,letter_id=letter,exclusions=exclusions)}
+        ids=request.get("registrationIds")
+        if ids is not None and (letter or not isinstance(ids,list) or len(ids)!=len(rows) or
+                any(not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{12}",key) for key in ids)
+                or len(set(ids))!=len(ids)):
+            raise Conflict("Не удалось проверить идентификаторы писем.")
+        return {"rows":create(db,rows,letter_id=letter,exclusions=exclusions,registration_ids=ids)}
     return update(db,request["id"],request["revision"],rows[0],letter,exclusions=exclusions)
 
 

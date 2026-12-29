@@ -20,6 +20,15 @@
 #sbl::backdrop {background:#0b1c2b74}
 #sbl *, #sbl *::before, #sbl *::after {box-sizing:border-box; min-width:0}
 #sbl [hidden] {display:none!important}
+.sbl-entry [hidden],#personal-draft [hidden] {display:none!important}
+#sbl .sbl-reg-info {display:grid;gap:6px;overflow-wrap:anywhere;min-width:0}
+#sbl .sbl-reg-status {color:var(--fg2)}
+#sbl [data-state=ready] .sbl-reg-status,#sbl .sbl-reg-info a {color:var(--accent)}
+#sbl :is([data-state=error],[data-state=uncertain],[data-state=conflict],[data-state=review],[data-state=attachments],[data-state=pdf_error]) .sbl-reg-status {color:var(--bad,#b94a36)}
+#sbl #sbl-shared {background:var(--subtle);margin:12px 0}
+#sbl .sbl-files {padding-top:10px;border-top:1px solid var(--line);margin-top:10px}
+#sbl input[type=file],#personal-draft input[type=file] {max-width:100%;padding:8px;cursor:pointer;height:auto;min-width:0}
+#personal-draft #personal-linked,#personal-draft #personal-files-box p {margin:5px 0 12px}
 #sbl .sbl-top, #sbl .sbl-footer {position:static; margin:0; background:var(--surface)}
 #sbl .sbl-top {display:block; padding:16px 25px 0; border-bottom:1px solid var(--line)}
 #sbl-title {font-size:20px; line-height:1.22; letter-spacing:-.03em}
@@ -100,7 +109,7 @@
   #sbl .sbl-top {padding:12px 14px 0}
   #sbl .sbl-main {padding:15px 14px}
   #sbl .sbl-footer {padding:10px 14px; gap:5px}
-  #sbl .sbl-tabs {gap:13px; flex-wrap:nowrap}
+  #sbl .sbl-tabs {gap:3px 13px; flex-wrap:wrap}
   #sbl .sbl-tabs button {font-size:12px}
   #sbl .sbl-switch button {font-size:12px; padding:7px 4px}
   #sbl .sbl-safe {display:none}

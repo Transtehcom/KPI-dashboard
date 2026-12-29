@@ -91,7 +91,7 @@ const directoryView = (()=>{
       headers:{"Content-Type":"application/json"},body:"{}"});
     if(r.ok){localStorage.setItem("kpi-session-changed",String(Date.now()));leaveWorkspace();}
   }
-  function draft(email){
+  function draft(email,recipient){
     const form=document.querySelector("#personal-draft");
     if(!form)return;
     const field=form.elements.to;
@@ -100,16 +100,17 @@ const directoryView = (()=>{
     goTab("outbox");
     document.querySelector("#personal-compose").open=true;
     field.value=email;field.dispatchEvent(new Event("input",{bubbles:true}));
+    if(form.dataset?.register==="1")form.dispatchEvent(new CustomEvent("sellbird-recipient",{detail:{...recipient,email}}));
     form.elements.subject.focus();form.scrollIntoView({block:"center"});
   }
-  function channels(row){
+  function channels(row,recipient){
     const group=el("div","sb-channels");
     for(const phone of row.phones||[])group.append(el("span","sb-tel",phone));
     for(const address of row.emails||[]){
       const part=el("div","sb-mail");
       part.append(el("span","",address));
       if(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)){
-        const write=button("Черновик",()=>draft(address));
+        const write=button("Черновик",()=>draft(address,recipient));
         write.setAttribute("aria-label","Подготовить черновик для "+address);
         part.append(write);
       }
@@ -139,7 +140,9 @@ const directoryView = (()=>{
     const badge=kind==="companies"?"Контактов · "+(row.contacts?.length||0):kind==="new"?(row.source==="Codex"?"Codex":"Sellbird"):"Б24";
     line.append(label,preview,el("span","sb-badge",badge),el("span","sb-chevron","›"));
     const body=el("div","sb-body");
-    body.append(channels(row));
+    const companies=kind==="companies"?[{id:row.id,name:row.name}]:row.companies||[];
+    body.append(channels(row,kind==="contacts"?{contactId:row.id,companies}:
+      {name:row.name,companies:kind==="new"?[]:companies}));
     if(row.kpp?.length)body.append(el("div","sb-muted","КПП "+row.kpp.join(", ")));
     if(kind!=="new")body.append(crm(kind,row));
     else body.append(el("span","sb-muted","Найдено "+new Date(row.created*1000).toLocaleString("ru-RU")));
@@ -150,7 +153,7 @@ const directoryView = (()=>{
     for(const contact of row.contacts||[]){
       const sub=el("div","sb-related");
       sub.append(el("strong","",contact.name),el("span","sb-muted",contact.position),crm("contacts",contact));
-      const info=channels(contact);info.classList.add("sb-wide");sub.append(info);body.append(sub);
+      const info=channels(contact,{contactId:contact.id,companies});info.classList.add("sb-wide");sub.append(info);body.append(sub);
     }
     box.append(line,body);
     return box;
@@ -173,7 +176,8 @@ const directoryView = (()=>{
     if(document.documentElement.dataset.directoryMode==="pilot"){
       sign.append(el("span","sb-badge","Тест · Только черновики"),button("Выйти",logout));
     }else{
-      if(document.getElementById("kpi-drafts-only"))sign.append(el("span","sb-badge","Только черновики"));
+      if(document.getElementById("kpi-drafts-only"))sign.append(el("span","sb-badge",
+        document.getElementById("personal-draft")?.dataset?.register?"Оформление без отправки":"Только черновики"));
       const back=el("a","btn btn-sm","В дашборд");
       back.href="/";
       sign.append(back);

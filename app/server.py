@@ -1958,6 +1958,14 @@ def serve():
     mail_stop = workmail.start(cfg, app.con)
     from . import sellbird_clients
     client_directory = sellbird_clients.install(app)
+    from . import sellbird_registration
+    try:
+        app.sellbird_registration = sellbird_registration.install(app)
+        if app.sellbird_registration:
+            print("Sellbird registration ready", flush=True)
+    except Exception as exc:
+        app.sellbird_registration = None
+        print("Sellbird registration unavailable",type(exc).__name__,flush=True)
     url = f"http://localhost:{port}"
     print(f"Дашборд KPI работает: {url}  (Ctrl+C или закрытие окна — остановить)")
     if cfg.get("server", {}).get("open_browser", True):
@@ -1967,6 +1975,8 @@ def serve():
         httpd.serve_forever()
     finally:
         bot.telegram.stop.set()
+        if app.sellbird_registration:
+            app.sellbird_registration.close()
         if client_directory:
             client_directory.stop()
         if app.hh:

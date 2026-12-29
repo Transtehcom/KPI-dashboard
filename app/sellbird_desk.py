@@ -1,4 +1,4 @@
-"""Session-bound Sellbird editor. Only the dedicated confirmation route may write a CRM draft."""
+"""Session-bound editor with separate manual draft exchange and outbound registration."""
 import http.client
 import json
 import re
@@ -7,12 +7,15 @@ import threading
 
 from . import section_access, sellbird_bitrix, sellbird_exchange, sellbird_letters as letters, sellbird_profiles
 from .sellbird_session import PanelUnavailable
+from . import sellbird_registration as registration
 
 ROUTES = {
     "library": (), "template-save": ("id","revision","scope","name","mode","subject","body","document","intro","updated","generateIntro"),
     "template-remove": ("id","revision"), "preview": ("spec","rows"),
     "directory": ("query","offset"), "pending": ("offset",), "one": ("id",),
-    "create": ("rows",), "update": ("row","revision","id"),
+    "create": ("rows","register","files","links"), "update": ("row","revision","id"),
+    "register-single": ("to","subject","body","company","companyId","contactId","register","files"),
+    "registrations": ("offset",), "registration-retry": ("id",),
     "crm-companies": ("query","offset"), "crm-cards": ("offset",), "crm-forms": (),
     "compare": ("direction","id","letterId"), "confirm": ("ticket","confirmed")
 }
@@ -51,6 +54,9 @@ def handle(handler, url, panel, key, me, action, size):
     app=handler.app
     session=handler.token()
     login,uid,role=me["login"],me.get("b24_user_id"),me.get("role")
+    enabled=registration.enabled(app.config)
+    queue=getattr(app,"sellbird_registration",None) if enabled else None
+    owner=(key,login,uid)
 
     def guard():
         with app.lock:
@@ -75,6 +81,7 @@ def handle(handler, url, panel, key, me, action, size):
                     letters.remove(app.con,key,manager,data.get("id"),data.get("revision"))
                     return {"ok":True}
                 return {"templates":letters.library(app.con,key), "manager":manager,"sender":me.get("name",""),
+                        "registration":enabled,
                         "documents":letters.DOCUMENTS,"free":sorted(letters.FREE_TEXT),
                         "variables":letters.VARIABLES,"batchLimit":letters.MAX_BATCH,
                         "personalDirectory":getattr(app,"sellbird_clients",None) is not None,"crm":bool(uid and
@@ -88,11 +95,45 @@ def handle(handler, url, panel, key, me, action, size):
         item=letters.text(data.get("id",""),64,"Черновик",optional=True,line=True)
         if item and not re.fullmatch(r"[a-zA-Z0-9_-]+",item):
             raise ERROR("Выберите черновик.")
+        if action in ("registrations","registration-retry","register-single") or (action=="create" and enabled):
+            if not enabled:
+                raise ERROR("Регистрация выключена.",403)
+            if not queue or not uid:
+                raise ERROR("Регистрация недоступна. Проверьте службу и личную привязку к Б24.",503)
+            if action=="registrations":
+                items=queue.listing(owner,101,offset)
+                return {"items":items[:100],"next":offset+100 if len(items)>100 else None}
+            if action=="registration-retry":
+                queue.retry(owner,item)
+                return {"ok":True}
+            if data.get("register") is not True:
+                raise ERROR("Обновите Sellbird. Сохранение теперь регистрирует письмо в Б24 и реестре.",409)
+            if action=="register-single":
+                files=data.get("files",[])
+                if not isinstance(files,list):
+                    raise ERROR("Проверьте вложения.")
+                row={k:data[k] for k in ("company","subject","body","contactId","companyId") if k in data}
+                row["email"]=data.get("to")
+                receipt=queue.submit(owner,work,dict(rows=[row],files=files,links=[list(range(len(files)))]))["rows"][0]
+                if receipt["state"]=="blocked":
+                    raise ERROR("Адрес недоступен или получатель отказался от писем.",409)
+                return dict(receipt,success=True)
+            return queue.submit(owner,work,data)
         if action in ("directory","pending"):
-            return work(action=action,query=query,offset=offset)
+            result=work(action=action,query=query,offset=offset)
+            if action=="pending" and queue:
+                statuses={r["id"]:r for r in queue.listing(owner,items=[r["id"] for r in result["items"]])}
+                for row in result["items"]:
+                    if row["id"] in statuses:
+                        row["registration"]=statuses[row["id"]]
+            return result
+        if action in ("one","update","compare") and item and queue and queue.protected(key,item):
+            raise ERROR("Это письмо уже передано на регистрацию. Проверьте «Оформление в Б24».",409)
         if action=="one":
             return work(action=action,id=item)
         if action=="create":
+            if set(data)!={"rows"}:
+                raise ERROR("Оформление в Б24 недоступно. Обновите страницу.",409)
             rows=letters.prepared(data.get("rows"))
             if any(r["letterId"] for r in rows):
                 raise ERROR("Создайте связь через сравнение с Б24.")
@@ -123,7 +164,8 @@ def handle(handler, url, panel, key, me, action, size):
             raise ERROR("Используйте POST.",405)
         if action not in ROUTES:
             raise ERROR("Действие недоступно.",403)
-        if (url.query or not 0<size<=8*1024*1024 or len(h.get_all("Content-Length",[]))!=1
+        max_size=registration.MAX_REQUEST if enabled and action in ("create","register-single") else 8*1024*1024
+        if (url.query or not 0<size<=max_size or len(h.get_all("Content-Length",[]))!=1
                 or h.get("Content-Type","").split(";",1)[0].strip().lower()!="application/json"):
             raise ERROR("Проверьте размер и формат запроса.")
         try:
@@ -133,7 +175,7 @@ def handle(handler, url, panel, key, me, action, size):
         if not isinstance(data,dict) or set(data).difference(ROUTES[action]):
             raise ERROR("Неизвестные поля запроса.")
         guard()
-        if action in ("create","update","confirm"):
+        if action in ("create","register-single","registration-retry","update","confirm"):
             lock=LOCKS[hash(key)%len(LOCKS)]
             if not lock.acquire(blocking=False):
                 raise ERROR("Идёт запись черновиков. Повторите после её завершения.",409)

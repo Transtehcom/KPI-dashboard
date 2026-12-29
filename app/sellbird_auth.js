@@ -54,7 +54,8 @@ async function showPersonalSender(el) {
     const ownerLabel=document.getElementById("pilot-owner")||document.getElementById("sellbird-owner");
     if (ownerLabel) ownerLabel.textContent=a.name;
     if (document.getElementById("kpi-drafts-only")) {
-      el.textContent = el.id === "personal-settings" ? a.name + " · Только черновики. Отправка отключена." : a.name;
+      el.textContent = el.id === "personal-settings" ? a.name + (document.getElementById("personal-draft")?.dataset?.register
+        ? " · Регистрация в Б24. Отправка отключена." : " · Только черновики. Отправка отключена.") : a.name;
       return;
     }
     el.textContent = a.address ?
@@ -75,6 +76,79 @@ function kpiDraftError(result) {
 async function kpiRefreshOutbox() {
   try { return await loadOutbox() !== false; }
   catch { return false; }
+}
+
+// Each common file travels once. Links belong to the selected rows, in the order actually saved.
+async function sellbirdUploads(groups) {
+  const keys = new Map(), files = [];
+  let bytes = 0;
+  const links = groups.map(group => {
+    if (group.length > 30) throw Error("Выберите до 30 приложений на одно письмо.");
+    const names = new Set();
+    return group.map(file => {
+      const name = file.name.trim().toLowerCase();
+      if (!file.size) throw Error("Пустой файл «" + file.name + "».");
+      if (names.has(name)) throw Error("В одном письме два файла «" + file.name + "». Уберите повтор.");
+      names.add(name);
+      if (!keys.has(file)) {
+        bytes += file.size;
+        if (bytes > 25 * 1024 * 1024) throw Error("Приложения занимают больше 25 МБ. Разделите партию.");
+        keys.set(file, keys.size);
+      }
+      return keys.get(file);
+    });
+  });
+  for (const file of keys.keys()) {
+    const data = await new Promise((resolve,reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",")+1));
+      reader.onerror = reader.onabort = () => reject(Error("Не удалось прочитать «"+file.name+"»."));
+      reader.readAsDataURL(file);
+    });
+    files.push({name:file.name,data});
+  }
+  return {files,links};
+}
+
+function bindSellbirdRecipient(form) {
+  const org=document.getElementById("personal-company"), choices=document.getElementById("personal-choice");
+  const hint=document.getElementById("personal-linked");
+  const email=form.elements.to;
+  let saved=null;
+  document.getElementById("personal-company-box").hidden=false;
+  document.getElementById("personal-files-box").hidden=false;
+  org.disabled=false;
+  org.required=true;
+  form.querySelector('button[type="submit"]').textContent="Сохранить и оформить в Б24";
+  function update() {
+    const company=saved?.companies.find(c=>String(c.id)===choices.value);
+    org.readOnly=!!company;
+    if(company) org.value=company.name;
+    hint.textContent=saved?.contactId ? "В Б24 будет привязан выбранный контакт"+(company?" и его компания.":".") :
+      company?"Письмо будет связано с выбранной компанией в Б24.":"Компания и контакт в CRM не создаются.";
+  }
+  function pick(detail) {
+    saved=detail;
+    const companies=detail?.companies||[];
+    choices.replaceChildren();
+    if(companies.length>1) choices.add(new Option("Выберите организацию",""));
+    for (const c of companies) choices.add(new Option(c.name,String(c.id)));
+    choices.disabled=companies.length<2;
+    choices.required=companies.length>1;
+    document.getElementById("personal-choice-box").hidden=choices.disabled;
+    if (detail) org.value=detail.name||"";
+    update();
+  }
+  choices.onchange=update;
+  form.addEventListener("sellbird-recipient",e=>pick(e.detail));
+  email.addEventListener("input",()=>{if(saved && email.value!==saved.email) {org.value="";pick(null);}});
+  form.addEventListener("reset",()=>pick(null));
+  pick(null);
+  return () => {
+    const linked=saved&&saved.email===email.value;
+    return {company:org.value.trim(),companyId:linked?choices.value:"",contactId:linked?saved.contactId||"":"",
+      register:true};
+  };
 }
 
 // The personal panel reports the writing account independently of the test panel's MCP session.
@@ -159,6 +233,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (!form) return;
   bindSellbirdWriter(form);
   const status = document.getElementById("personal-status");
+  const registration = form.dataset?.register==="1" ? bindSellbirdRecipient(form) : null;
   let revision = 0;
   form.addEventListener("input", () => { revision++; status.textContent = ""; });
   showPersonalSender(document.getElementById("personal-sender"));
@@ -170,15 +245,26 @@ document.addEventListener("DOMContentLoaded", () => {
     button.disabled = true;
     status.textContent = "Сохраняем черновик…";
     try {
+      const payload=Object.fromEntries(new FormData(form));
+      if (registration) {
+        Object.assign(payload,registration());
+        try { payload.files=(await sellbirdUploads([[...document.getElementById("personal-files").files]])).files; }
+        catch(e) {status.textContent=e.message; return;}
+      }
       const r = await authFetch("/api/personal/draft", {method:"POST",
-        headers:{"Content-Type":"application/json"}, body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+        headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)});
       const result = await r.json();
+      if(registration && r.ok && result.state==="duplicate") {
+        status.textContent="Письмо уже есть в исходящих. Вторая карточка не создана.";
+        return;
+      }
       if (!r.ok || result.success !== true || !result.id) {
         status.textContent = kpiDraftError(result);
         return;
       }
       if (revision === submitted) form.reset();
-      const receipt = () => revision === submitted ? "Черновик сохранён." :
+      const receipt = () => revision === submitted ? (registration ?
+        "Письмо сохранено. Номер и PDF появятся в разделе «Оформление в Б24». Отправка отключена." : "Черновик сохранён.") :
         "Предыдущая версия сохранена. Новые правки остались в форме.";
       status.textContent = receipt();
       if (typeof loadOutbox === "function" && !await kpiRefreshOutbox()) {

@@ -81,11 +81,12 @@ def recipient(row,kind):
             entry["email"]=address
             if firm:
                 entry["companyId"]=row["id"]
-            elif kind=="contacts" and len(row["companies"])==1:
-                entry["companyId"]=row["companies"][0]["id"]
             if kind=="contacts" or person is not row:
                 entry["contactId"]=person["id"]
-            emails.append(entry)
+            if kind=="contacts" and row["companies"]:
+                emails.extend(dict(entry,companyId=c["id"],company=c["name"]) for c in row["companies"])
+            else:
+                emails.append(entry)
     return dict(id=row["id"],company=row["name"] if kind!="contacts" else
                 ", ".join(x["name"] for x in row.get("companies",[])) or row["name"],
                 industry=row.get("industry",""),contacts=emails)

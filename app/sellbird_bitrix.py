@@ -1,7 +1,7 @@
 """Narrow connector for the employee's own outgoing letters on the TTK portal.
 
-Never invoke a workflow, generate a file, move an existing card or select a sending
-mode. The caller must obtain a fresh human confirmation before create/update.
+Manual exchanges require confirmation. Newly reviewed letters go through
+sellbird_registration on save. Neither path invokes a sender or selects a sending mode.
 """
 import hashlib
 import json
@@ -165,14 +165,14 @@ class Outgoing:
                     subject=row.get("ufCrm7Subject") or "",body=row.get("ufCrm7Mailbody") or "",
                     intro=row.get("ufCrm7Intro") or "")
 
-    def validate(self, local):
+    def validate(self, local, *, allow_contact_only=False):
         if local.get("document") not in self.forms():
             raise LetterError("Выберите доступный бланк Б24 перед переносом.",409)
         company=identifier(local.get("companyId"),True)
         contact=identifier(local.get("contactId"),True)
-        if contact and not company:
+        if contact and not company and not allow_contact_only:
             raise LetterError("Нельзя привязать контакт без компании.",409)
-        if not company:
+        if not company and not contact:
             return
         # A cached directory is not sufficient authority for a manually confirmed CRM write.
         def assigned(kind,key):
@@ -185,10 +185,12 @@ class Outgoing:
             if len(match)!=1:
                 raise LetterError("Проверьте ответственного в Б24.",409)
             return match[0]
-        recipient=assigned("company",company)
+        recipient=assigned("company",company) if company else None
         if contact:
             recipient=assigned("contact",contact)
-            if str(recipient.get("COMPANY_ID"))!=company:
+            if not company and identifier(recipient.get("COMPANY_ID"),True):
+                raise LetterError("У контакта есть компания. Выберите её из ваших компаний Б24.",409)
+            if company and str(recipient.get("COMPANY_ID"))!=company:
                 links=self._call("crm.contact.company.items.get",{"id":int(contact)})["result"]
                 if not any(str(r.get("COMPANY_ID"))==company for r in links):
                     raise LetterError("У контакта нет связи с выбранной компанией в Б24.",409)

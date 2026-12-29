@@ -22,6 +22,7 @@
   }
   const box = document.getElementById("sbl");
   if (!box || typeof authFetch !== "function") return;
+  const registration = box.dataset?.register==="1";
   document.body.append(box);
   const el = key => document.getElementById("sbl-" + key);
   const all = selector => [...box.querySelectorAll(selector)];
@@ -56,7 +57,8 @@
   };
   async function request(path,data={}) {
     const payload=JSON.stringify(data);
-    if (new Blob([payload]).size>8*1024*1024) throw Error("Слишком много текста. Разделите список на две части.");
+    const limit=registration && path==="kpi-letters/create"?44:8;
+    if (new Blob([payload]).size>limit*1024*1024) throw Error("Слишком много данных. Разделите список на две части.");
     const r=await authFetch("/api/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:payload});
     const result=await r.json().catch(()=>null);
     if (!r.ok || !result) throw Error(result?.error || result?.detail || "Нет ответа. Обновите список перед повтором.");
@@ -67,7 +69,9 @@
   let dir=[], offset=0, draftOffset=0, editing=null, ticket=null, processing=false;
   let stop=false, focusField=el("body"), review=[], chosen=new Map(), formDirty=false, previewDirty=false, editDirty=false;
   let dirSeq=0, draftSeq=0, manualNumber=0, activeTemplate=null, lastReview=null;
-  const titleOf=(item)=>book.documents[item.document]||"Только email";
+  let regSeq=0, regOffset=0, regTimer;
+  const defaultForm=registration?"Свободное письмо · текст как в email":"Только email";
+  const titleOf=(item)=>book.documents[item.document]||defaultForm;
   const free = value => book.free.includes(value);
   function checkedSwitch(key,val) {
     all("[data-"+key+"]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset[key]===val)));
@@ -77,13 +81,14 @@
     const count=review.filter(r=>r.include&&!r.error&&!r.saved).length;
     el("review-count").textContent="К сохранению "+count+" из "+review.length;
     const label={compose:mode==="codex"?"Подготовить с Codex":"Просмотреть письма",
-      library:"Новый шаблон",edit:"Сохранить в Sellbird",review:"Создать черновики · "+count,
-      compare:ticket?.caption,exchange:"Обновить список"}[page];
+      library:"Новый шаблон",edit:"Сохранить в Sellbird",review:(registration?"Сохранить и оформить в Б24 · ":"Создать черновики · ")+count,
+      compare:ticket?.caption,exchange:"Обновить список",registrations:"Обновить статус"}[page];
     action.textContent=label||"";
     action.hidden=!label || page==="library";
     action.disabled=processing||!book||(page==="review"&&!count);
   }
   function show(where) {
+    if(page==="registrations") stopPolling();
     if (page==="compare" && where!=="compare") ticket=null;
     page=where;
     all("[data-panel]").forEach(n=>n.hidden=n.dataset.panel!==page);
@@ -135,7 +140,7 @@
     el("intro-label").textContent=generate?"Отдельное задание для текста на бланке":"Текст на бланке PDF";
     el("intro").placeholder=generate?"Например, опишите предложение без цен и сроков":"Основной текст без шапки и подписи";
     el("intro").maxLength=generate?3000:30000;
-    el("doc-help").textContent=!selected ? "Для переноса письма в Б24 выберите бланк." :
+    el("doc-help").textContent=!selected ? (registration ? "На бланк Б24 попадёт текст email. Для отдельного текста выберите «Свободное письмо»." : "Для переноса письма в Б24 выберите бланк.") :
       free(selected) ? "Б24 подставит этот текст в PDF отдельно от email. Шапка и подпись уже есть на бланке." :
       "Текст документа уже есть в бланке. В Sellbird меняется только сопроводительное письмо."+
       (selected==="490"?" Скрипт Б24 добавит презентацию и референс-лист при оформлении.":"");
@@ -169,9 +174,10 @@
   async function library() {
     const prior=el("document").value;
     book=await api("library");
+    if (!!book.registration!==registration) throw Error("Порядок оформления писем изменился. Обновите Sellbird.");
     for (const select of all("[data-forms]")) {
       const current=select.value;
-      select.replaceChildren(option("Только email",""),...Object.entries(book.documents).map(([v,n])=>option(n,v)));
+      select.replaceChildren(option(select.id==="sbl-document"?defaultForm:"Только email",""),...Object.entries(book.documents).map(([v,n])=>option(n,v)));
       select.value=current||"";
     }
     el("document").value=prior;
@@ -280,10 +286,11 @@
     const selected=chosen.get(key);
     contacts.forEach((c,i)=>{
       const full=[c.first,c.last].filter(Boolean).join(" ");
-      select.add(option([full||"Общая почта",c.position,c.email].filter(Boolean).join(" · "),String(i)));
-      if(selected && selected.email===c.email.toLowerCase() && selected.contactId===c.contactId) select.value=String(i);
+      select.add(option([c.company,full||"Общая почта",c.position,c.email].filter(Boolean).join(" · "),String(i)));
+      if(selected && selected.email===c.email.toLowerCase() && selected.contactId===c.contactId &&
+         selected.companyId===c.companyId) select.value=String(i);
     });
-    const recipient=()=>({...contacts[Number(select.value)],company:company.company||"",industry:company.industry||""});
+    const recipient=()=>({company:company.company||"",industry:company.industry||"",...contacts[Number(select.value)]});
     if(!contacts.length) {
       cb.disabled=true;
       n.append(node("small","Нет email. Добавьте адрес вручную после проверки."));
@@ -348,6 +355,29 @@
     input.addEventListener("input",()=>{record[key]=input.value;previewDirty=true;});
     tag.append(input);return tag;
   }
+  function fileNames(list) {
+    return list.map(f=>f.name).join(" · ")+" ("+(list.reduce((n,f)=>n+f.size,0)/1048576).toLocaleString("ru-RU",{maximumFractionDigits:2})+" МБ)";
+  }
+  function sharedInfo() {
+    const files=[...el("shared-files").files];
+    el("shared-info").textContent=files.length?fileNames(files):
+      "Приложения к одному письму можно выбрать внутри него. До 25 МБ на партию.";
+    el("clear-files").hidden=!files.length;
+  }
+  function individualFiles(entry) {
+    const label=node("label","Приложения только к этому письму");
+    const input=node("input"), hint=node("small");
+    input.type="file";input.multiple=true;
+    const clear=button("Убрать файлы",()=>{input.value="";input.onchange();});
+    function render() {
+      hint.textContent=entry.files?.length?fileNames(entry.files):"";
+      clear.hidden=!hint.textContent;
+    }
+    input.onchange=()=>{entry.files=[...input.files];previewDirty=true;render();};
+    label.append(input);
+    render();
+    return group("sbl-files",label,group("sbl-row",hint,clear));
+  }
   function previewList() {
     const list=el("preview-list");
     list.replaceChildren();
@@ -363,12 +393,13 @@
       details.append(summary);
       const cb=node("input");cb.type="checkbox";cb.checked=entry.include;
       cb.addEventListener("change",()=>{entry.include=cb.checked;refreshButton();});
-      const label=node("label","","sbl-check");label.append(cb,node("span","Сохранить этот черновик"));
+      const label=node("label","","sbl-check");label.append(cb,node("span",registration?"Оформить это письмо":"Сохранить этот черновик"));
       const item=group("sbl-row",label,node("small",titleOf(row)));
       const tile=group("sbl-tile",item,details);
       list.append(tile);
       details.append(line("Тема",row.subject,"subject",row),line("Текст email",row.body,"body",row));
       if(free(row.document)) details.append(line("Текст на бланке PDF",row.intro,"intro",row));
+      if(registration) details.append(individualFiles(entry));
       details.open=first;first=false;
     }
     el("retry").hidden=!review.some(row=>row.retryable);
@@ -381,6 +412,7 @@
       if(!people.length) throw Error("Выберите хотя бы одного получателя.");
       const spec=recipe();
       const result=await api("preview",{spec,rows:people});
+      if(registration) {el("shared-files").value="";sharedInfo();}
       lastReview=spec;
       review=result.rows.map(({index,error,brief,pdfBrief,...row})=>({
         row:error?people[index]:row,brief,pdfBrief,error,include:!error,retryable:!!brief
@@ -420,7 +452,12 @@
   async function saveReview() {
     const group=review.filter(e=>e.include&&!e.error&&!e.saved);
     if(!group.length) throw Error("Отметьте письма для сохранения.");
-    const result=await api("create",{rows:group.map(e=>e.row)});
+    const payload={rows:group.map(e=>e.row)};
+    if(registration) {
+      const common=[...el("shared-files").files];
+      Object.assign(payload,{register:true},await sellbirdUploads(group.map(e=>[...common,...(e.files||[])])));
+    }
+    const result=await api("create",payload);
     if(!Array.isArray(result.rows)||result.rows.length!==group.length) throw Error("Проверьте исходящие перед повтором.");
     let n=0,dupes=0,skips=0;
     for(const [i,row] of result.rows.entries()) {
@@ -428,14 +465,95 @@
       else if(row.state==="duplicate"){group[i].saved="Уже есть в исходящих";dupes++;}
       else {group[i].error="Недоступный адрес или отказ от писем.";skips++;}
       group[i].include=false;
+      if(group[i].saved) group[i].files=[];
     }
     previewDirty=review.some(e=>!e.saved&&!e.error);
     previewList();
     const refreshed=await refreshOutbox();
+    if(registration && n && !previewDirty && !skips && !review.some(e=>e.error)) {
+      el("shared-files").value="";
+      sharedInfo();
+      clearRecipients();
+      show("registrations");
+      await registrations();
+    }
     msg("Создано "+n+" · Уже были "+dupes+" · Пропущено "+skips+
         (refreshed?". Ничего не отправлено.":". Обновите список исходящих."),skips?"bad":"ok");
   }
 
+  const stages={
+    saving:"Проверяем сохранение",queued:"В очереди",creating:"Проверяем карточку Б24",preparing:"Оформляем номер и PDF",
+    waiting_registry:"Ждём доступа к реестру",retry:"Служба повторит оформление",
+    pdf_error:"Б24 не сформировал PDF. Проверьте документ в карточке.",
+    attachments:"Проверьте приложения в карточке",conflict:"Нужна сверка с реестром",
+    review:"Проверьте реквизиты в карточке",ready:"PDF готов",
+    error:"Не удалось оформить",uncertain:"Нужно проверить создание карточки"
+  };
+  function registrationInfo(row) {
+    const status=node("strong",stages[row.status]||"Уточняем статус","sbl-reg-status");
+    const details=group("sbl-actions",status);
+    if(row.number) details.append(node("strong","Исх. № "+row.number+(row.date?" от "+row.date.split("-").reverse().join("."):"")));
+    if(row.status==="ready") details.append(node("span","Приложений · "+row.files));
+    if(/^[1-9]\d*$/.test(row.letterId)) {
+      const link=node("a","Б24 № "+row.letterId+" ↗");
+      link.href="https://crm.transtehcom.ru/crm/type/1050/details/"+row.letterId+"/";
+      link.rel="noopener noreferrer";link.target="_blank";
+      details.append(link);
+    }
+    if(["uncertain","error"].includes(row.status)) {
+      details.append(button(row.status==="error"?"Повторить оформление":"Проверить без создания",()=>run(async()=>{
+        await api("registration-retry",{id:row.id});
+        if(page==="registrations") await registrations(regOffset);
+        else await draftList(draftOffset);
+        msg("Проверка запущена.");
+      })));
+    }
+    const line=group("sbl-reg-info",details);
+    line.dataset.state=row.status;
+    if(row.message) line.append(node("small",row.message));
+    return line;
+  }
+  function stopPolling() {
+    regSeq++;
+    if(regTimer) clearTimeout(regTimer);
+    regTimer=null;
+  }
+  async function registrations(start=0,auto=false) {
+    stopPolling();
+    const seq=regSeq, dst=el("registrations"), pages=el("reg-pages");
+    regOffset=start;
+    if(!auto) {
+      dst.replaceChildren(blank("Загружаем письма…"));
+      pages.replaceChildren();
+      el("progress").textContent="";
+    }
+    try {
+      const result=await api("registrations",{offset:start});
+      if(seq!==regSeq || page!=="registrations" || !box.open) return;
+      const rows=result.items;
+      const ready=rows.filter(r=>r.status==="ready").length;
+      el("progress").textContent=rows.length?"Готово на странице · "+ready+" из "+rows.length:"Нет писем";
+      if(!rows.length) dst.replaceChildren(blank("Здесь появятся письма, сохранённые после подключения регистрации."));
+      else {
+        const tiles=rows.map(r=>group("sbl-tile",
+          group("sbl-row",node("strong",r.company),node("small",new Date(r.created*1000).toLocaleString("ru-RU"))),
+          registrationInfo(r)));
+        // Keep focus while an operator reads or opens a finished card.
+        if(!auto || !dst.contains(document.activeElement)) dst.replaceChildren(...tiles);
+      }
+      if(!auto) {
+        if(start) pages.append(button("Назад",()=>registrations(Math.max(0,start-100))));
+        if(result.next||start) pages.append(node("small","Страница "+(1+Math.floor(start/100))));
+        if(result.next) pages.append(button("Далее",()=>registrations(result.next)));
+      }
+      if(rows.some(r=>["saving","queued","creating","preparing","waiting_registry","retry"].includes(r.status)))
+        regTimer=setTimeout(()=>registrations(start,true),7000);
+    } catch(e) {
+      if(seq!==regSeq) return;
+      if(!auto) dst.replaceChildren(blank(e.message));
+      else msg("Не удалось обновить статусы. Нажмите «Обновить статус».","bad");
+    }
+  }
   async function draftList(start=0) {
     draftOffset=start;const seq=++draftSeq;
     show("exchange");checkedSwitch("folder",folder);
@@ -453,7 +571,9 @@
         const caption=[remote?"Б24 № "+row.id:row.letterId?"Связано с Б24 № "+row.letterId:"Sellbird",
                        row.company,row.email,titleOf(row)].filter(Boolean).join(" · ");
         if(remote) buttons.append(button("Сравнить и перенести в Sellbird",()=>compare("pull","",row.id)));
-        else {
+        else if(row.registration) {
+          buttons.append(registrationInfo(row.registration));
+        } else {
           buttons.append(button("Открыть",()=>run(()=>editDraft(row.id))));
           if(book.crm) {
             if(row.letterId) buttons.append(button("Из Б24",()=>compare("pull",row.id)));
@@ -537,6 +657,7 @@
       }
       modeUI(mode);
       if(where==="exchange") await draftList();
+      else if(where==="registrations") await registrations();
       else if(where==="compose") await recipients(offset);
       msg();
     });
@@ -544,6 +665,8 @@
   function close() {
     if(processing || !dirtyOK() || !leaveReview()) return;
     ticket=null;editDirty=false;previewDirty=false;review=[];el("preview-list").replaceChildren();
+    stopPolling();
+    if(registration) el("shared-files").value="";
     box.close();
   }
   function navigate(where) {
@@ -551,12 +674,21 @@
     editDirty=false;previewDirty=false;
     if(where==="exchange") {draftList();return;}
     show(where);
+    if(where==="registrations") {registrations();return;}
     if(where==="library") run(async()=>{await library();el("forms-info").open=false;msg();});
     if(where==="compose") recipients(offset);
   }
   box.addEventListener("keydown",e=>e.stopPropagation());
   box.addEventListener("cancel",e=>{e.preventDefault();close();});
   el("close").onclick=close;
+  if(registration) {
+    document.querySelectorAll('[data-sbl-open="registrations"],[data-tab="registrations"]').forEach(b=>b.hidden=false);
+    box.querySelector(".sbl-safe").textContent="Без отправки";
+    el("review-help").textContent="При сохранении каждого нового письма Б24 создаст карточку, а служба исходящих присвоит номер, запишет его в реестр и оформит PDF. Уберите отметку у писем, которые пока не нужно регистрировать. Отправка отключена.";
+    el("shared").hidden=false;
+    el("shared-files").onchange=()=>{previewDirty=true;sharedInfo();};
+    el("clear-files").onclick=()=>{el("shared-files").value="";sharedInfo();};
+  }
   document.querySelectorAll("[data-sbl-open]").forEach(b=>b.onclick=()=>open(b.dataset.sblOpen));
   all("[data-tab]").forEach(b=>b.onclick=()=>navigate(b.dataset.tab));
   all("[data-back]").forEach(b=>b.onclick=()=>navigate("exchange"));
@@ -602,7 +734,8 @@
   el("retry").onclick=()=>run(()=>prepare(true),"Повторяем подготовку…");
   el("action").onclick=()=>{
     if(page==="compose") run(()=>prepare(),"Проверяем адресатов и поля…");
-    else if(page==="review") run(saveReview,"Сохраняем личные черновики…");
+    else if(page==="review") run(saveReview,registration?"Сохраняем письма и приложения…":"Сохраняем личные черновики…");
+    else if(page==="registrations") run(async()=>{msg();await registrations(regOffset);});
     else if(page==="compare") run(sync,"Сверяем изменения и сохраняем…");
     else if(page==="edit") run(updateDraft,"Сохраняем…");
     else if(page==="exchange") run(()=>draftList(draftOffset));
