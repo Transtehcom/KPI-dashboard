@@ -137,7 +137,8 @@ export function funnel(container,data,filters,change,ui){
     }
     groups[key]={title:title[key],head:['Сделка','Дата создания','Связь','Лид','Компания','Результат'],
       rows:[...byId.values()].map(({d,leads})=>[link(d.url,'№ '+d.id),date(d.created),
-        key==='check'?'Только компания. В конверсию не входит.':'Прямая связь по ID лида',
+        key==='check'?'Совпала только компания. В конверсию не входит.':
+          d.via_company?'Подтверждено через компанию':'Прямая связь по ID лида',
         leads.map(record).join('<br>'),link(leads[0].company_url,'№ '+leads[0].company),d.won?'Успешная':'Успех не зафиксирован'])};
   }
   function conversion(key,label,pct,count){
@@ -195,7 +196,7 @@ export function funnel(container,data,filters,change,ui){
       '<div class="mk-deal-stack">'+draw(stepsByKind[1],'deals','Сделки','сделок')+
       '<section class="panel"><div class="panel-h"><h2>Проверка лидов</h2></div><div class="panel-b mk-attention">'+
       '<button type="button" class="mk-inline" data-group="no_touch"><span>Закрыты без касаний<small>Выигранные и проигранные лиды без попыток связи</small></span><b>'+fmt(data.no_touch)+'</b></button>'+
-      '<button type="button" class="mk-inline" data-group="check"><span>Проверить связь<small>Сделки компании без прямой привязки к успешному лиду</small></span><b>'+fmt(data.unmatched)+'</b></button>'+
+      '<button type="button" class="mk-inline" data-group="check"><span>Проверить связь<small>Компания совпала, но связь с лидом не подтверждена</small></span><b>'+fmt(data.unmatched)+'</b></button>'+
       '</div></section></div>';
   }
   function people(exact){
@@ -233,7 +234,8 @@ export function funnel(container,data,filters,change,ui){
     ${timeBlock}
     <details class="panel more"><summary>Как считаются этапы и конверсия</summary><div class="more-b">
     <p>Учитываем лиды с тегами, которые создал маркетолог. Пропускаем лиды, за которые отвечает сам автор или сотрудник из списка исключений. На остальных лидах касания исключённых сотрудников учитываем без имени и времени. Для привязки достаточно компании. В «Взяты в работу» входят лиды, которые вышли из «Распределённых» и по которым была хотя бы одна попытка связи, включая недозвон. Для переговоров и ТКП нужен реальный переход на соответствующий этап. Повторный переход не увеличивает число лидов.</p>
-    <p>В «Сделках» считаются уникальные сделки с прямой связью. В конверсии каждый лид с такой сделкой учитывается один раз. События прослеживаются до даты обновления.</p></div></details>`;
+    <p>Сначала проверяем ID лида в сделке. Если поле пустое, учитываем сделку, когда в карточке её компании указан тот же успешный лид. Сделка должна быть создана не раньше лида. Простое совпадение компании попадает в «Проверить связь» и не влияет на конверсию.</p>
+    <p>Каждую сделку считаем один раз. В конверсии считаем долю лидов хотя бы с одной сделкой, в успешной конверсии — хотя бы с одной выигранной сделкой. События прослеживаются до даты обновления.</p></div></details>`;
   paintFunnels();
   const apply=next=>change({...next,selected:'total'});
   let period=opts;

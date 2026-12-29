@@ -31,6 +31,38 @@ class History(unittest.TestCase):
         m.save(self.db,self.who,{"2026-12":(recent,self.trial)},stamp or self.stamp,
                archive={"before":"2026-11","rows":old})
 
+    def test_confirmed_company_is_resolved_across_months_before_filters_and_respects_access(self):
+        old=self.rows(lead(10,semantic="S"))
+        recent=self.rows(lead(11,"2026-12-01T15:00:00",semantic="S",tags=["Другой"]))
+        for row in old+recent:
+            row["check"]=[dict(id="85",company="88",lead=None,created="2026-12-02T10:00:00",owner="13",won=True)]
+        m.confirm_company_links(old+recent,{"88":{"origin_lead":"10"}})
+        self.store(old,recent)
+        report=m.report(self.db,self.cfg)
+        self.assertEqual((report["steps"]["created"],report["won_leads"],report["unmatched"]),(1,1,0))
+        self.assertEqual([r["id"] for r in report["rows"] if r["deals"]],["10"])
+        for filters in (dict(start="2026-12-01"),dict(tag="Другой"),dict(people=self.team[:2])):
+            report=m.report(self.db,self.cfg,**filters)
+            self.assertEqual((report["steps"]["created"],report["won_leads"],report["unmatched"]),(0,0,0))
+        # A newer direct link overrides a cached company match even when the archive refresh fails.
+        recent[0]["deals"]=[dict(id="85",company="88",lead="11",created="2026-12-02T10:00:00",owner="13",won=False)]
+        recent[0]["check"]=[]
+        m.save(self.db,self.who,{"2026-12":(recent,self.trial)},"2026-12-21T11:00:00")
+        report=m.report(self.db,self.cfg)
+        self.assertEqual((report["created_leads"],report["won_leads"],report["unmatched"]),(1,0,0))
+        self.assertEqual([r["id"] for r in report["rows"] if r["deals"]],["11"])
+
+    def test_newer_direct_assignment_wins_over_stale_direct_deal_in_archive(self):
+        old=self.rows(lead(10))
+        recent=self.rows(lead(11,"2026-12-01T15:00:00"))
+        for r in old+recent:
+            r["deals"]=[dict(id="85",company="88",lead=r["id"],created="2026-12-02T10:00:00",
+                             owner="12",won=r["id"]=="10")]
+        self.store(old,recent)
+        report=m.report(self.db,self.cfg)
+        self.assertEqual((report["created_leads"],report["won_leads"],report["steps"]["created"]),(1,0,1))
+        self.assertEqual([r["id"] for r in report["rows"] if r["deals"]],["11"])
+
     def test_all_time_includes_earlier_leads_without_guessing_an_employee_kpi(self):
         old=self.rows(lead(10),lead(11,"2025-02-01T22:00:00"),lead(12,owner="13",tags=["Чужой"]))
         recent=self.rows(lead(14,"2026-12-11T15:00:00"))
@@ -142,6 +174,14 @@ class ArchiveReader:
 
 class Acquisition(unittest.TestCase):
     setUp=History.setUp
+    def test_direct_deal_cannot_be_overwritten_by_empty_company_query_result(self):
+        class Reader:
+            def listing(self,method,query):
+                direct="LEAD_ID" in query["filter"]
+                return [dict(ID="85",LEAD_ID="41" if direct else None,COMPANY_ID="88",
+                             DATE_CREATE="2026-12-02T10:00:00+05:00",STAGE_SEMANTIC_ID="P")]
+        self.assertEqual(source.deal_links(Reader(),[lead(41)])[0]["lead"],"41")
+
     def test_long_history_reads_before_the_kpi_window_and_handles_company_without_contact(self):
         result=m.collect_archive(self.db,self.cfg,self.who,self.team,ArchiveReader(),
                                  "2026-11-01T00:00:00+05:00",self.stamp)
@@ -191,11 +231,17 @@ class RefreshTests(unittest.TestCase):
                                VALUES ('mark','Автор','marketing',7,'Маркетинг')""")
         self.cfg["marketing"]["full_history"]=True
         self.cfg["bitrix24"]={}
-        reader=ArchiveReader()
+        class CompanyReader(ArchiveReader):
+            def listing(self,method,params):
+                if method=="crm.deal.list" and "COMPANY_ID" in params["filter"]:
+                    return [dict(ID="86",LEAD_ID=None,COMPANY_ID="88",ASSIGNED_BY_ID="12",
+                                 DATE_CREATE="2024-02-11T09:00:00+05:00",STAGE_SEMANTIC_ID="P")]
+                return super().listing(method,params)
+        reader=CompanyReader()
         def evidence(cfg,who,first,until,ids,parents,departments):
             return dict(leads=dict(leads=[],stamp=until,uid=7),added=dict(connected={},linkdata={}),
                         tasks=dict(rows=[],parents=[]),current=dict(stamp=until,pending=[]),
-                        companies=dict(rows={},summary=dict(total=0)))
+                        companies=dict(rows={"88":{"origin_lead":"41","client":False}},summary=dict(total=0)))
         real=m.dt.datetime
         class Now(real):
             day_of_refresh=20
@@ -206,6 +252,8 @@ class RefreshTests(unittest.TestCase):
             m.refresh(self.db,self.cfg)
             self.assertEqual(m.report(self.db,self.cfg)["steps"]["total"],1)
             self.assertTrue(m.report(self.db,self.cfg)["history_complete"])
+            self.assertEqual(m.report(self.db,self.cfg)["steps"]["created"],2)
+            self.assertEqual(m.report(self.db,self.cfg)["created_leads"],1)
             Now.day_of_refresh=21
             with patch.object(reader,"listing",side_effect=RuntimeError("test")):
                 m.refresh(self.db,self.cfg)
@@ -213,6 +261,7 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual(data["steps"]["total"],1)
             self.assertEqual(data["stamp"],"2026-12-21T14:00:00")
             self.assertFalse(data["history_complete"])
+            self.assertEqual(data["steps"]["created"],2)
             self.assertEqual(m.read_snapshot(self.db,self.cfg,"mark","2026-12")["asof"],data["stamp"])
 
     def test_historical_leads_cannot_use_unconfirmed_authorship(self):

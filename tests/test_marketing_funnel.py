@@ -37,10 +37,13 @@ class Funnel(unittest.TestCase):
         self.cfg={"bitrix24":{"webhook":"https://example.test/rest/user/secret-value"}}
 
     def calculate(self, **kw):
+        companies=kw.pop("companies",{})
         params=dict(leads=self.leads,uid="7",stages={"1":self.events,"2":[move(4,"D","10:30:00")]},
                     touches={"1":[src.attempt(call())],"2":[]},deals=[deal(1),deal(2,won=True)],
                     names={"11":"Менеджер","12":"Другой"},stamp="2026-12-18T12:10:00")
         rows=m.enrich(**dict(params,**kw))
+        if companies:
+            m.confirm_company_links(rows,companies)
         return m.summarize(rows,self.cfg)
 
     def test_excluded_first_caller_is_not_timed_or_reassigned_to_the_current_owner(self):
@@ -173,6 +176,24 @@ class Funnel(unittest.TestCase):
         self.assertEqual(result["steps"]["created"],0)
         self.assertEqual(result["won_pct"],0)
         self.assertEqual(result["unmatched"],1)
+
+    def test_direct_and_company_deals_count_once_per_deal_and_once_per_lead(self):
+        result=self.calculate(companies={"101":{"origin_lead":"1"}},
+            deals=[deal(1),deal(1,lead=None),deal(2,lead=None,won=True),deal(2,lead=None,won=True),
+                   deal(3,lead=None,won=True),deal(4,lead="2"),deal(5,lead="9")])
+        self.assertEqual((result["steps"]["created"],result["steps"]["won"],result["unmatched"]),(4,2,0))
+        self.assertEqual((result["created_leads"],result["won_leads"]),(2,1))
+        self.assertEqual((result["created_pct"],result["won_pct"]),(100,50))
+        pairs={(r["id"],d["id"]):d.get("via_company",False) for r in result["rows"] for d in r["deals"]}
+        self.assertEqual(pairs,{("1","1"):False,("1","2"):True,("1","3"):True,("2","4"):False})
+
+    def test_only_successful_lead_confirmed_by_same_company_after_creation(self):
+        result=self.calculate(companies={"101":{"origin_lead":"9"},"102":{"origin_lead":"2"}},
+            deals=[deal(1,lead=None,won=True),deal(2,lead=None,company="102"),
+                   deal(3,lead=None,created="2026-10-10T00:00:00")])
+        self.assertEqual((result["steps"]["created"],result["won_leads"],result["unmatched"]),(0,0,1))
+        self.assertEqual([d["id"] for r in result["rows"] for d in r["check"]],["1"])
+        self.assertNotIn("origin_lead",json.dumps(result))
 
     def test_exact_and_approximate_timers_are_never_combined(self):
         self.assertEqual(self.calculate()["exact_managers"],[])

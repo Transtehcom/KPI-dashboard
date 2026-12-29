@@ -34,6 +34,22 @@ for (const view of ["funnel","bars"]){
   assert.doesNotMatch(graph+box.element.innerHTML,/<script>|<img |undefined|NaN|Infinity/);
   assert.match(graph,/Проверить связь/);
 }
+// The deal list must distinguish a direct link, a proven company link and an unresolved match.
+{
+  const deal={id:"81",lead:"1",url:"/deal/81",created:"2026-12-02T10:00:00",won:false};
+  const lead={id:"1",tags:["KPI"],company:"100",company_url:"/company/100",title:"Лид",manager:"Анна",
+    deals:[deal,{...deal,id:"82",lead:null,via_company:true,won:true}],check:[{...deal,id:"83",lead:null}]};
+  const detail=selected=>{
+    ctx.funnel(box,{...data,rows:[lead]},{selected},()=>{},{drawFunnel:()=>"",periodHtml:()=>"",bindPeriod(){},hbars:()=>""});
+    return box.element.querySelector(".mk-detail").querySelector(".mk-scroll").innerHTML;
+  };
+  assert.match(detail("created"),/Прямая связь по ID лида/);
+  assert.match(detail("created"),/Подтверждено через компанию/);
+  assert.doesNotMatch(detail("won"),/Прямая связь/);
+  assert.match(detail("won"),/Подтверждено через компанию/);
+  assert.match(detail("check"),/В конверсию не входит/);
+  assert.doesNotMatch(detail("check"),/Подтверждено через компанию/);
+}
 // A single known assignment must not hide other managers or replace their distribution times.
 {
   const first={owner:"11",name:"Анна",at:"2026-12-01T10:10:00",kind:"Попытка звонка"};

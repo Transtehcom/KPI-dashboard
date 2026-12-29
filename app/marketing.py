@@ -110,6 +110,41 @@ def enrich(leads, uid, stages, touches, deals, names, stamp, assignments=None):
     return list(out.values())
 
 
+def confirm_company_links(rows, companies):
+    """Cache only the match, never a different lead ID from the company card."""
+    for r in rows:
+        if r["check"]:
+            origin=companies.get(r["company"],{}).get("origin_lead")
+            r["company_confirmed"]=bool(r["company"] and r["semantic"]=="S" and origin==r["id"])
+
+
+def _resolve_deals(rows):
+    """Resolve the combined archive and monthly snapshots before applying date or tag filters."""
+    # report() reads the archive first. A refreshed direct link supersedes an older one.
+    direct={d["id"]:r["id"] for r in rows for d in r["deals"]}
+    matches=defaultdict(set)
+    for r in rows:
+        if r.get("company_confirmed"):
+            for d in r["check"]:
+                if (d["id"] not in direct and not d["lead"] and d["company"]==r["company"]
+                        and d["created"]>=r["created"]):
+                    matches[d["id"]].add(r["id"])
+    # Conflicting snapshots cannot give two leads credit for the same deal.
+    confirmed={did:next(iter(ids)) for did,ids in matches.items() if len(ids)==1}
+    for r in rows:
+        if not r["check"] and not r["deals"]:
+            yield r
+            continue
+        linked={d["id"]:d for d in r["deals"] if direct[d["id"]]==r["id"]}
+        pending=[]
+        for d in r["check"]:
+            if confirmed.get(d["id"])==r["id"]:
+                linked[d["id"]]=dict(d,via_company=True)
+            elif d["id"] not in direct and d["id"] not in confirmed:
+                pending.append(d)
+        yield dict(r,deals=list(linked.values()),check=pending)
+
+
 def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end="", department=None):
     """Apply the access boundary before totals, filters, conversions or employee details."""
     rows, times, managers_seen, tags = [], defaultdict(list), {}, set()
@@ -120,7 +155,7 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
     by_department, manager_counts, tag_counts = defaultdict(int), defaultdict(int), defaultdict(int)
     chosen_tags = set(tag) if isinstance(tag,(list,tuple)) else ({tag} if tag else set())
     excluded=excluded_managers(cfg)
-    for r in raw:
+    for r in _resolve_deals(raw):
         if str(r["owner"]) in excluded:
             continue
         if permitted is not None and r["owner"] not in permitted:
@@ -141,6 +176,7 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
             continue
         item = dict(r,url=object_url(cfg,"lead",r["id"]),
                     company_url=object_url(cfg,"company",r["company"]))
+        item.pop("company_confirmed",None)
         for key in ("deals","check"):
             item[key]=[dict(d,url=object_url(cfg,"deal",d["id"]),
                             owner=None if str(d["owner"]) in excluded else d["owner"]) for d in r[key]
@@ -381,6 +417,11 @@ def refresh(con, cfg):
         except Exception as exc:
             # Never replace older cohorts with zeroes or lose a valid monthly KPI update.
             print("Маркетинг · сохранена предыдущая история воронки",type(exc).__name__,flush=True)
+    companies=evidence["companies"]["rows"]
+    for rows,_ in snapshot.values():
+        confirm_company_links(rows,companies)
+    if archive is not None:
+        confirm_company_links(archive["rows"],companies)
     current=con.execute("SELECT position,b24_user_id FROM employees WHERE login=?", (person["login"],)).fetchone()
     if not current or current[0]!="marketing" or str(current[1])!=str(uid):
         raise ValueError("Профиль маркетолога изменился")
