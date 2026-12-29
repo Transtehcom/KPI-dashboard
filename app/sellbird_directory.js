@@ -206,8 +206,12 @@ const directoryView = (()=>{
         note.textContent="Ищем сайты и проверяем найденные компании. Это может занять до двух минут.";
         try{
           const answer=await post("find",{phrase:phrase.value.trim(),city:city.value.trim()});
-          note.textContent=answer.checked?"Проверено "+answer.checked+" · Добавлено "+answer.added+
-            " · Пропущено "+answer.skipped:"Запрос совпал с существующей записью. Повторный поиск не запущен.";
+          const parts=["Проверено "+answer.checked,"Добавлено "+answer.added];
+          if(answer.duplicates)parts.push("Уже известны "+answer.duplicates);
+          if(answer.unavailable)parts.push("Сайты не открылись "+answer.unavailable);
+          if(answer.unrelated)parts.push("Не совпали отрасль или город "+answer.unrelated);
+          if(answer.cached)parts.push("Использована недавняя выдача с повторной проверкой сайтов");
+          note.textContent=answer.checked?parts.join(" · "):"Запрос совпал с существующей записью. Повторный поиск не запущен.";
           offset=0;term.value="";
         }catch(e){note.textContent=e.message||"Не удалось выполнить поиск."}
         finally{

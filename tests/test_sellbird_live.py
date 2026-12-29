@@ -92,6 +92,28 @@ class LiveTests(unittest.TestCase):
         self.assertIn("Мария",str(json.loads(self.request(kb+"directory/page",b,{"kind":"contacts"})[2])))
         self.assertNotIn("Мария",str(json.loads(self.request(ka+"directory/page",a,{"kind":"companies"})[2])))
 
+    def test_search_new_companies_filters_off_topic_and_keeps_owner(self):
+        token,path=self.sign_in("sales")
+        admin,other=self.sign_in("admin")
+        finder=self.app.sellbird_clients.search
+        finder.peers=lambda:set()
+        def fake(action,data):
+            if action=="search":
+                return {"status":"ok","hits":[{"web":["kartaslov.ru"]},{"web":["a.test"]},{"web":["b.test"]}]}
+            self.assertEqual(data["hosts"],["a.test","b.test"])
+            return [{"web":["a.test"],"name":"Завод","industry_match":True,"city_match":True,
+                     "emails":["info@a.test"]},{"web":["b.test"],"city_match":True,"industry_match":False}]
+        finder.provider=fake
+        status,_,raw=self.request(path+"directory/find",token,{"phrase":"Металл","city":"Екатеринбург"})
+        self.assertEqual(status,200)
+        result=json.loads(raw)
+        self.assertEqual((result["added"],result["unrelated"]),(1,1))
+        page=json.loads(self.request(path+"directory/page",token,{"kind":"new"})[2])
+        self.assertEqual(page["total"],1)
+        self.assertEqual(page["items"][0]["web"],["a.test"])
+        self.assertEqual(json.loads(self.request(other+"directory/page",admin,{"kind":"new"})[2])["total"],0)
+        self.assertEqual(self.request(path+"personal/dispatch",token,{})[0],403)
+
     def test_live_preserves_codex_and_exchange_and_existing_key(self):
         body=(b'<button id="agent-chip">Codex</button><section id="kpi-codex-box" hidden></section>'
               b'<button type="button" data-source="manual"></button>')

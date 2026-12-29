@@ -1,4 +1,5 @@
 """Personal CRM cards and organization-wide duplicate checks for Sellbird."""
+import hashlib
 import json
 import re
 import threading
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit
 
 
 HOUR = 3600
+SEARCH_TTL = 24 * HOUR
 PAGE = 25
 PUBLIC = set(("mail.ru inbox.ru bk.ru list.ru internet.ru mail.ua yandex.ru yandex.kz yandex.com ya.ru "
               "rambler.ru gmail.com googlemail.com outlook.com live.com hotmail.com icloud.com me.com "
@@ -135,7 +137,7 @@ class Snapshot:
 
 
 class Directory:
-    """Atomic replacement of CRM data. Only personal discoveries persist across restarts."""
+    """CRM snapshots stay in memory. Persist findings and a bounded cache of public sites."""
     def __init__(self,con,clock=time.time,lock=None):
         self.con,self.clock=con,clock
         self.lock=lock or threading.RLock()
@@ -145,6 +147,9 @@ class Directory:
         with self.lock,self.con:
             self.con.execute("""CREATE TABLE IF NOT EXISTS pilot_discoveries(
                 id TEXT PRIMARY KEY, owner TEXT NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL)""")
+            self.con.execute("""CREATE TABLE IF NOT EXISTS sellbird_search_sites(
+                lookup TEXT PRIMARY KEY, checked INTEGER NOT NULL, hosts TEXT NOT NULL)""")
+            self.con.execute("DELETE FROM sellbird_search_sites WHERE checked<=?",(self.clock()-SEARCH_TTL,))
         self.reserved=set()
         self.found=defaultdict(list)
 
@@ -156,6 +161,7 @@ class Directory:
             raise NotReady("Справочники обновляются или недоступны. Поиск приостановлен.")
 
     def publish(self,snapshot):
+        from .sellbird_scout_worker import directory_domain
         with self.lock:
             reserved=set()
             found=defaultdict(list)
@@ -163,7 +169,9 @@ class Directory:
                     "SELECT id,owner,payload,created FROM pilot_discoveries ORDER BY rowid DESC"):
                 row=json.loads(body)
                 keys=identifiers(row)
-                if keys.isdisjoint(snapshot.keys):
+                # Old dictionary/directory hits stay in storage, never in the lead or draft picker.
+                directory_site=any(directory_domain(str(host)) for host in row.get("web",[]))
+                if not directory_site and keys.isdisjoint(snapshot.keys):
                     found[uid].append(dict(row,id=key,created=created))
                 reserved.update(keys)
             self.reserved,self.found=reserved,found
@@ -174,6 +182,33 @@ class Directory:
     def failed(self):
         with self.lock:
             self.failed_sync=True
+
+    @staticmethod
+    def _search_key(phrase,city):
+        return hashlib.sha256((folded(phrase)+"\n"+folded(city)).encode()).hexdigest()
+
+    def remember_sites(self,phrase,city,hosts):
+        """Public domains only. No raw phrases, snippets, contacts, CRM keys or owner IDs."""
+        hosts=list(dict.fromkeys(h for h in hosts if domain(h) and re.fullmatch(r"[a-z0-9.-]{3,253}",h)))[:20]
+        if not hosts:
+            return
+        now=int(self.clock())
+        with self.lock,self.con:
+            self._require()
+            self.con.execute("INSERT OR REPLACE INTO sellbird_search_sites VALUES(?,?,?)",
+                             (self._search_key(phrase,city),now,json.dumps(hosts)))
+            self.con.execute("""DELETE FROM sellbird_search_sites WHERE checked<=? OR rowid IN
+                    (SELECT rowid FROM sellbird_search_sites ORDER BY checked DESC,rowid DESC LIMIT -1 OFFSET 64)""",
+                             (now-SEARCH_TTL,))
+
+    def recent_sites(self,phrase,city):
+        with self.lock:
+            self._require()
+            now=self.clock()
+            row=self.con.execute("""SELECT hosts FROM sellbird_search_sites
+                            WHERE lookup=? AND checked>? AND checked<=?""",
+                            (self._search_key(phrase,city),now-SEARCH_TTL,now)).fetchone()
+            return json.loads(row[0]) if row else []
 
     def excluded(self,candidate):
         keys=identifiers(candidate)

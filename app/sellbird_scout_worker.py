@@ -6,7 +6,112 @@ import logging
 import re
 import sys
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote_plus, urlsplit
+
+
+_DIRECTORIES = frozenset({
+    "2gis.ru","rusprofile.ru","checko.ru","list-org.com","yell.ru","avito.ru",
+    "yandex.ru","ya.ru","flamp.ru","zoon.ru","vk.com","hh.ru","cian.ru",
+    "ruwiki.ru","wiktionary.org","wikipedia.org","kartaslov.ru","economicportal.ru",
+    "fabricators.ru","soveliy.ru","gov.ru","dic.academic.ru","studfile.net",
+    "duckduckgo.com","bing.com","google.com","google.ru","youtube.com",
+})
+
+
+def directory_domain(host):
+    host=host.lower().rstrip(".")
+    return any(host==d or host.endswith("."+d) for d in _DIRECTORIES)
+
+
+def matches(value, text):
+    """Require the subject itself, not just a generic word like 'производство'."""
+    def words(s):
+        return re.findall(r"[a-zа-я0-9]+",s.casefold().replace("ё","е"))
+    tokens=[w for w in words(value) if len(w)>1]
+    if not tokens:
+        return not value.strip()
+    common={"производство","изготовление","производитель","производители","поставка","поставки",
+            "продажа","продажи","услуги","компания","завод","предприятия","магазин","для","ооо"}
+    subjects=[w for w in tokens if w not in common] or tokens
+    corpus=set(words(text))
+    def found(w):
+        if w in corpus:
+            return True
+        if len(w)<5 or not re.fullmatch("[а-я]+",w):
+            return False
+        stem=w[:max(5,len(w)-3)]
+        return any(word.startswith(stem) for word in corpus)
+    return sum(map(found,subjects)) >= (len(subjects)+1)//2
+
+
+async def search_page(scout, engine, query):
+    """Use Scout's public-only HTTP client. Keep titles for local relevance checks."""
+    encoded=quote_plus(query)
+    url,block,anchor,summary={
+        "DuckDuckGo":("https://html.duckduckgo.com/html/?q="+encoded,".result",".result__a",".result__snippet"),
+        "Bing":("https://www.bing.com/search?q="+encoded+"&count=20","li.b_algo","h2 a",".b_caption p"),
+        "Google":("https://www.google.com/search?q="+encoded+"&num=20","div.g","a[href]","div.VwiC3b")
+    }[engine]
+    response=await scout._fetch(url,timeout=6,retries=1)
+    if response is None:
+        return None
+    soup=scout._safe_soup(response.text)
+    if soup is None:
+        return None
+    rows=[]
+    for node in soup.select(block)[:20]:
+        target=node.select_one(anchor)
+        if not target or not target.get("href"):
+            continue
+        href=scout._attr_str(target.get("href"))
+        try:
+            parsed=urlsplit(href)
+            if engine=="DuckDuckGo" and "uddg=" in href:
+                href=parse_qs(parsed.query).get("uddg",[""])[0]
+            if engine=="Google" and parsed.path=="/url":
+                href=parse_qs(parsed.query).get("q",[""])[0]
+        except ValueError:
+            continue
+        desc=node.select_one(summary)
+        text=target.get_text(" ",strip=True)+" "+(desc.get_text(" ",strip=True) if desc else "")
+        rows.append((href,text[:1600]))
+    if not rows and not soup.select_one(".no-results, .b_no, #botstuff .card-section"):
+        return None
+    return rows
+
+
+async def search_sites(scout, data):
+    phrase,city=data["phrase"],data["city"]
+    query=(phrase+" "+city).strip()+(" site:ru" if data.get("ru") else "")
+    status="unavailable"
+    for engine in ("DuckDuckGo","Bing","Google"):
+        try:
+            results=await asyncio.wait_for(search_page(scout,engine,query),7)
+        except (TimeoutError,ValueError,OSError):
+            continue
+        if results is None:
+            continue
+        if status=="unavailable":
+            status="empty"
+        hits={}
+        for url,snippet in results:
+            status="irrelevant"
+            url=destination(url)
+            if not url:
+                continue
+            host=scout._extract_domain(url).encode("idna").decode("ascii").lower()
+            if (not host or directory_domain(host) or scout._is_noise_domain(host)
+                    or not matches(phrase,snippet)):
+                continue
+            company=re.search(r'(?:ООО|АО|ОАО|ПАО|ЗАО)\s*["«“]([^"»”]{2,100})["»”]',snippet,re.I)
+            item=dict(web=[host],name=company[1] if company else "",city_match=matches(city,snippet),
+                      **evidence(snippet))
+            if host not in hits or (item["city_match"] and not hits[host]["city_match"]):
+                hits[host]=item
+        if hits:
+            ranked=sorted(hits.values(),key=lambda item:not item["city_match"])
+            return {"status":"ok","hits":ranked}
+    return {"status":status,"hits":[]}
 
 
 def destination(url):
@@ -47,29 +152,13 @@ async def run(action,data):
     # No provider keys, model, state manager, scheduled campaigns or email verification.
     scout=Scout(None,None,None,SimpleNamespace())
     if action=="search":
-        hits=[]
-        try:
-            results=await asyncio.wait_for(scout._web_search(data),28)
-        except asyncio.TimeoutError:
-            return []
-        for url,snippet in results:
-            url=destination(url)
-            if not url:
-                continue
-            host=scout._extract_domain(url)
-            if (not scout._is_candidate_domain(host) or scout._is_noise_domain(host.removeprefix("www."))
-                    or not re.fullmatch(r"[\w.-]+",host) or host in {
-                        "2gis.ru","rusprofile.ru","checko.ru","list-org.com","yell.ru","avito.ru",
-                        "yandex.ru","ya.ru","flamp.ru","zoon.ru","vk.com","hh.ru","cian.ru"}):
-                continue
-            company=re.search(r'(?:ООО|АО|ОАО|ПАО|ЗАО)\s*["«“]([^"»”]{2,100})["»”]',snippet,re.I)
-            hits.append(dict(web=[host],name=company[1] if company else "",**evidence(snippet)))
-        return hits
-    if action!="inspect" or not isinstance(data,list) or len(data)>10:
+        return await search_sites(scout,data)
+    if action!="inspect" or not isinstance(data.get("hosts"),list) or len(data["hosts"])>10:
         raise ValueError()
     throttle=asyncio.Semaphore(3)
     async def inspect(host):
-        if not re.fullmatch(r"(?:[a-z0-9][a-z0-9-]*\.)+[a-z][a-z0-9-]+",host) or scout._is_noise_domain(host):
+        if (not re.fullmatch(r"(?:[a-z0-9][a-z0-9-]*\.)+[a-z][a-z0-9-]+",host)
+                or scout._is_noise_domain(host) or directory_domain(host)):
             return
         async with throttle:
             try:
@@ -86,8 +175,12 @@ async def run(action,data):
         links=[str(a.get("href") or "") for a in soup.select("a[href]")][:500]
         text+=" "+" ".join(x for x in links if x.lower().startswith(("mailto:","tel:")))
         site=urlsplit(info.get("website") or "").hostname
-        return dict(name=info.get("name",""),web=list(dict.fromkeys([host,site or host])),**evidence(text))
-    return [r for r in await asyncio.gather(*(inspect(h) for h in data)) if r]
+        if site and (directory_domain(site) or scout._is_noise_domain(site)):
+            return
+        return dict(name=info.get("name",""),web=list(dict.fromkeys([host,site or host])),
+                    city_match=matches(data["city"],text),industry_match=matches(data["phrase"],text),
+                    **evidence(text))
+    return [r for r in await asyncio.gather(*(inspect(h) for h in data["hosts"])) if r]
 
 
 if __name__=="__main__":

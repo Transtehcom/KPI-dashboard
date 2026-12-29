@@ -1,12 +1,51 @@
 import sqlite3
 import base64
+import asyncio
 import unittest
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, patch
+from app import sellbird_scout_worker as worker
 from app.sellbird_directory import Directory, Snapshot, NotReady
 from app.sellbird_search import Prospecting
 
 
 class ProspectingTests(unittest.TestCase):
+    def test_russian_relevance_and_subdomain_noise(self):
+        phrase="Производство металлоконструкций"
+        self.assertTrue(worker.matches(phrase,"Завод металлоконструкций в Екатеринбурге"))
+        self.assertFalse(worker.matches(phrase,"Что такое производство в промышленности"))
+        self.assertTrue(worker.matches("Екатеринбург","г. Екатеринбург, офис"))
+        self.assertFalse(worker.matches("Екатеринбург","Контакты · Тюмень"))
+        for host in ("ru.wiktionary.org","ekb.2gis.ru","ru.ruwiki.ru","kartaslov.ru","www.fabricators.ru"):
+            self.assertTrue(worker.directory_domain(host))
+        self.assertFalse(worker.directory_domain("metall-zavod.ru"))
+
+    def test_timeout_and_unrelated_page_do_not_starve_other_sources(self):
+        scout=Mock()
+        scout._extract_domain.side_effect=lambda url:worker.urlsplit(url).hostname
+        scout._is_noise_domain.return_value=False
+        search=AsyncMock(side_effect=[asyncio.TimeoutError(),
+            [("https://dictionary.example/","Что такое производство")],
+            [("https://factory.example/","Завод металлоконструкций в Екатеринбурге"),
+             ("https://factory.example/contact","Металлоконструкции для Екатеринбурга")]])
+        with patch.object(worker,"search_page",search):
+            output=asyncio.run(worker.search_sites(scout,{"phrase":"Производство металлоконструкций",
+                                                          "city":"Екатеринбург","ru":False}))
+        self.assertEqual(search.await_count,3)
+        self.assertEqual([x["web"] for x in output["hits"]],[["factory.example"]])
+        self.assertTrue(output["hits"][0]["city_match"])
+        self.assertNotIn("Что такое",str(output))
+
+    def test_portal_or_timeout_is_not_reported_as_empty_query(self):
+        for replies,state in (([None,None,None],"unavailable"),([[],None,[]],"empty"),
+                              ([[("https://ru.ruwiki.ru/wiki/металл","металл")],None,[]],"irrelevant")):
+            with patch.object(worker,"search_page",AsyncMock(side_effect=replies)):
+                scout=Mock()
+                scout._extract_domain.side_effect=lambda url:worker.urlsplit(url).hostname
+                scout._is_noise_domain.return_value=False
+                output=asyncio.run(worker.search_sites(scout,{"phrase":"металл","city":"","ru":False}))
+            self.assertEqual(output["status"],state)
+            self.assertEqual(output["hits"],[])
+
     def test_bing_wrappers_are_resolved_locally_before_matching(self):
         from app.sellbird_scout_worker import destination
         prefix="https://www.bing.com/ck/a?ref=example&u=a1"
@@ -34,9 +73,9 @@ class ProspectingTests(unittest.TestCase):
              {"web":["duplicate.test"]},{"web":["uni.test"]},{"web":["uni.test"]}],
             [{"web":["factory.test"],"name":"ООО Северный завод"},
              {"web":["duplicate.test"],"emails":["Office@mail.ru"]},
-             {"web":["uni.test"],"name":"Новая фирма","emails":["contact@uni.test"]}]]
+             {"web":["uni.test"],"name":"Новая фирма","emails":["contact@uni.test"],"industry_match":True,"city_match":True}]]
         result=self.engine.find("11","автоматика","Екатеринбург",lambda:True)
-        self.assertEqual(self.provider.call_args_list[1].args[1],["factory.test","duplicate.test","uni.test"])
+        self.assertEqual(self.provider.call_args_list[1].args[1]["hosts"],["factory.test","duplicate.test","uni.test"])
         self.assertEqual(result["added"],1)
         self.assertEqual(self.d.page("11","new")["items"][0]["name"],"Новая фирма")
         self.assertEqual(self.d.page("12","new")["total"],0)
@@ -44,18 +83,92 @@ class ProspectingTests(unittest.TestCase):
         self.assertEqual(self.engine.find("12","автоматика","Пермь",lambda:True)["added"],0)
         self.assertEqual(self.provider.call_count,3)
 
+    def test_preserve_local_subdomain_once_and_require_positive_evidence(self):
+        self.provider.side_effect=[[{"web":["ekb.factory.test"]},{"web":["shop.factory.test"]}],
+                                   [{"web":["ekb.factory.test"],"city_match":True}]]
+        result=self.engine.find("11","автоматика","Екатеринбург",lambda:True)
+        self.assertEqual(self.provider.call_args_list[1].args[1]["hosts"],["ekb.factory.test"])
+        self.assertEqual(result["added"],0)
+        self.assertEqual(result["unrelated"],1)
+
     def test_known_company_never_goes_to_provider(self):
         for phrase in ("ООО Северный завод","SEVER.example","https://sever.example"):
             self.assertEqual(self.engine.find("11",phrase,"",lambda:True)["added"],0)
         self.provider.assert_not_called()
 
+    def test_reload_hides_old_reference_sites_without_erasing_records(self):
+        import json
+        noise=["kartaslov.ru","ru.wiktionary.org","soveliy.ru","ru.ruwiki.ru","fabricators.ru","economicportal.ru"]
+        rows=[(str(i),"11",json.dumps(dict(web=[host],name=host,source="Sellbird")),1)
+              for i,host in enumerate(noise+["factory.test"])]
+        self.d.con.executemany("INSERT INTO pilot_discoveries VALUES(?,?,?,?)",rows)
+        self.d.publish(self.s)
+        self.assertEqual(self.d.page("11","new")["total"],1)
+        self.assertEqual(self.d.page("11","new")["items"][0]["name"],"factory.test")
+        self.assertEqual(self.d.con.execute("SELECT COUNT(*) FROM pilot_discoveries").fetchone()[0],7)
+
     def test_one_russian_retry_only_for_empty_raw_results(self):
         self.provider.side_effect=[[],[{"web":["sever.example"]}]]
         result=self.engine.find("11","автоматика","Екатеринбург",lambda:True)
-        self.assertEqual(self.provider.call_args_list[-1].args,("search","автоматика Екатеринбург site:ru"))
+        self.assertEqual(self.provider.call_args_list[-1].args,("search",{"phrase":"автоматика","city":"Екатеринбург","ru":True}))
         self.assertEqual(self.provider.call_count,2)
         self.assertEqual(result["checked"],1)
         self.assertEqual(result["added"],0)
+
+    def test_failure_messages_distinguish_search_and_site_checks(self):
+        for state,message in (("unavailable","недоступ"),("empty","запрос"),("irrelevant","отрасл")):
+            self.provider.side_effect=[{"status":state,"hits":[]}]*2
+            with self.assertRaisesRegex(NotReady,message):
+                self.engine.find("11","автоматика","Пермь",lambda:True)
+        self.provider.side_effect=[[{"web":["factory.test"]}],[]]
+        with self.assertRaisesRegex(NotReady,"открыть"):
+            self.engine.find("11","автоматика","Пермь",lambda:True)
+
+    def test_reject_other_city_and_unrelated_homepage_without_losing_valid_site(self):
+        self.provider.side_effect=[[{"web":["a.test"],"city_match":False},{"web":["b.test"],"city_match":True},
+                                    {"web":["c.test"],"city_match":False}],
+            [{"web":["a.test"],"city_match":False,"industry_match":True},
+             {"web":["b.test"],"city_match":True,"industry_match":False},
+             {"web":["c.test"],"city_match":True,"industry_match":True}]]
+        result=self.engine.find("11","автоматика","Пермь",lambda:True)
+        self.assertEqual(result["added"],1)
+        self.assertEqual(self.d.page("11","new")["items"][0]["web"],["c.test"])
+        self.assertNotIn("city_match",self.d.page("11","new")["items"][0])
+        self.assertEqual(result["unrelated"],2)
+
+    def test_recent_public_domains_rechecked_after_restart_and_expire(self):
+        hits={"status":"ok","hits":[{"web":["abc.test"]}]}
+        offline={"status":"unavailable","hits":[]}
+        self.provider.side_effect=[hits,[],offline,offline,[{"web":["abc.test"],"name":"Склад Восток",
+            "industry_match":True,"city_match":True}],offline,offline,offline,offline]
+        with self.assertRaisesRegex(NotReady,"открыть"):
+            self.engine.find("11","автоматика","Пермь",lambda:True)
+        d=Directory(self.d.con)
+        d.publish(self.s)
+        engine=Prospecting(d,self.provider,lambda:set())
+        second=engine.find("12","автоматика","Пермь",lambda:True)
+        self.assertTrue(second["cached"])
+        self.assertEqual(second["added"],1)
+        self.assertFalse(d.page("11","new")["items"])
+        self.assertEqual(engine.find("11","автоматика","Пермь",lambda:True)["added"],0)
+        self.assertEqual(self.provider.call_count,7)
+        stamp=d.clock()
+        d.clock=lambda:stamp+86401
+        d.publish(self.s)
+        with self.assertRaises(NotReady):
+            engine.find("11","автоматика","Пермь",lambda:True)
+
+    def test_public_fallback_contains_only_hostnames_and_matches_the_same_query(self):
+        hits={"status":"ok","hits":[{"web":["abc.test"],"emails":["private@abc.test"],"name":"Склад Восток"},
+                                    {"web":["sever.example"]}]}
+        self.provider.side_effect=[hits,[]]
+        with self.assertRaises(NotReady):
+            self.engine.find("11","автоматика","Пермь",lambda:True)
+        self.assertEqual(self.d.recent_sites(" Автоматика ","ПЕРМЬ"),["abc.test"])
+        self.assertEqual(self.d.recent_sites("автоматика","Тюмень"),[])
+        text=str(self.d.con.execute("SELECT * FROM sellbird_search_sites").fetchall())
+        for needle in ("private@", "Склад Восток", "автоматика","Пермь","sever.example"):
+            self.assertNotIn(needle,text)
 
     def test_reject_same_inn_discovered_on_new_site(self):
         self.s.exclude({"inn":["6677005148"]})
