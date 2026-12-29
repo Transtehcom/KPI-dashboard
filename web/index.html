@@ -4361,7 +4361,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       <tr><th>Суть</th><td>${esc(a.summary || "—")}</td></tr>
       <tr><th>Предложение</th><td>${yn(o.made)} ${esc(o.what || "")}${o.kp_promised ? " · обещано КП" : ""}${o.price_named ? " · названа цена" : ""}</td></tr>
       <tr><th>Договорённость</th><td>${yn(g.reached)} ${esc(g.what || "")}${g.when ? ` · срок: ${esc(g.when)}` : ""}</td></tr>
-      <tr><th>Собеседник</th><td>${secrText}${secrCtl}</td></tr>
+      <tr><th>Собеседник</th><td><span data-secr-result>${secrText}</span>${secrCtl}</td></tr>
       ${(a.prices || []).length ? `<tr><th>Цены</th><td>${list(a.prices, (x) => `${x.value} — ${x.what}`)}</td></tr>` : ""}
       ${(a.deadlines || []).length ? `<tr><th>Сроки</th><td>${list(a.deadlines, (x) => `${x.value} — ${x.what}`)}</td></tr>` : ""}
       ${(a.objections || []).length ? `<tr><th>Возражения</th><td>${list(a.objections, (x) => `${x.type}: ${x.text}`)}</td></tr>` : ""}
@@ -4857,14 +4857,17 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             }
             if (!sel.isConnected) return;
             globalThis.DashboardUI?.saved(sel,sel.value);
-            if (globalThis.DashboardUI?.patch) {
+            const showDecision = () => {
               const nextTable = document.createElement("template");
               nextTable.innerHTML = analysisHtml(t.analysis,id);
-              DashboardUI.patch(row.querySelector(".an-table"),nextTable.content.firstElementChild.innerHTML);
-              if (call) DashboardUI.patch(tr.querySelector(".an-cell"),anCell(call,canProcess));
-            }
-            const aggregate=main.querySelector(".ares");
-            if (aggregate) aggregate.outerHTML=codexResults();
+              // Only change the label. The picker, transcript and player keep their identity.
+              row.querySelector("[data-secr-result]").replaceChildren(...nextTable.content.querySelector("[data-secr-result]").childNodes);
+              if (call && globalThis.DashboardUI?.patch) DashboardUI.patch(tr.querySelector(".an-cell"),anCell(call,canProcess));
+              const aggregate=main.querySelector(".ares");
+              if (aggregate) aggregate.outerHTML=codexResults();
+            };
+            if (globalThis.DashboardUI?.holdPlace) DashboardUI.holdPlace(sel,row,showDecision);
+            else showDecision();
             toast("Отметка сохранена — KPI с октября 2026 учитывает её");
           } catch (e) { sel.value = previous ?? ""; if (e.message !== "auth") toast(e.message); }
           finally {sel.disabled=false;}
