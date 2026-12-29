@@ -218,6 +218,9 @@ class Directory:
                     or not keys.isdisjoint(self.snapshot.workspace_keys) or not keys.isdisjoint(self.reserved))
 
     def accept(self,uid,candidates):
+        return len(self.accepted_rows(uid,candidates))
+
+    def accepted_rows(self,uid,candidates):
         """Recheck under the same lock as the write, including earlier rows in this batch."""
         uid=str(uid)
         with self.lock:
@@ -238,7 +241,7 @@ class Directory:
                     added.append(dict(row,id=key,created=now))
             self.reserved.update(pending)
             self.found[uid][:0]=reversed(added)
-            return len(added)
+            return added
 
     def page(self,uid,kind,query="",offset=0,*,limit=PAGE):
         uid=str(uid)

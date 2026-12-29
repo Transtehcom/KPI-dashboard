@@ -27,6 +27,58 @@ const directoryView = (()=>{
       return link(u.origin,u.hostname.replace(/^www\./,""));
     }catch{return null;}
   };
+  function showReport(box,answer){
+    box.replaceChildren();
+    box.hidden=!answer?.details?.length;
+    if(box.hidden)return;
+    const labels={
+      added:["added","Добавлено","Карточка в списке новых клиентов."],
+      known:["known","Уже известна","Есть совпадение в Б24, 1С или Sellbird."],
+      repeat:["known","Повтор в выдаче","Домен или реквизиты уже встречались в этом поиске."],
+      city:["rejected","Не подтверждён город","Не удалось подтвердить город «"+answer.city+"»."],
+      industry:["rejected","Не подтверждена отрасль","На сайте нет совпадения с запросом «"+answer.phrase+"»."],
+      industry_city:["rejected","Не подтверждены отрасль и город","На сайте не нашли подтверждения ни для отрасли, ни для города."],
+      reference:["rejected","Справочный ресурс","Нет подтверждённого сайта предприятия."],
+      unavailable:["unavailable","Сайт не открылся","Не удалось проверить содержимое сайта."]
+    };
+    const when=new Date(answer.created*1000).toLocaleString("ru-RU",
+      {day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Yekaterinburg"});
+    const header=el("summary","sb-report-head");
+    const title=el("span","sb-title");
+    title.append(el("strong","","Результаты поиска · "+answer.checked),
+      el("small","sb-muted",[answer.phrase,answer.city,answer.engine==="codex"?"Codex":"Обычный поиск",when].filter(Boolean).join(" · ")));
+    header.append(title,el("span","sb-badge","Добавлено "+answer.added),el("span","sb-chevron","›"));
+    const filters=el("div","sb-report-filters"),rows=el("div","sb-report-rows");
+    filters.setAttribute("role","group");
+    filters.setAttribute("aria-label","Отбор результатов поиска");
+    const records=answer.details.map(detail=>{
+      const [group,status,reason]=labels[detail.status]||labels.unavailable;
+      const line=el("div","sb-result"),identity=el("div","sb-title"),result=el("div","sb-title");
+      line.dataset.group=group;
+      if(detail.name)identity.append(el("strong","",detail.name));
+      const address=detail.host&&site(detail.host);
+      if(address)identity.append(address);
+      if(!address&&!detail.name)identity.append(el("span","","Ссылка недоступна"));
+      result.append(el("strong","sb-result-status",status),el("small","sb-muted",reason));
+      line.append(identity,result);
+      return {group,line};
+    });
+    const buttons=[];
+    function select(group){
+      for(const b of buttons)b.setAttribute("aria-pressed",String(b.dataset.group===group));
+      rows.replaceChildren(...records.filter(r=>group==="all"||r.group===group).map(r=>r.line));
+    }
+    for(const [group,label] of [["all","Все"],["added","Добавлено"],["known","Уже известны"],
+        ["rejected","Не подошли"],["unavailable","Не открылись"]]){
+      const count=group==="all"?records.length:records.filter(r=>r.group===group).length;
+      if(!count)continue;
+      const b=button(label+" · "+count,()=>select(group),"btn btn-sm");
+      b.dataset.group=group;buttons.push(b);filters.append(b);
+    }
+    select("all");
+    box.append(header,filters,rows);
+    box.open=true;
+  }
   async function post(action,body){
     const r=await authFetch("/api/directory/"+action,{method:"POST",
       headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -134,7 +186,14 @@ const directoryView = (()=>{
     const stamp=el("div","sb-stamp"),list=el("div","sb-list"),pager=el("div","sb-pager");
     const state=el("div","sb-state");state.setAttribute("role","status");
     bar.append(term,stamp);
-    let offset=0,sequence=0,last="",timer,run,ai;
+    let offset=0,sequence=0,last="",timer,run,ai,report,reportKey="";
+    const restoreReport=(answer,force=false)=>{
+      if(!report)return;
+      const key=answer?JSON.stringify(answer):"";
+      if(!force&&key===reportKey)return;
+      reportKey=key;
+      showReport(report,answer);
+    };
     const enableSearch=ready=>{
       if(run)run.disabled=!ready||run.dataset.busy==="yes";
       if(ai)ai.disabled=run.disabled;
@@ -147,6 +206,7 @@ const directoryView = (()=>{
         const result=await post("page",{kind,query:term.value.trim(),offset});
         if(ticket!==sequence||!section.classList.contains("active"))return;
         enableSearch(result.ready);
+        if(report&&run.dataset.busy!=="yes")restoreReport(result.last_search);
         const opts={hour:"2-digit",minute:"2-digit",timeZone:"Asia/Yekaterinburg"};
         const when=ts=>new Date(ts*1000).toLocaleTimeString("ru-RU",opts);
         stamp.textContent=result.ready?"Обновлено в "+when(result.updated)+" · каждый час":
@@ -171,7 +231,8 @@ const directoryView = (()=>{
         if(!result.items.length&&offset>0){offset=0;return reload()}
         if(!result.total){
           state.textContent=term.value?"Ничего не найдено. Измените запрос.":kind==="new"?
-            "Задайте отрасль и город, чтобы найти новых клиентов.":"В Б24 пока нет закреплённых за вами карточек в этом разделе.";
+            (reportKey?"В списке новых клиентов пока нет карточек.":"Задайте отрасль и город, чтобы найти новых клиентов."):
+            "В Б24 пока нет закреплённых за вами карточек в этом разделе.";
           return;
         }
         state.textContent="Показаны "+(offset+1)+"–"+(offset+result.items.length)+" из "+result.total;
@@ -184,6 +245,7 @@ const directoryView = (()=>{
       }catch(e){
         if(ticket===sequence){
           last="";list.replaceChildren();pager.replaceChildren();stamp.textContent="";
+          restoreReport(null);
           enableSearch(false);
           state.textContent=e.message||"Не удалось получить данные.";
         }
@@ -216,14 +278,14 @@ const directoryView = (()=>{
         const useCodex=!!ai&&e.submitter===ai;
         const active=useCodex?ai:run,caption=active.textContent;
         run.dataset.busy="yes";enableSearch(false);active.textContent="Ищем…";
+        report.open=false;
         note.textContent=useCodex?"Codex ищет сайты. Sellbird проверит их по вашим базам. Это может занять до трёх минут.":
           "Ищем сайты и проверяем найденные компании. Это может занять до двух минут.";
         try{
           const answer=await post("find",{phrase:phrase.value.trim(),city:city.value.trim(),engine:useCodex?"codex":"web"});
+          restoreReport(answer,true);
           const parts=[useCodex?"Codex":"Обычный поиск","Проверено "+answer.checked,"Добавлено "+answer.added];
-          if(answer.duplicates)parts.push("Уже известны "+answer.duplicates);
-          if(answer.unavailable)parts.push("Сайты не открылись "+answer.unavailable);
-          if(answer.unrelated)parts.push("Не совпали отрасль или город "+answer.unrelated);
+          if(answer.skipped)parts.push("Пропущено "+answer.skipped);
           if(answer.cached)parts.push("Использована недавняя выдача с повторной проверкой сайтов");
           note.textContent=answer.checked?parts.join(" · "):"Запрос совпал с существующей записью. Повторный поиск не запущен.";
           offset=0;term.value="";
@@ -235,7 +297,8 @@ const directoryView = (()=>{
           run.dataset.busy="";active.textContent=caption;await reload();
         }
       };
-      root.append(form);
+      report=el("details","sb-report");report.hidden=true;
+      root.append(form,report,el("strong","sb-found-title","Сохранённые новые клиенты"));
     }
     root.append(bar,state,list,pager);
     section.append(root);

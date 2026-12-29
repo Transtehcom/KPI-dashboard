@@ -36,7 +36,8 @@ class ClientRoutes:
             if route=="/api/directory/find":
                 if set(body) not in ({"phrase","city"},{"phrase","city","engine"}) or not all(isinstance(v,str) for v in body.values()):
                     raise ValueError
-                result=self.search.find(uid,body["phrase"],body["city"],authorized,engine=body.get("engine","web"))
+                result=self.search.find(uid,body["phrase"],body["city"],authorized,
+                                        engine=body.get("engine","web"),workspace=key)
             else:
                 letters=route.startswith("/api/kpi-letters/")
                 if set(body)-({"query","offset"} if letters else {"query","offset","kind"}):
@@ -50,9 +51,12 @@ class ClientRoutes:
                     if not result["ready"]:
                         raise NotReady("Справочники обновляются. Повторите позже.")
                     result={"items":[recipient(item,kind) for item in result["items"]],"total":result["total"]}
-                elif self.sync:
-                    result["next"]=int(self.sync.next_at)
-                    result["updating"]=self.sync.busy.locked()
+                else:
+                    if kind=="new" and result["ready"]:
+                        result["last_search"]=self.search.last_report(uid,key)
+                    if self.sync:
+                        result["next"]=int(self.sync.next_at)
+                        result["updating"]=self.sync.busy.locked()
             if not authorized():
                 raise PermissionError
             return handler.send_json(result)

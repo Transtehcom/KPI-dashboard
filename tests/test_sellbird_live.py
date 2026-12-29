@@ -114,6 +114,39 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(json.loads(self.request(other+"directory/page",admin,{"kind":"new"})[2])["total"],0)
         self.assertEqual(self.request(path+"personal/dispatch",token,{})[0],403)
 
+    def test_zero_added_report_is_visible_only_in_own_search_and_survives_reload(self):
+        token,path=self.sign_in("sales")
+        boss,boss_path=self.sign_in("admin")
+        finder=self.app.sellbird_clients.search
+        finder.peers=lambda:set()
+        finder.codex=lambda sector,city:{"status":"ok","sites":[
+            {"url":"https://alpha.example/private?info=secret","name":"Первая"},
+            {"url":"https://another.test","name":"Вторая"}]}
+        def inspect(action,data):
+            self.assertEqual((action,data["hosts"]),("inspect",["another.test"]))
+            return [dict(web=["another.test"],name="Вторая",industry_match=True,city_match=False,
+                         emails=["redacted@another.test"],phones=["+79990001000"])]
+        finder.provider=inspect
+        args={"city":"Пермь","phrase":"Силикатные панели","engine":"codex"}
+        code,_,body=self.request(path+"directory/find",token,args)
+        self.assertEqual(code,200)
+        result=json.loads(body)
+        self.assertEqual((result["checked"],result["added"],result["duplicates"],result["unrelated"]),(2,0,1,1))
+        self.assertEqual(result["details"],[
+            {"name":"Первая","host":"alpha.example","status":"known"},
+            {"name":"Вторая","host":"another.test","status":"city"}])
+        for value in ("secret","redacted","79990001000","Альфа","test@alpha.example"):
+            self.assertNotIn(value,str(result))
+        page=json.loads(self.request(path+"directory/page",token,{"kind":"new"})[2])
+        self.assertEqual(page["total"],0)
+        self.assertEqual(page["last_search"]["details"],result["details"])
+        self.assertFalse(json.loads(self.request(boss_path+"directory/page",boss,{"kind":"new"})[2]).get("last_search"))
+        self.assertNotIn("last_search",json.loads(self.request(path+"kpi-letters/crm-new",token,{})[2]))
+        self.assertNotIn("last_search",json.loads(self.request(path+"directory/page",token,{"kind":"contacts"})[2]))
+        self.assertEqual(self.request(path+"directory/page",boss,{"kind":"new"})[0],403)
+        self.app.sellbird_clients.directory.failed()
+        self.assertNotIn("last_search",json.loads(self.request(path+"directory/page",token,{"kind":"new"})[2]))
+
     def test_codex_search_is_explicit_scoped_and_requests_cannot_change_worker_settings(self):
         token,path=self.sign_in("sales")
         denied,_=self.sign_in("denied")

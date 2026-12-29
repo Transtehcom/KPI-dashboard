@@ -117,6 +117,28 @@ class ProspectingTests(unittest.TestCase):
         self.assertEqual(self.engine.find("12","автоматика","Пермь",lambda:True)["added"],0)
         self.assertEqual(self.provider.call_count,3)
 
+    def test_details_trace_each_checked_result_without_contact_data(self):
+        hits=[{"web":[h+".test"]} for h in ("first","other","wrong","far","both","down","repeat")]
+        hits.append({"web":["blog.first.test"]})
+        self.provider.side_effect=[hits,[
+            dict(web=["first.test"],name="Первый",industry_match=True,city_match=True,emails=["x@first.test"]),
+            dict(web=["other.test"],name="Второй",industry_match=True,city_match=True,emails=["office@mail.ru"]),
+            dict(web=["wrong.test"],industry_match=False,city_match=True),
+            dict(web=["far.test"],industry_match=True,city_match=False),
+            dict(web=["both.test"],industry_match=False,city_match=False),
+            dict(web=["repeat.test"],industry_match=True,city_match=True,emails=["x@first.test"])]]
+        result=self.engine.find("11","Силикатные панели","Пермь",lambda:True)
+        details=result["details"]
+        self.assertEqual(result["checked"],len(details))
+        self.assertEqual([x["status"] for x in details],
+                         ["added","known","industry","city","industry_city","unavailable","repeat","repeat"])
+        self.assertEqual([x["host"] for x in details],[h["web"][0] for h in hits])
+        self.assertEqual((result["added"],result["duplicates"],result["unrelated"],result["unavailable"]),(1,3,3,1))
+        self.assertEqual(details[0]["name"],"Первый")
+        self.assertTrue(all(set(x)=={"status","name","host"} for x in details))
+        self.assertNotIn("@",str(details))
+        self.assertEqual(self.d.page("11","new")["total"],1)
+
     def test_preserve_local_subdomain_once_and_require_positive_evidence(self):
         self.provider.side_effect=[[{"web":["ekb.factory.test"]},{"web":["shop.factory.test"]}],
                                    [{"web":["ekb.factory.test"],"city_match":True}]]
@@ -124,6 +146,22 @@ class ProspectingTests(unittest.TestCase):
         self.assertEqual(self.provider.call_args_list[1].args[1]["hosts"],["ekb.factory.test"])
         self.assertEqual(result["added"],0)
         self.assertEqual(result["unrelated"],1)
+
+    def test_report_is_linked_to_workspace_and_owner_then_expires(self):
+        self.provider.return_value=[{"web":["sever.example"],"name":"office@secret.test"}]
+        result=self.engine.find("11","автоматика","Пермь",lambda:True,workspace="first")
+        self.assertEqual(result["details"],[dict(host="sever.example",name="",status="known")])
+        self.assertEqual(self.engine.last_report("11","first"),result)
+        self.assertIsNone(self.engine.last_report("12","first"))
+        self.assertIsNone(self.engine.last_report("11","second"))
+        self.d.clock=lambda:result["created"]+86400
+        self.assertIsNone(self.engine.last_report("11","first"))
+
+    def test_sites_that_all_fail_still_have_reviewable_rows(self):
+        self.provider.side_effect=[[{"web":["factory.test"]},{"web":["other.test"]}],TimeoutError()]
+        result=self.engine.find("11","автоматика","Пермь",lambda:True)
+        self.assertEqual([x["status"] for x in result["details"]],["unavailable","unavailable"])
+        self.assertEqual((result["added"],result["unavailable"],result["duplicates"]),(0,2,0))
 
     def test_known_company_never_goes_to_provider(self):
         for phrase in ("ООО Северный завод","SEVER.example","https://sever.example"):
@@ -155,8 +193,9 @@ class ProspectingTests(unittest.TestCase):
             with self.assertRaisesRegex(NotReady,message):
                 self.engine.find("11","автоматика","Пермь",lambda:True)
         self.provider.side_effect=[[{"web":["factory.test"]}],[]]
-        with self.assertRaisesRegex(NotReady,"открыть"):
-            self.engine.find("11","автоматика","Пермь",lambda:True)
+        result=self.engine.find("11","автоматика","Пермь",lambda:True)
+        self.assertEqual(result["details"][0]["status"],"unavailable")
+        self.assertEqual(result["unavailable"],1)
 
     def test_reject_other_city_and_unrelated_homepage_without_losing_valid_site(self):
         self.provider.side_effect=[[{"web":["a.test"],"city_match":False},{"web":["b.test"],"city_match":True},
@@ -175,8 +214,7 @@ class ProspectingTests(unittest.TestCase):
         offline={"status":"unavailable","hits":[]}
         self.provider.side_effect=[hits,[],offline,offline,[{"web":["abc.test"],"name":"Склад Восток",
             "industry_match":True,"city_match":True}],offline,offline,offline,offline]
-        with self.assertRaisesRegex(NotReady,"открыть"):
-            self.engine.find("11","автоматика","Пермь",lambda:True)
+        self.assertEqual(self.engine.find("11","автоматика","Пермь",lambda:True)["unavailable"],1)
         d=Directory(self.d.con)
         d.publish(self.s)
         engine=Prospecting(d,self.provider,lambda:set())
@@ -196,8 +234,7 @@ class ProspectingTests(unittest.TestCase):
         hits={"status":"ok","hits":[{"web":["abc.test"],"emails":["private@abc.test"],"name":"Склад Восток"},
                                     {"web":["sever.example"]}]}
         self.provider.side_effect=[hits,[]]
-        with self.assertRaises(NotReady):
-            self.engine.find("11","автоматика","Пермь",lambda:True)
+        self.assertEqual(self.engine.find("11","автоматика","Пермь",lambda:True)["added"],0)
         self.assertEqual(self.d.recent_sites(" Автоматика ","ПЕРМЬ"),["abc.test"])
         self.assertEqual(self.d.recent_sites("автоматика","Тюмень"),[])
         text=str(self.d.con.execute("SELECT * FROM sellbird_search_sites").fetchall())
