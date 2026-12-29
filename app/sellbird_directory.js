@@ -177,6 +177,7 @@ const directoryView = (()=>{
       sign.append(el("span","sb-badge","Тест · Только черновики"),button("Выйти",logout));
     }else{
       if(document.getElementById("kpi-drafts-only"))sign.append(el("span","sb-badge",
+        document.getElementById("personal-draft")?.dataset?.delivery?"Отправка с подтверждением":
         document.getElementById("personal-draft")?.dataset?.register?"Оформление без отправки":"Только черновики"));
       const back=el("a","btn btn-sm","В дашборд");
       back.href="/";

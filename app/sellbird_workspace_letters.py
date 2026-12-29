@@ -169,6 +169,33 @@ def update(db, key, revision, row, letter_id="", *, exclusions=()):
         return _record(db,key)
 
 
+def _receipt(db, request):
+    """Mark one manual draft after confirmed SMTP acceptance. No sender runs here."""
+    key, letter = request.get("id"), request.get("letterId")
+    mid, stamp = request.get("messageId"), request.get("sentAt")
+    if (not re.fullmatch(r"[1-9]\d{0,15}",str(letter))
+            or not isinstance(mid, str) or not re.fullmatch(r"<[\w.-]+@transtehcom\.ru>",mid)
+            or not isinstance(stamp,str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d",stamp)):
+        raise Conflict("Не удалось проверить подтверждение почтового сервера.")
+    sent = datetime.fromisoformat(stamp).astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        found = db.execute("""SELECT o.status, o.message_id FROM outbox o JOIN ttk_letter_documents d ON d.item=o.id
+                            WHERE o.id=? AND d.letter_id=? AND o.kind='manual'""",(key,str(letter))).fetchone()
+        if not found:
+            raise Conflict("Нет связанного письма Sellbird.")
+        if found["status"]=="sent" and found["message_id"]==mid:
+            return {"ok":True}
+        if _record(db,key)["revision"]!=request.get("revision"):
+            raise Conflict("Черновик изменился после проверки.")
+        db.execute("""UPDATE outbox SET status='sent', sent_at=?, updated_at=?, provider='smtp',
+                   message_id=?, thread_ref=?, approved_by='human', error=''
+                   WHERE id=? AND kind='manual' AND status='pending_review'""",(sent,sent,mid,mid,key))
+        db.execute("""UPDATE prospects SET status='contacted' WHERE id=(SELECT prospect_id FROM outbox WHERE id=?)
+                      AND status IN ('new','queued')""",(key,))
+    return {"ok":True}
+
+
 def execute(db, request, exclusions=()):
     action=request.get("action")
     offset=request.get("offset",0)
@@ -182,9 +209,21 @@ def execute(db, request, exclusions=()):
         _metadata(db)
         row=db.execute("SELECT item FROM ttk_letter_documents WHERE letter_id=?", (request["letterId"],)).fetchone()
         return {"id":row[0] if row else ""}
-    if action == "one":
+    if action=="mail-receipt":
+        return _receipt(db,request)
+    if action in ("one","mail-check"):
         result=one(db,request["id"])
         result["blocked"]=_blocked(db,result["email"],exclusions)
+        if action=="mail-check":
+            paused=db.execute("SELECT value FROM settings WHERE key='sending_paused'").fetchone()
+            if paused and paused[0]:
+                raise Conflict("Отправка приостановлена в Sellbird.")
+            if not result["letterId"] or result["blocked"]:
+                raise Conflict("Письмо не связано с Б24 или для получателя действует запрет.")
+            target=db.execute("""SELECT p.email FROM prospects p JOIN outbox o ON o.prospect_id=p.id
+                               WHERE o.id=?""",(request["id"],)).fetchone()
+            if not target or target[0].strip().lower()!=result["email"].strip().lower():
+                raise Conflict("Почта адресата изменилась в Sellbird.")
         return result
     if action not in ("create","update"):
         raise Conflict("Действие недоступно.")
@@ -213,13 +252,13 @@ def add_routes(router, dash, root):
     from pathlib import Path
     from fastapi import HTTPException, Request
     from sellbird.config import load_config
-    from sellbird.gate import do_not_contact_match
+    from sellbird.gate import do_not_contact_match, pre_send_check
 
     def process(path, payload):
         if path != (root/"data"/"sellbird.db").resolve() or root not in path.parents:
             raise Conflict("База личного кабинета недоступна.")
         exclusions=[]
-        if payload.get("action") in ("create","update","one"):
+        if payload.get("action") in ("create","update","one","mail-check"):
             entries=load_config(str(root/"sellbird.yaml")).compliance.do_not_contact
             exclusions=list(entries)
             for row in payload.get("rows",[]):
@@ -227,7 +266,12 @@ def add_routes(router, dash, root):
                     exclusions.append(row["email"])
         with closing(sqlite3.connect(path.as_uri()+"?mode=rw",uri=True,timeout=10)) as db:
             db.row_factory=sqlite3.Row
-            return execute(db,payload,exclusions)
+            result=execute(db,payload,exclusions)
+            if payload.get("action")=="mail-check":
+                body=result["body"]+payload.get("tail","")
+                if not pre_send_check(result["email"],result["subject"],body,kind="manual",do_not_contact=exclusions):
+                    raise Conflict("Правила отправки Sellbird не пропустили письмо. Проверьте адрес, текст и ссылки.")
+            return result
 
     @router.post("/api/personal/letterbook")
     async def letterbook(request: Request):

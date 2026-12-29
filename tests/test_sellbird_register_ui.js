@@ -4,15 +4,16 @@ const {test} = require("node:test");
 const {execFileSync} = require("node:child_process");
 const fs = require("node:fs");
 
-test("one save registers the selected letters, preserves file scope and opens the receipt", {
-  skip:!process.env.TTK_TEST_BROWSER, timeout:45000
-},async t=>{
+const options={skip:!process.env.TTK_TEST_BROWSER, timeout:45000};
+test("one save registers the selected letters and preserves file scope",options,t=>scenario(t,false));
+test("mailbox setup, selection and separate confirmation send only the reviewed subset",options,t=>scenario(t,true));
+async function scenario(t,delivery) {
   const {chromium}=require("playwright");
   const html=execFileSync("python",["-B","-c",[
     "from app import sellbird_panel as p,sellbird_clients as c",
     "import sys",
     "data=b'<html lang=\"en\"><head><meta charset=\"utf-8\"></head><body><div class=\"active\" id=\"prospects\"><div class=\"section-head\"></div></div><div id=\"outbox-banner\"></div></body></html>'",
-    "page=p.mounted_content('/',data,'/sellbird/test',drafts_only=True,registration=True)",
+    "page=p.mounted_content('/',data,'/sellbird/test',drafts_only=True,registration=True,delivery="+(delivery?"True":"False")+")",
     "sys.stdout.buffer.write(c.mount_directory('/',page))"
   ].join("\n")],{encoding:"utf8"});
   const browser=await chromium.launch({executablePath:process.env.TTK_TEST_BROWSER,headless:true,
@@ -21,6 +22,9 @@ test("one save registers the selected letters, preserves file scope and opens th
   const page=await browser.newPage({serviceWorkers:"block",locale:"ru-RU",viewport:{width:1366,height:850}});
   page.setDefaultTimeout(5000);
   const errors=[],created=[],single=[],unhandled=[];
+  const confirmed=[],reviewed=[];
+  const sender="test@transtehcom.ru";
+  let box={address:sender,connected:false,revision:null,signature:""};
   page.on("pageerror",e=>errors.push(e.message));
   const people=Array.from({length:20},(_,i)=>({id:String(i+1),company:"Завод "+(i+1),
     contacts:[{companyId:String(i+1),email:"factory"+i+"@example.test"}]}));
@@ -39,14 +43,26 @@ test("one save registers the selected letters, preserves file scope and opens th
       emails:["buyer@example.test"],companies:[{id:"11",name:"Завод А"},{id:"12",name:"Завод Б"}]}]});
     const data=req.postDataJSON();
     switch(path.split("/").pop()){
-      case "library":return json({crm:true,registration:true,manager:true,personalDirectory:true,
+      case "library":return json({crm:true,registration:true,delivery,manager:true,personalDirectory:true,
         documents:{"494":"Свободное письмо"},free:["494"],variables:[],templates:[],batchLimit:100});
       case "directory":return json({items:[],total:0});
       case "crm-companies":return json({items:people,total:20});
       case "preview":return json({rows:data.rows.map((r,index)=>({...r,index,subject:data.spec.subject,body:data.spec.body}))});
       case "create":created.push(data);return json({rows:data.rows.map((r,i)=>({state:"created",id:"a"+i}))});
       case "registrations":return json({items:people.map((r,i)=>({id:"a"+i,created:1234567890,company:r.company,
-        letterId:String(500+i),number:String(2001+i),date:"2026-12-29",files:i?1:2,status:"ready"}))});
+        letterId:String(500+i),number:String(2001+i),date:"2026-12-29",files:i?1:2,status:"ready",
+        delivery:confirmed.length&&[0,2].includes(i)?{state:"sent",sender,accepted:"2026-12-29T12:15:00+05:00"}:null}))});
+      case "mailbox":return json(box);
+      case "mail-connect":
+        if(data.address!==sender || data.password!=="test-password")return route.fulfill({status:403,json:{error:"Неверные данные"}});
+        box={address:sender,connected:true,revision:"revision",signature:data.signature};
+        return json(box);
+      case "mail-review":
+        reviewed.push(data.ids);
+        return json({ticket:"review"+reviewed.length,sender,items:data.ids.map((id,i)=>({
+          id,company:"Завод "+id,letterId:"51"+i,number:String(2001+i),address:id+"@example.test",
+          subject:"Проверка "+id,body:"Текст\n\n"+box.signature,files:i+1}))});
+      case "mail-confirm":confirmed.push(data);return json({selected:2});
       case "draft":single.push(data);return json({success:true,state:"created",id:"s1"});
       default:unhandled.push(path);return route.abort();
     }
@@ -76,6 +92,43 @@ test("one save registers the selected letters, preserves file scope and opens th
   assert.equal(await page.locator("#sbl-registrations a").first().getAttribute("href"),
     "https://crm.transtehcom.ru/crm/type/1050/details/500/");
   assert.match(await page.textContent("#sbl-progress"),/20 из 20/);
+  if(delivery) {
+    await page.click('[data-tab="mailbox"]');
+    await page.waitForSelector("#sbl-mail-password:visible");
+    assert.equal(await page.inputValue("#sbl-mail-address"),sender);
+    assert.equal(await page.isEditable("#sbl-mail-address"),false);
+    await page.fill("#sbl-mail-password","test-password");
+    await page.fill("#sbl-mail-signature","Сотрудник");
+    await page.click("#sbl-mail-save");
+    await page.waitForSelector("#sbl-mail-remove:visible");
+    assert.equal(await page.inputValue("#sbl-mail-password"),"");
+    assert.deepEqual(confirmed,[]);
+    await page.click('[data-tab="registrations"]');
+    await page.waitForSelector('#sbl-registrations [data-deliver]');
+    assert.equal(await page.locator("[data-deliver]:checked").count(),0);
+    await page.check('[data-deliver="a0"]');
+    await page.check('[data-deliver="a2"]');
+    await page.click("#sbl-action");
+    await page.waitForSelector("#sbl-mail-review-list .sbl-tile");
+    assert.match(await page.textContent("#sbl-mail-review-list"),/a2@example\.test/);
+    assert.match(await page.textContent("#sbl-mail-review-list"),/Сотрудник/);
+    assert.equal(await page.isDisabled("#sbl-action"),true);
+    assert.deepEqual(confirmed,[]);
+    await page.click("#sbl-mail-back");
+    await page.waitForSelector('[data-deliver="a2"]:checked');
+    await page.click("#sbl-action");
+    await page.check("#sbl-mail-agree");
+    assert.deepEqual(confirmed,[]);
+    await page.click("#sbl-action");
+    await page.waitForSelector('#sbl-registrations [data-state="sent"]');
+    assert.deepEqual(reviewed,[["a0","a2"],["a0","a2"]]);
+    assert.deepEqual(confirmed,[{ticket:"review2",confirmed:true}]);
+    assert.equal(await page.locator("#sbl-registrations [data-deliver]").count(),18);
+    assert.equal(await page.locator("#sbl-registrations [data-deliver]:checked").count(),0);
+    assert.doesNotMatch(await page.locator("body").innerText(),/Отправка отключена|Только черновики/);
+  } else {
+    assert.equal(await page.locator('[data-tab="mailbox"]:visible').count(),0);
+  }
   await page.click("#sbl-close");
   await page.evaluate(()=>directoryView("prospects"));
   await page.click("#prospects summary");
@@ -95,4 +148,4 @@ test("one save registers the selected letters, preserves file scope and opens th
   assert.equal(await page.locator("#personal-dispatch").count(),0);
   assert.deepEqual(errors,[]);
   assert.deepEqual(unhandled,[]);
-});
+}

@@ -120,6 +120,13 @@ def install(app):
             return sellbird_desk.workspace(panel,req)
         return work
     job=Queue(path,directory/"letters_state.json",authorize,connect)
+    from . import sellbird_delivery
+    if sellbird_delivery.enabled(app.config):
+        try:
+            job.delivery=sellbird_delivery.Delivery(job)
+            print("Sellbird confirmed delivery ready",flush=True)
+        except Exception as exc:
+            print("Sellbird confirmed delivery unavailable",type(exc).__name__,flush=True)
     job.start()
     return job
 
@@ -205,6 +212,7 @@ class Queue:
         self.wake=threading.Event()
         self.shutdown=threading.Event()
         self.thread=None
+        self.delivery=None
         self.db.executescript("""
             PRAGMA foreign_keys=ON;
             PRAGMA secure_delete=ON;
@@ -404,6 +412,8 @@ class Queue:
     def close(self):
         self.shutdown.set()
         self.wake.set()
+        if self.delivery:
+            self.delivery.close()
         if self.thread:
             self.thread.join(timeout=12)
             if self.thread.is_alive():

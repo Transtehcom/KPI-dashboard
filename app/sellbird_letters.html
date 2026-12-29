@@ -6,6 +6,7 @@
   <div class="sbl-actions">
     <button class="btn" type="button" data-sbl-open="library">Шаблоны</button>
     <button class="btn" type="button" data-sbl-open="exchange">Обмен с Б24</button>
+    <button class="btn" type="button" data-sbl-open="mailbox" hidden>Мой ящик</button>
     <button class="btn" type="button" data-sbl-open="registrations" hidden>Оформление в Б24</button>
     <button class="btn btn-primary" type="button" data-sbl-open="compose">Подготовить письма</button>
   </div>
@@ -22,6 +23,7 @@
       <button data-tab="library" type="button">Шаблоны</button>
       <button data-tab="exchange" type="button">Черновики и Б24</button>
       <button data-tab="registrations" type="button" hidden>Оформление в Б24</button>
+      <button data-tab="mailbox" type="button" hidden>Мой ящик</button>
     </nav>
   </header>
   <main class="sbl-main" id="sbl-main">
@@ -111,8 +113,43 @@
     <section data-panel="registrations" hidden>
       <div class="sbl-row"><h2>Оформление в Б24</h2><strong id="sbl-progress" class="sbl-chip"></strong></div>
       <p>Здесь видны только ваши новые письма. После регистрации в реестре появится исходящий номер. Готовый PDF и приложения можно открыть в карточке. Письма клиентам не отправляются.</p>
+      <div id="sbl-mail-tools" class="sbl-row" hidden>
+        <label class="sbl-check"><input type="checkbox" id="sbl-mail-all">Выбрать готовые на этой странице</label>
+        <button type="button" id="sbl-mail-refresh">Обновить статус</button>
+      </div>
       <div class="sbl-stack" id="sbl-registrations"></div>
       <div id="sbl-reg-pages" class="sbl-row"></div>
+    </section>
+    <section data-panel="mailbox" hidden>
+      <div class="sbl-row"><h2>Мой ящик</h2><strong id="sbl-mail-state" class="sbl-chip"></strong></div>
+      <div class="sbl-grid">
+        <form id="sbl-mail-form" hidden autocomplete="off">
+          <label>Рабочий адрес из Б24<input type="email" id="sbl-mail-address" autocomplete="off" readonly></label>
+          <label>Пароль приложения VK WorkSpace<input type="password" id="sbl-mail-password" autocomplete="new-password" maxlength="256" required></label>
+          <label>Подпись к письму, если нужна<textarea id="sbl-mail-signature" rows="4" maxlength="1500" placeholder="Например, имя, должность и телефон"></textarea></label>
+          <div class="sbl-actions">
+            <button type="submit" class="sbl-primary" id="sbl-mail-save">Подключить ящик</button>
+            <button type="button" id="sbl-mail-remove" hidden>Отключить</button>
+          </div>
+        </form>
+        <div class="sbl-tile sbl-mail-guide">
+          <h3>Как подключить почту</h3>
+          <p>Откройте настройки безопасности рабочей почты и создайте отдельный пароль приложения для почтовой программы. Введите его здесь. Основной пароль не нужен.</p>
+          <p>Пароль приложения сохранится в защищённом хранилище Windows. Sellbird проверит отправку через SMTP без пробного письма. Входящая почта не загружается.</p>
+          <p>Для замены пароля или подписи введите текущий пароль приложения и сохраните настройки. Новая подпись будет видна при проверке писем.</p>
+          <button type="button" id="sbl-mail-go">К оформленным письмам</button>
+        </div>
+      </div>
+    </section>
+    <section data-panel="mail-review" hidden>
+      <div class="sbl-row">
+        <h2>Проверка перед отправкой</h2>
+        <button type="button" id="sbl-mail-back">Вернуться к выбору</button>
+      </div>
+      <div id="sbl-mail-from" class="sbl-mail-strip"></div>
+      <p>Каждый получатель увидит только своё письмо. PDF и приложения можно проверить по ссылке на карточку Б24.</p>
+      <div class="sbl-stack" id="sbl-mail-review-list"></div>
+      <label class="sbl-check sbl-mail-strip"><input type="checkbox" id="sbl-mail-agree">Проверил адреса, тексты и вложения. Подтверждаю отправку выбранных писем.</label>
     </section>
     <section data-panel="exchange" hidden>
       <h2>Черновики и Б24</h2>

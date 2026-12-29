@@ -23,6 +23,15 @@
 .sbl-entry [hidden],#personal-draft [hidden] {display:none!important}
 #sbl .sbl-reg-info {display:grid;gap:6px;overflow-wrap:anywhere;min-width:0}
 #sbl .sbl-reg-status {color:var(--fg2)}
+#sbl .sbl-mail-guide {background:var(--subtle);gap:14px}
+#sbl .sbl-mail-strip {background:var(--subtle);color:var(--fg);border:1px solid var(--line);border-radius:11px;padding:13px 15px;overflow-wrap:anywhere}
+#sbl #sbl-mail-tools {border-bottom:1px solid var(--line);padding-bottom:10px}
+#sbl #sbl-mail-review-list p {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+#sbl [data-state=sent] .sbl-reg-status,#sbl #sbl-mail-review-list a {color:var(--accent)}
+#sbl :is([data-state=failed],[data-state=uncertain]) .sbl-reg-status {color:var(--bad,#b94a36)}
+#sbl .sbl-tile:has([data-deliver]:checked) {border-color:var(--accent);box-shadow:inset 3px 0 var(--accent)}
+#sbl #sbl-mail-form [readonly] {background:var(--subtle)}
+#sbl #sbl-mail-form {min-width:0}
 #sbl [data-state=ready] .sbl-reg-status,#sbl .sbl-reg-info a {color:var(--accent)}
 #sbl :is([data-state=error],[data-state=uncertain],[data-state=conflict],[data-state=review],[data-state=attachments],[data-state=pdf_error]) .sbl-reg-status {color:var(--bad,#b94a36)}
 #sbl #sbl-shared {background:var(--subtle);margin:12px 0}

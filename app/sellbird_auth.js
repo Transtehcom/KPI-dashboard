@@ -53,6 +53,10 @@ async function showPersonalSender(el) {
     const a = await r.json();
     const ownerLabel=document.getElementById("pilot-owner")||document.getElementById("sellbird-owner");
     if (ownerLabel) ownerLabel.textContent=a.name;
+    if (a.delivery) {
+      el.textContent = el.id==="personal-settings" ? a.name+" · Для отправки подключите свой ящик. Письма уходят только после подтверждения." : a.name;
+      return;
+    }
     if (document.getElementById("kpi-drafts-only")) {
       el.textContent = el.id === "personal-settings" ? a.name + (document.getElementById("personal-draft")?.dataset?.register
         ? " · Регистрация в Б24. Отправка отключена." : " · Только черновики. Отправка отключена.") : a.name;
@@ -264,7 +268,8 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       if (revision === submitted) form.reset();
       const receipt = () => revision === submitted ? (registration ?
-        "Письмо сохранено. Номер и PDF появятся в разделе «Оформление в Б24». Отправка отключена." : "Черновик сохранён.") :
+        "Письмо сохранено. Номер и PDF появятся в разделе «Оформление в Б24». "+
+          (form.dataset.delivery?"Там же можно проверить и отправить письмо.":"Отправка отключена.") : "Черновик сохранён.") :
         "Предыдущая версия сохранена. Новые правки остались в форме.";
       status.textContent = receipt();
       if (typeof loadOutbox === "function" && !await kpiRefreshOutbox()) {

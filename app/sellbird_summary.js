@@ -31,7 +31,9 @@ if (kpiDraftsOnly) {
   approvable = () => 0;
   sendingModeBanner = () => "";
   loadSetupStatus = () => {};
-  setupRailHtml = () => '<p class="cal-hint">Доступны только черновики. <a href="#outbox">Открыть исходящие</a></p>';
+  setupRailHtml = () => document.getElementById("personal-draft")?.dataset?.delivery
+    ? '<p class="cal-hint">Отправка после подтверждения. <a href="#outbox">Открыть исходящие</a></p>'
+    : '<p class="cal-hint">Доступны только черновики. <a href="#outbox">Открыть исходящие</a></p>';
 }
 const originalSetupSteps = setupSteps;
 const companyHelp = "What you sell and who you sell to. Fill in Your company, or ask your agent to train Sellbird on your website.";

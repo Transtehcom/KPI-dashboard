@@ -8,8 +8,10 @@ import threading
 from . import section_access, sellbird_bitrix, sellbird_exchange, sellbird_letters as letters, sellbird_profiles
 from .sellbird_session import PanelUnavailable
 from . import sellbird_registration as registration
+from . import sellbird_delivery
 
 ROUTES = {
+    **sellbird_delivery.ROUTES,
     "library": (), "template-save": ("id","revision","scope","name","mode","subject","body","document","intro","updated","generateIntro"),
     "template-remove": ("id","revision"), "preview": ("spec","rows"),
     "directory": ("query","offset"), "pending": ("offset",), "one": ("id",),
@@ -56,6 +58,7 @@ def handle(handler, url, panel, key, me, action, size):
     login,uid,role=me["login"],me.get("b24_user_id"),me.get("role")
     enabled=registration.enabled(app.config)
     queue=getattr(app,"sellbird_registration",None) if enabled else None
+    shipping=getattr(queue,"delivery",None) if sellbird_delivery.enabled(app.config) else None
     owner=(key,login,uid)
 
     def guard():
@@ -72,6 +75,14 @@ def handle(handler, url, panel, key, me, action, size):
 
     def dispatch(data):
         manager=role=="manager"
+        if action in sellbird_delivery.ROUTES:
+            if not shipping or not uid:
+                raise ERROR("Подтверждённая отправка недоступна.",403)
+            def recheck():
+                guard()
+                if not sellbird_delivery.enabled(app.config) or getattr(queue,"delivery",None) is not shipping:
+                    raise ERROR("Администратор остановил отправку.",403)
+            return shipping.handle(action,owner,session,me.get("name") or login,recheck,data)
         if action in ("library","template-save","template-remove"):
             with app.lock:
                 guard()
@@ -81,7 +92,7 @@ def handle(handler, url, panel, key, me, action, size):
                     letters.remove(app.con,key,manager,data.get("id"),data.get("revision"))
                     return {"ok":True}
                 return {"templates":letters.library(app.con,key), "manager":manager,"sender":me.get("name",""),
-                        "registration":enabled,
+                        "registration":enabled,"delivery":bool(shipping),
                         "documents":letters.DOCUMENTS,"free":sorted(letters.FREE_TEXT),
                         "variables":letters.VARIABLES,"batchLimit":letters.MAX_BATCH,
                         "personalDirectory":getattr(app,"sellbird_clients",None) is not None,"crm":bool(uid and
@@ -102,6 +113,8 @@ def handle(handler, url, panel, key, me, action, size):
                 raise ERROR("Регистрация недоступна. Проверьте службу и личную привязку к Б24.",503)
             if action=="registrations":
                 items=queue.listing(owner,101,offset)
+                if shipping:
+                    shipping.decorate(owner,items)
                 return {"items":items[:100],"next":offset+100 if len(items)>100 else None}
             if action=="registration-retry":
                 queue.retry(owner,item)
@@ -123,6 +136,8 @@ def handle(handler, url, panel, key, me, action, size):
             result=work(action=action,query=query,offset=offset)
             if action=="pending" and queue:
                 statuses={r["id"]:r for r in queue.listing(owner,items=[r["id"] for r in result["items"]])}
+                if shipping:
+                    shipping.decorate(owner,list(statuses.values()))
                 for row in result["items"]:
                     if row["id"] in statuses:
                         row["registration"]=statuses[row["id"]]
@@ -165,6 +180,8 @@ def handle(handler, url, panel, key, me, action, size):
         if action not in ROUTES:
             raise ERROR("Действие недоступно.",403)
         max_size=registration.MAX_REQUEST if enabled and action in ("create","register-single") else 8*1024*1024
+        if action in sellbird_delivery.ROUTES:
+            max_size=32*1024
         if (url.query or not 0<size<=max_size or len(h.get_all("Content-Length",[]))!=1
                 or h.get("Content-Type","").split(";",1)[0].strip().lower()!="application/json"):
             raise ERROR("Проверьте размер и формат запроса.")
@@ -175,7 +192,8 @@ def handle(handler, url, panel, key, me, action, size):
         if not isinstance(data,dict) or set(data).difference(ROUTES[action]):
             raise ERROR("Неизвестные поля запроса.")
         guard()
-        if action in ("create","register-single","registration-retry","update","confirm"):
+        if action in ("create","register-single","registration-retry","update","confirm",
+                      "mail-connect","mail-disconnect","mail-confirm","mail-reconcile"):
             lock=LOCKS[hash(key)%len(LOCKS)]
             if not lock.acquire(blocking=False):
                 raise ERROR("Идёт запись черновиков. Повторите после её завершения.",409)

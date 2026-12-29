@@ -10,7 +10,7 @@ from pathlib import Path
 from .sellbird_session import PanelUnavailable
 from . import sellbird_profiles, mail_credentials, workmail
 
-from . import section_access, sellbird_desk, sellbird_registration
+from . import section_access, sellbird_desk, sellbird_registration, sellbird_delivery
 
 PREFIX = "/sellbird"
 COMPOSE_FORM = Path(__file__).with_name("sellbird_compose.html")
@@ -48,7 +48,7 @@ APP_CAPTIONS = (
 )
 
 
-def mounted_content(path, data, prefix, *, drafts_only=False, registration=False):
+def mounted_content(path, data, prefix, *, drafts_only=False, registration=False,delivery=False):
     if path == "/" or path in ("/static/auth.js", "/static/app.js", "/static/app.css", "/static/ru.js"):
         data = STATIC_REFS.sub(lambda m: m["quote"] + prefix.encode() + b"/", data)
     if path == "/":
@@ -62,6 +62,12 @@ def mounted_content(path, data, prefix, *, drafts_only=False, registration=False
                     '<p id="personal-settings" translate="no"></p>'
                     '<p>Проверьте письмо в разделе «Исходящие» и согласуйте его перед отправкой.</p>'
                     '<a class="btn btn-primary" href="#outbox">Открыть исходящие</a></div></div>')
+        if delivery:
+            settings = ('<div id="settings" class="section" translate="no"><div class="section-head"><div>'
+                        '<h1 tabindex="-1">Мой ящик</h1><p>Рабочий адрес из Б24 · VK WorkSpace</p></div></div>'
+                        '<div class="card"><p id="personal-settings"></p>'
+                        '<button type="button" class="btn btn-primary" data-sbl-open="mailbox">Настроить ящик</button>'
+                        '<a class="btn" href="#outbox">Открыть исходящие</a></div></div>')
         data = re.sub(rb'<div id="settings" class="section">.*?(?=<!-- Controls -->)', settings.encode(),
                       data, count=1, flags=re.S)
         # The dashboard caches public assets for a day. Keep open workspaces on matching files.
@@ -78,6 +84,11 @@ def mounted_content(path, data, prefix, *, drafts_only=False, registration=False
             form = form.replace(b'id="personal-draft"',b'id="personal-draft" data-register="1"',1)
             form = form.replace(b'id="sbl"',b'id="sbl" data-register="1"',1)
             form = form.replace("Один получатель на черновик".encode(),"Одно письмо — одна карточка Б24".encode())
+            if delivery:
+                form=form.replace(b'data-register="1"',b'data-register="1" data-delivery="1"')
+                form=form.replace("Отправка отключена.".encode(),"Отправка только после проверки и подтверждения.".encode())
+                form=form.replace("Письма клиентам не отправляются.".encode(),
+                                  "Отметьте готовые письма для проверки перед отправкой.".encode())
         if drafts_only:
             form = re.sub(rb'<button [^>]*id="personal-dispatch"[^>]*>.*?</button>', b"", form)
             data = data.replace(b'<h1 tabindex="-1">Your agent</h1>',
@@ -91,7 +102,8 @@ def mounted_content(path, data, prefix, *, drafts_only=False, registration=False
                                 "Событий рассылки пока нет.".encode())
             data = data.replace(b'<span class="lbl">Your agent</span>',
                                 '<span class="lbl">Проверяем Codex…</span>'.encode(), 1)
-            form = '<p hidden id="kpi-drafts-only">Только черновики. Отправка отключена.</p>'.encode() + form
+            form = (b'<p hidden id="kpi-drafts-only"></p>' if delivery else
+                    '<p hidden id="kpi-drafts-only">Только черновики. Отправка отключена.</p>'.encode()) + form
             data = data.replace("Проверьте письмо в разделе «Исходящие» и согласуйте его перед отправкой.".encode(),
                                 "Сохранённые письма доступны в разделе «Исходящие».".encode())
             data = data.replace(b"Emails waiting for you. Read one, decide, move on.",
@@ -99,6 +111,8 @@ def mounted_content(path, data, prefix, *, drafts_only=False, registration=False
             if registration:
                 data=data.replace("Только черновики. Отправка отключена.".encode(),
                                   "Новые письма регистрируются в Б24. Отправка отключена.".encode())
+            if delivery:
+                data=data.replace("Отправка отключена.".encode(),"Отправка только после подтверждения.".encode())
         data = data.replace(b'<div id="outbox-banner">', form + b'<div id="outbox-banner">', 1)
         marker = b'<div id="conversations" class="section">'
         inbox = '<details class="sec" id="personal-inbox"><summary>Письма из моей рабочей почты</summary><div translate="no"></div></details>'
@@ -123,7 +137,8 @@ def mounted_content(path, data, prefix, *, drafts_only=False, registration=False
                       b"kpiCalendarAnswer(_calView, meetings, scheduled, waiting);", data, count=1)
         for original, caption in APP_CAPTIONS:
             data = data.replace(original.encode(), caption.encode())
-        notice = ("Новые письма регистрируются в Б24. Отправка отключена." if registration else
+        notice = ("Для отправки отметьте готовые письма в разделе «Оформление в Б24»." if delivery else
+                  "Новые письма регистрируются в Б24. Отправка отключена." if registration else
                   "Только черновики. Отправка отключена." if drafts_only else
                   "Перед отправкой согласуйте письмо в разделе «Исходящие».")
         data = data.replace(b"Nothing sends until you approve it, unless you turned on autopilot.", notice.encode())
@@ -282,6 +297,8 @@ def serve(handler, url):
     if route == "/api/personal/letterbook":
         return handler.send_json({"error":"Внутренний маршрут кабинета."},403)
     registration=sellbird_registration.enabled(handler.app.config)
+    delivery=bool(sellbird_delivery.enabled(handler.app.config) and
+                  getattr(getattr(handler.app,"sellbird_registration",None),"delivery",None))
     single=registration and path=="/api/personal/draft"
     edit=re.fullmatch(r"/api/outbox/([A-Za-z0-9_-]+)/edit",route)
     if registration and edit and handler.command!="GET":
@@ -318,6 +335,8 @@ def serve(handler, url):
     headers = {key: handler.headers[key] for key in ("Content-Type", "Accept", "Sec-Fetch-Site")
                if key in handler.headers}
     if path == "/api/personal/account" and handler.command == "GET":
+        if delivery:
+            return handler.send_json({"name":me.get("name",me["login"]),"delivery":True})
         with handler.app.lock:
             return handler.send_json(sellbird_profiles.sender_for(handler.app, me))
     if path == "/api/personal/inbox" and handler.command == "GET":
@@ -395,7 +414,7 @@ def serve(handler, url):
         if res.status >= 500:
             raise PanelUnavailable
         if res.status == 200:
-            data = mounted_content(path, data, prefix, drafts_only=drafts_only,registration=registration)
+            data = mounted_content(path, data, prefix, drafts_only=drafts_only,registration=registration,delivery=delivery)
             if clients is not None:
                 from .sellbird_clients import mount_directory
                 data=mount_directory(path,data,pilot=pilot)

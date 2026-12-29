@@ -23,6 +23,7 @@
   const box = document.getElementById("sbl");
   if (!box || typeof authFetch !== "function") return;
   const registration = box.dataset?.register==="1";
+  const delivery = registration && box.dataset?.delivery==="1";
   document.body.append(box);
   const el = key => document.getElementById("sbl-" + key);
   const all = selector => [...box.querySelectorAll(selector)];
@@ -70,6 +71,8 @@
   let stop=false, focusField=el("body"), review=[], chosen=new Map(), formDirty=false, previewDirty=false, editDirty=false;
   let dirSeq=0, draftSeq=0, manualNumber=0, activeTemplate=null, lastReview=null;
   let regSeq=0, regOffset=0, regTimer;
+  const selection=new Set();
+  let sender=null, mailReview=null;
   const defaultForm=registration?"Свободное письмо · текст как в email":"Только email";
   const titleOf=(item)=>book.documents[item.document]||defaultForm;
   const free = value => book.free.includes(value);
@@ -82,17 +85,24 @@
     el("review-count").textContent="К сохранению "+count+" из "+review.length;
     const label={compose:mode==="codex"?"Подготовить с Codex":"Просмотреть письма",
       library:"Новый шаблон",edit:"Сохранить в Sellbird",review:(registration?"Сохранить и оформить в Б24 · ":"Создать черновики · ")+count,
-      compare:ticket?.caption,exchange:"Обновить список",registrations:"Обновить статус"}[page];
+      compare:ticket?.caption,exchange:"Обновить список",
+      registrations:delivery?"Проверить выбранные · "+selection.size:"Обновить статус",
+      "mail-review":"Отправить · "+(mailReview?.items.length||0)}[page];
     action.textContent=label||"";
     action.hidden=!label || page==="library";
-    action.disabled=processing||!book||(page==="review"&&!count);
+    action.disabled=processing||!book||(page==="review"&&!count)||
+      (delivery&&page==="registrations"&&!selection.size)||
+      (page==="mail-review"&&(!mailReview||!el("mail-agree").checked));
   }
   function show(where) {
     if(page==="registrations") stopPolling();
+    if(delivery && page==="mailbox") el("mail-password").value="";
+    if(delivery && page==="mail-review" && where!=="mail-review") clearMailReview();
     if (page==="compare" && where!=="compare") ticket=null;
     page=where;
     all("[data-panel]").forEach(n=>n.hidden=n.dataset.panel!==page);
-    checkedSwitch("tab",page==="review"?"compose":page==="edit"||page==="compare"?"exchange":page);
+    checkedSwitch("tab",page==="review"?"compose":page==="edit"||page==="compare"?"exchange":
+      page==="mail-review"?"registrations":page);
     el("main").scrollTop=0;
     msg();
     refreshButton();
@@ -174,7 +184,7 @@
   async function library() {
     const prior=el("document").value;
     book=await api("library");
-    if (!!book.registration!==registration) throw Error("Порядок оформления писем изменился. Обновите Sellbird.");
+    if (!!book.registration!==registration || !!book.delivery!==delivery) throw Error("Порядок оформления писем изменился. Обновите Sellbird.");
     for (const select of all("[data-forms]")) {
       const current=select.value;
       select.replaceChildren(option(select.id==="sbl-document"?defaultForm:"Только email",""),...Object.entries(book.documents).map(([v,n])=>option(n,v)));
@@ -489,16 +499,103 @@
     review:"Проверьте реквизиты в карточке",ready:"PDF готов",
     error:"Не удалось оформить",uncertain:"Нужно проверить создание карточки"
   };
+  const mailStages={selected:"В очереди на отправку",sending:"Передаём почтовому серверу",
+    accepted:"Почта приняла письмо",sent:"Отправлено · Б24 закрыто",
+    failed:"Не отправлено",uncertain:"Отправка не подтверждена"};
+  function clearMailReview() {
+    mailReview=null;
+    el("mail-agree").checked=false;
+    el("mail-review-list").replaceChildren();
+    el("mail-from").textContent="";
+  }
+  function showMailbox(result) {
+    sender=result;
+    el("mail-form").hidden=false;
+    el("mail-state").textContent=result.connected?"Подключён":"Не подключён";
+    el("mail-address").value=result.address;
+    el("mail-password").value="";
+    el("mail-signature").value=result.signature||"";
+    el("mail-remove").hidden=!result.connected;
+    el("mail-save").textContent=result.connected?"Сохранить настройки":"Подключить ящик";
+  }
+  async function mailbox() {
+    sender=null;
+    el("mail-form").hidden=true;
+    el("mail-state").textContent="Проверяем адрес в Б24…";
+    try {showMailbox(await api("mailbox",{})); msg();}
+    catch(e){el("mail-state").textContent="Проверьте доступ"; throw e;}
+  }
+  function syncChoice() {
+    const options=all("[data-deliver]");
+    const checked=options.filter(c=>c.checked).length;
+    const every=el("mail-all");
+    every.checked=checked>0 && checked===options.length;
+    every.indeterminate=checked>0&&checked<options.length;
+    every.disabled=!options.length;
+    refreshButton();
+  }
+  function mailChoice(row) {
+    const title=node("strong",row.company);
+    if(!delivery || row.status!=="ready" || (row.delivery && row.delivery.state!=="failed")) return title;
+    const label=node("label","","sbl-check"),cb=node("input");
+    cb.type="checkbox";cb.dataset.deliver=row.id;
+    cb.checked=selection.has(row.id);
+    cb.onchange=()=>{
+      if(cb.checked)selection.add(row.id);else selection.delete(row.id);
+      syncChoice();
+    };
+    label.append(cb,title);
+    return label;
+  }
+  function receiptLink(id) {
+    const link=node("a","Б24 № "+id+" ↗");
+    link.href="https://crm.transtehcom.ru/crm/type/1050/details/"+id+"/";
+    link.rel="noopener noreferrer";link.target="_blank";
+    return link;
+  }
+  async function prepareMail() {
+    if(!selection.size) return;
+    const state=await api("mailbox",{});
+    if(!state.connected) {
+      show("mailbox");showMailbox(state);
+      msg("Сначала подключите свой ящик. Выбранные письма сохранятся.","bad");
+      return;
+    }
+    const result=await api("mail-review",{ids:[...selection]});
+    if(!result.ticket || !result.items?.length || result.items.length!==selection.size ||
+       result.items.some(item=>!selection.has(item.id))) throw Error("Список изменился. Проверьте письма заново.");
+    clearMailReview();
+    mailReview=result;
+    el("mail-from").textContent="Отправитель · "+result.sender+"   /   Писем · "+result.items.length;
+    for(const item of result.items) {
+      const top=group("sbl-row",node("strong",item.company+" · "+item.address));
+      if(/^[1-9]\d*$/.test(item.letterId))top.append(receiptLink(item.letterId));
+      el("mail-review-list").append(group("sbl-tile",top,node("small","Исх. № "+item.number+
+        " · PDF письма · Приложений "+item.files),node("strong",item.subject),node("p",item.body)));
+    }
+    show("mail-review");
+  }
+  async function confirmMail() {
+    if(!mailReview||!el("mail-agree").checked) return;
+    const token=mailReview.ticket;
+    clearMailReview();
+    selection.clear();
+    let reply,error;
+    try {reply=await api("mail-confirm",{ticket:token,confirmed:true});}
+    catch(e){error=e.message;}
+    show("registrations");
+    await registrations(regOffset);
+    msg(error?error+" Сначала проверьте статусы писем.":"Передано на отправку · "+reply.selected+
+      ". Результат появится у каждого письма.",error?"bad":"ok");
+  }
   function registrationInfo(row) {
-    const status=node("strong",stages[row.status]||"Уточняем статус","sbl-reg-status");
+    const receipt=delivery&&row.delivery;
+    const status=node("strong",mailStages[receipt?.state]||stages[row.status]||"Уточняем статус","sbl-reg-status");
     const details=group("sbl-actions",status);
     if(row.number) details.append(node("strong","Исх. № "+row.number+(row.date?" от "+row.date.split("-").reverse().join("."):"")));
     if(row.status==="ready") details.append(node("span","Приложений · "+row.files));
     if(/^[1-9]\d*$/.test(row.letterId)) {
-      const link=node("a","Б24 № "+row.letterId+" ↗");
-      link.href="https://crm.transtehcom.ru/crm/type/1050/details/"+row.letterId+"/";
-      link.rel="noopener noreferrer";link.target="_blank";
-      details.append(link);
+      details.append(receiptLink(row.letterId));
     }
     if(["uncertain","error"].includes(row.status)) {
       details.append(button(row.status==="error"?"Повторить оформление":"Проверить без создания",()=>run(async()=>{
@@ -509,7 +606,15 @@
       })));
     }
     const line=group("sbl-reg-info",details);
-    line.dataset.state=row.status;
+    line.dataset.state=receipt?.state||row.status;
+    if(receipt?.accepted) line.append(node("small",receipt.sender+" · "+
+      new Date(receipt.accepted).toLocaleString("ru-RU")));
+    if(receipt?.note) line.append(node("small",receipt.note));
+    if(receipt?.state==="accepted") details.append(button("Обновить учёт без отправки",()=>run(async()=>{
+      await api("mail-reconcile",{id:row.id});
+      if(page==="registrations") await registrations(regOffset);else await draftList(draftOffset);
+      msg("Статус обновлён. Повторной отправки не было.","ok");
+    })));
     if(row.message) line.append(node("small",row.message));
     return line;
   }
@@ -519,6 +624,7 @@
     regTimer=null;
   }
   async function registrations(start=0,auto=false) {
+    if(delivery && start!==regOffset) selection.clear();
     stopPolling();
     const seq=regSeq, dst=el("registrations"), pages=el("reg-pages");
     regOffset=start;
@@ -531,22 +637,32 @@
       const result=await api("registrations",{offset:start});
       if(seq!==regSeq || page!=="registrations" || !box.open) return;
       const rows=result.items;
+      if(delivery) {
+        const selectable=new Set(rows.filter(r=>r.status==="ready"&&(!r.delivery||r.delivery.state==="failed")).map(r=>r.id));
+        for(const id of selection) if(!selectable.has(id))selection.delete(id);
+      }
       const ready=rows.filter(r=>r.status==="ready").length;
       el("progress").textContent=rows.length?"Готово на странице · "+ready+" из "+rows.length:"Нет писем";
       if(!rows.length) dst.replaceChildren(blank("Здесь появятся письма, сохранённые после подключения регистрации."));
       else {
         const tiles=rows.map(r=>group("sbl-tile",
-          group("sbl-row",node("strong",r.company),node("small",new Date(r.created*1000).toLocaleString("ru-RU"))),
+          group("sbl-row",mailChoice(r),node("small",new Date(r.created*1000).toLocaleString("ru-RU"))),
           registrationInfo(r)));
         // Keep focus while an operator reads or opens a finished card.
-        if(!auto || !dst.contains(document.activeElement)) dst.replaceChildren(...tiles);
+        const focused=document.activeElement?.dataset?.deliver;
+        if(!auto || !dst.contains(document.activeElement) || delivery) {
+          dst.replaceChildren(...tiles);
+          if(auto && focused) all("[data-deliver]").find(c=>c.dataset.deliver===focused)?.focus({preventScroll:true});
+        }
       }
+      if(delivery) syncChoice();
       if(!auto) {
         if(start) pages.append(button("Назад",()=>registrations(Math.max(0,start-100))));
         if(result.next||start) pages.append(node("small","Страница "+(1+Math.floor(start/100))));
         if(result.next) pages.append(button("Далее",()=>registrations(result.next)));
       }
-      if(rows.some(r=>["saving","queued","creating","preparing","waiting_registry","retry"].includes(r.status)))
+      if(rows.some(r=>["saving","queued","creating","preparing","waiting_registry","retry"].includes(r.status) ||
+                    ["selected","sending"].includes(r.delivery?.state)))
         regTimer=setTimeout(()=>registrations(start,true),7000);
     } catch(e) {
       if(seq!==regSeq) return;
@@ -658,6 +774,7 @@
       modeUI(mode);
       if(where==="exchange") await draftList();
       else if(where==="registrations") await registrations();
+      else if(where==="mailbox") await mailbox();
       else if(where==="compose") await recipients(offset);
       msg();
     });
@@ -667,6 +784,7 @@
     ticket=null;editDirty=false;previewDirty=false;review=[];el("preview-list").replaceChildren();
     stopPolling();
     if(registration) el("shared-files").value="";
+    if(delivery){selection.clear();clearMailReview();el("mail-password").value="";}
     box.close();
   }
   function navigate(where) {
@@ -674,6 +792,7 @@
     editDirty=false;previewDirty=false;
     if(where==="exchange") {draftList();return;}
     show(where);
+    if(where==="mailbox") {run(mailbox);return;}
     if(where==="registrations") {registrations();return;}
     if(where==="library") run(async()=>{await library();el("forms-info").open=false;msg();});
     if(where==="compose") recipients(offset);
@@ -683,11 +802,44 @@
   el("close").onclick=close;
   if(registration) {
     document.querySelectorAll('[data-sbl-open="registrations"],[data-tab="registrations"]').forEach(b=>b.hidden=false);
-    box.querySelector(".sbl-safe").textContent="Без отправки";
-    el("review-help").textContent="При сохранении каждого нового письма Б24 создаст карточку, а служба исходящих присвоит номер, запишет его в реестр и оформит PDF. Уберите отметку у писем, которые пока не нужно регистрировать. Отправка отключена.";
+    box.querySelector(".sbl-safe").textContent=delivery?"С подтверждением":"Без отправки";
+    el("review-help").textContent="При сохранении каждого нового письма Б24 создаст карточку, а служба исходящих присвоит номер, запишет его в реестр и оформит PDF. Уберите отметку у писем, которые пока не нужно регистрировать. "+
+      (delivery?"Отправка потребует отдельного подтверждения.":"Отправка отключена.");
     el("shared").hidden=false;
     el("shared-files").onchange=()=>{previewDirty=true;sharedInfo();};
     el("clear-files").onclick=()=>{el("shared-files").value="";sharedInfo();};
+  }
+  if(delivery) {
+    document.querySelectorAll('[data-sbl-open="mailbox"],[data-tab="mailbox"]').forEach(b=>b.hidden=false);
+    el("mail-tools").hidden=false;
+    el("mail-form").onsubmit=e=>{
+      e.preventDefault();
+      if(!sender||processing) return;
+      run(async()=>{
+        const payload={address:sender.address,revision:sender.revision,
+          password:el("mail-password").value,signature:el("mail-signature").value};
+        el("mail-password").value="";
+        showMailbox(await api("mail-connect",payload));
+        msg("Рабочий ящик подключён. Письма не отправлялись.","ok");
+      },"Проверяем вход в почту…");
+    };
+    el("mail-remove").onclick=()=>{
+      if(!sender?.connected || !confirm("Отключить этот ящик от Sellbird и удалить сохранённый пароль приложения?"))return;
+      run(async()=>{
+        showMailbox(await api("mail-disconnect",{revision:sender.revision}));
+        msg("Ящик отключён.","ok");
+      });
+    };
+    el("mail-all").onchange=()=>{
+      for(const cb of all("[data-deliver]")) {
+        cb.checked=el("mail-all").checked;
+        if(cb.checked)selection.add(cb.dataset.deliver);else selection.delete(cb.dataset.deliver);
+      }
+      syncChoice();
+    };
+    el("mail-refresh").onclick=()=>run(async()=>{msg();await registrations(regOffset);});
+    el("mail-go").onclick=el("mail-back").onclick=()=>{show("registrations");registrations(regOffset);};
+    el("mail-agree").onchange=refreshButton;
   }
   document.querySelectorAll("[data-sbl-open]").forEach(b=>b.onclick=()=>open(b.dataset.sblOpen));
   all("[data-tab]").forEach(b=>b.onclick=()=>navigate(b.dataset.tab));
@@ -735,6 +887,8 @@
   el("action").onclick=()=>{
     if(page==="compose") run(()=>prepare(),"Проверяем адресатов и поля…");
     else if(page==="review") run(saveReview,registration?"Сохраняем письма и приложения…":"Сохраняем личные черновики…");
+    else if(page==="registrations"&&delivery) run(prepareMail,"Сверяем ящик, адресатов и приложения с Б24…");
+    else if(page==="mail-review"&&delivery) run(confirmMail,"Передаём только выбранные письма…");
     else if(page==="registrations") run(async()=>{msg();await registrations(regOffset);});
     else if(page==="compare") run(sync,"Сверяем изменения и сохраняем…");
     else if(page==="edit") run(updateDraft,"Сохраняем…");
