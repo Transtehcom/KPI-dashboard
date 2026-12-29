@@ -376,7 +376,7 @@ class Engine:
             selected = [r for r in selected if not r["closed_dt"] or r["closed_dt"][:10] <= r["dt"][:10]]
         return selected, rows
 
-    def activity_audit(self, login, month, code, kind):
+    def activity_audit(self, login, month, code, kind, *, calculated=None):
         """Only active, explicitly exposed component details may be loaded."""
         from .kpi_activity_audit import build
         employee = self.employee(login)
@@ -387,7 +387,7 @@ class Engine:
         ctx = self._ctx(month)
         if ctx["wd"] and self._absence(employee, ctx)["days"] >= ctx["wd"]:
             raise ValueError("В этом месяце сотрудник не работал, KPI не рассчитывается")
-        result = getattr(self, "calc_" + code)(employee, ctx, item.get("params", {}))
+        result = calculated if calculated is not None else getattr(self, "calc_" + code)(employee, ctx, item.get("params", {}))
         component = next((c for c in result["components"] if c.get("audit") == kind), None)
         if not component:
             raise ValueError("Расшифровка этой части KPI недоступна")

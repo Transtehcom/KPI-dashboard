@@ -219,6 +219,7 @@ def _calls(engine, employee, ctx, item, reviews):
             r["id"] in selected, duplicate, record_url(engine.config,"activities",{**r,
                 "crm_activity_id": recordings.get(r["id"],{}).get("crm_activity_id") or r.get("crm_activity_id")}),
             client_link=client_url(engine.config,r) or client_url(engine.config,recordings.get(r["id"],{}))))
+        records[-1]["duration_seconds"] = int(seconds)
         if planned_steps:
             records[-1]["followups"] = [{**a, "url": activity_url(engine.config, a["id"], "COMPANY:" + str(r["company_id"]))}
                                         for a in r.get("followups", [])]

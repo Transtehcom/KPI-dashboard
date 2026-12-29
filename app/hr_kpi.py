@@ -133,7 +133,7 @@ def calculate(engine, employee, ctx, code, params):
                 ratio=adaptation["passed"]/adaptation["plan"]
             elif not snap["summary"].get("error") and not row.get("unknown_trial"):
                 ratio=1.0
-                result["hr_note"]="На этот месяц нет сотрудников на адаптации. KPI выполнен полностью."
+                result["hr_note"]="На дату отчёта план адаптации пуст. KPI выполнен полностью."
             else:
                 result.update(hr_state="nodata",hr_note="Проверьте данные об испытательных сроках в ЗУП.")
         elif snap["editable"]:

@@ -607,15 +607,16 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
     const toggle=menu.querySelector('summary');
     const outside=event=>{if(!menu.contains(event.target))menu.open=false;};
     const release=()=>document.removeEventListener('pointerdown',outside,true);
-    releaseSettings=()=>{release();menu.ontoggle=null;};
+    const leave=event=>{
+      if(event.relatedTarget&&!menu.contains(event.relatedTarget))menu.open=false;
+    };
+    releaseSettings=()=>{release();menu.ontoggle=null;menu.removeEventListener('focusout',leave);menu.onkeydown=null;};
     menu.ontoggle=()=>{
       if(menu.open&&menu.isConnected)document.addEventListener('pointerdown',outside,true);
       else release();
     };
-    menu.addEventListener('focusout',event=>{
-      if(event.relatedTarget&&!menu.contains(event.relatedTarget))menu.open=false;
-    });
-    menu.addEventListener('keydown',event=>{
+    menu.addEventListener('focusout',leave);
+    menu.onkeydown=event=>{
       if(event.key==='Escape'&&menu.open) {
         event.preventDefault();
         menu.open=false;
@@ -628,7 +629,8 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
         const to=from<0?(step===1?0:options.length-1):(from+step+options.length)%options.length;
         options[to]?.focus();
       }
-    });
+    };
+    if(menu.open)menu.ontoggle();
   }
 
   function show() {
@@ -654,12 +656,15 @@ export function mount(container, api, initial, current, loseAccess, offline = fa
       monthly()&&cur?esc(cur.title)+' · '+esc(scopeNames[snapshot.scope])+' · Всего '+nf(cur.rows.length)+
       (cur.closed_ids?.length?' · Из них закрыто '+nf(cur.closed_ids.length):'')+' · Данные на '+esc(shortDate(cur.asof)):
       cur?esc(cur.title)+' · Вакансий в отчёте — '+cur.rows.length+(cur.summary?.active>cur.rows.length?' из '+cur.summary.active+' активных':''):'Общие отчёты по вакансиям hh.ru';
-    root.innerHTML='<div class="head"><div><div class="eyebrow">hh.ru · Аналитика подбора</div><h1>Персонал</h1><div class="sub">'+note+
+    const markup='<div class="head"><div><div class="eyebrow">hh.ru · Аналитика подбора</div><h1>Персонал</h1><div class="sub">'+note+
       '</div></div><div class="hh-tools hh-actions">'+tools+'</div></div>'+
       '<div id="hh-status" role="status"></div><nav class="hh-tabs" aria-label="Аналитика подбора">'+
       tabs()+
       '</nav>'+(reportTab?calendarPanel():'')+controls+quality+(cur&&reportTab&&['hh','hh-demo'].includes(cur.source)?'<div class="hh-warning">'+(cur.source==='hh-demo'?'Учебные данные. ':'')+'Снимок активных вакансий на дату выгрузки. Сравнение снимков показывает изменение накопительных счётчиков.</div>':'')+(sample?'<div class="hh-warning">Пример на вымышленных вакансиях. Исход отклика показан на 14-й день. Данные не сохраняются.</div>':'')+
       '<div class="hh-content" data-current-tab="'+tab+'">'+contents()+'</div>';
+    if(!offline && globalThis.DashboardUI?.patch && root.querySelector('.hh-content')?.dataset.currentTab===tab && tab!=='load'){
+      DashboardUI.patch(root,markup);
+    }else root.innerHTML=markup;
     bindSettings();
     paintMonthChart();
     root.removeAttribute('aria-busy');

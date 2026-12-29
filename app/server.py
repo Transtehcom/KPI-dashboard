@@ -384,6 +384,16 @@ class App:
     def employee(self, login, month):
         return self.cached_report(("employee", login, month), lambda: self.build_employee(login, month))
 
+    def activity_review_result(self, login, month, code, kind):
+        """One consistent post-save snapshot. Avoid rebuilding the team and the whole year."""
+        data = self.engine.compute(login, month)
+        item = next(i for i in data["items"] if i["code"] == code)
+        audit = self.engine.activity_audit(login, month, code, kind, calculated=item)
+        return {"ok": True, "audit": audit, "summary": self.engine._summary(data),
+                "met_count": data["met_count"], "deleted_count": kpi_deleted.count(self.con, login, month),
+                "item": {k:item[k] for k in ("code", "pct", "payout", "status", "components",
+                                            "extra", "funnel", "followup_summary") if k in item}}
+
     def overview(self, month):
         return self.cached_report(("overview", month), lambda: self.engine.overview(month))
 
@@ -1537,6 +1547,10 @@ class Handler(BaseHTTPRequestHandler):
                         with db_lock(), app.con:
                             kpi_deleted.update(app.engine,emp,month,code,kind,ref,b,me["login"],
                                                exclusion=path == "/api/kpi-exclusion")
+                            if (b.get("return_audit") is True and kind in ("calls", "meetings", "kp")
+                                    and (employee["position"], code) in (("tender", "base_development"),
+                                                                         ("pm", "operational_activity"))):
+                                return JsonResponse(app.activity_review_result(emp, month, code, kind))
                     except ValueError as exc:
                         raise BadRequest(str(exc)) from None
                     return JsonResponse({"ok": True})

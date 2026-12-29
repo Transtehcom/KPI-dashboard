@@ -33,7 +33,7 @@ def report(con, employee, month, *, details=False):
     saved = _saved(con,employee)
     review = RecordReview(con,employee["login"],month,CODE,KIND)
     roster = sorted(data["rows"]+data.get("adaptation_only",[]),key=lambda r:(r["hire"],r["event"]))
-    rows, previous = [], []
+    rows, previous, upcoming = [], [], []
     totals = dict(plan=0,passed=0,pending=0,expired=0,dismissed=0)
     for person in roster:
         if person["no_trial"] or not person["end"]:
@@ -45,6 +45,15 @@ def report(con, employee, month, *, details=False):
             continue
         limit = min(deadline,at,left or at)
         event = person["event"]
+        # December 2026 is the first open period with a full-month minimum.
+        eligible = shift(hired,1) if month >= "2026-12" else hired
+        if eligible > deadline or (left and left < eligible):
+            continue
+        if eligible > at:
+            if details and eligible <= last and event not in review.excluded:
+                upcoming.append(dict(name=person["name"],position=person["position"],
+                                     hire=person["hire"],eligible_on=eligible.isoformat()))
+            continue
         old = saved.get(event)
         marked = date.fromisoformat(old["passed_on"]) if old and old["passed_on"] else None
         passed = marked if marked and hired <= marked <= limit and old["approved"]!=0 else None
@@ -82,7 +91,7 @@ def report(con, employee, month, *, details=False):
                              rejected=bool(marked and marked<=at and old["approved"]==0)))
     result = dict(totals, at=data["at"],review_rows=review.rows)
     if details:
-        result.update(rows=rows,previous=previous)
+        result.update(rows=rows,previous=previous,upcoming=upcoming)
     return result
 
 

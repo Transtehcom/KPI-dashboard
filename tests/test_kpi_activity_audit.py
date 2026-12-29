@@ -73,6 +73,22 @@ class KPIActivityAuditTest(unittest.TestCase):
                 self.assertEqual(funnel["min_call"], 60)
                 self.assertEqual(funnel["result"], 3)
 
+    def test_duration_filter_receives_all_call_lengths(self):
+        for login, code in (("tender", "base_development"), ("pm", "operational_activity")):
+            with self.subTest(login=login):
+                durations = [29, 30, 45, 59, 60, 60, 61]
+                self.put("activities", [
+                    {**call(i, login, "2026-12-03", duration=seconds, secretary=int(i == 2)),
+                     "direction": "in" if i % 2 else "out", "subject": "Служебное название 9:59"}
+                    for i, seconds in enumerate(durations)])
+                manual.set_kpi_decision(self.con, login, "2026-12", code, "calls", f"c{login}1", 1, "boss")
+                manual.set_kpi_decision(self.con, login, "2026-12", code, "calls", f"c{login}5", 0, "boss")
+                audit = self.audit("calls", login, "2026-12")
+                self.assertEqual([r["duration_seconds"] for r in audit["records"]], durations)
+                self.assertEqual([r["counted"] for r in audit["records"]],
+                                 [False, True, False, False, True, False, True])
+                self.assertEqual(audit["fact"], 3)
+
     def test_short_calls_keep_secretary_priority_and_manual_reviews(self):
         self.put("activities", [call(i, "pm", "2026-12-02", duration=60, lpr=0, next_step=0,
                                      secretary=int(i in (1, 3))) for i in range(1, 8)])
@@ -323,6 +339,43 @@ class KPIAuditHTTPTest(unittest.TestCase):
         self.assertEqual(self.get(None)[0], 401)
         self.assertEqual(self.get("boss", "login=tender&month=oops&code=base_development&kind=calls")[0], 400)
         self.assertEqual(self.get("boss", "login=tender&month=2026-10&code=base_development&kind=bad")[0], 400)
+
+    def test_inline_review_returns_the_saved_selection_and_current_totals(self):
+        def post(user, value, *, action="decision", inline=True):
+            change = dict(emp="tender", month="2026-10", code="base_development",
+                          kind="calls", ref="ctender2", value=value, return_audit=inline)
+            req = urllib.request.Request(self.base+"/api/kpi-"+action, data=json.dumps(change).encode(),
+                headers={"Content-Type":"application/json", "Cookie":self.cookies[user]})
+            try:
+                response = urllib.request.urlopen(req)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                return response.status, json.loads(response.read())
+
+        self.assertEqual(post("tender", 1)[0], 403)
+        try:
+            for value, expected in ((1, True), (0, False), (None, False)):
+                status, result = post("boss", value)
+                self.assertEqual(status, 200)
+                audit = result["audit"]
+                self.assertEqual(audit, self.get("boss")[1])
+                actual = next(r for r in audit["records"] if r["id"] == "ctender2")
+                self.assertEqual(actual["duration_seconds"], 60)
+                self.assertEqual(actual["counted"], expected)
+                self.assertEqual(actual["review"]["value"], value)
+                saved = self.app.engine.compute("tender", "2026-10")
+                self.assertEqual(result["summary"], self.app.engine._summary(saved))
+                item = next(i for i in saved["items"] if i["code"] == "base_development")
+                self.assertEqual(result["item"]["payout"], item["payout"])
+                self.assertEqual(result["item"]["components"], item["components"])
+            status, removed = post("boss", True, action="exclusion")
+            self.assertEqual(status, 200)
+            self.assertEqual(removed["deleted_count"], 1)
+            self.assertNotIn("ctender2", [r["id"] for r in removed["audit"]["records"]])
+        finally:
+            post("boss", False, action="exclusion", inline=False)
+            self.assertEqual(post("boss", None, inline=False), (200, {"ok": True}))
 
 
 if __name__ == "__main__":

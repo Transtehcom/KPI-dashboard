@@ -274,7 +274,7 @@
     return element || null;
   }
   function dirty(input) {
-    if (input.type === "file") return false;
+    if (input.type === "file" || input.type === "password") return false;
     if (input.closest(".msel") || input.hasAttribute("data-pick") || input.id === "cPickAll") return false;
     if (input.type === "checkbox" || input.type === "radio") return input.checked !== input.defaultChecked;
     if (input.tagName === "SELECT") {
@@ -298,7 +298,7 @@
       key:address(root,input),value:input.value,checked:input.checked,
       selected:input.tagName === "SELECT" ? [...input.selectedOptions].map((option) => option.value) : null
     }));
-    const disclosures = [...root.querySelectorAll("details")].map((element) => [address(root,element),element.open]);
+    const disclosures = [...root.querySelectorAll("details")].map((element) => [address(root,element),element.open,element]);
     const scrolls = [...root.querySelectorAll("*")].filter((element) => element.scrollLeft || element.scrollTop)
       .map((element) => [address(root,element),element.scrollLeft,element.scrollTop]);
     const top = window.scrollY, left = window.scrollX;
@@ -308,7 +308,10 @@
     root.style.overflowAnchor = "none";
     root.dataset.uiRefresh = "";
     return () => {
-      for (const [key,open] of disclosures) { const element = locate(root,key); if (element?.tagName === "DETAILS") element.open = open; }
+      for (const [key,open,original] of disclosures) {
+        const element = root.contains(original) ? original : locate(root,key);
+        if (element?.tagName === "DETAILS") element.open = open;
+      }
       for (const draft of drafts) {
         const input = locate(root,draft.key);
         if (!input?.matches("input,textarea,select") || input.type === "file") continue;
@@ -317,15 +320,151 @@
         else input.value = draft.value;
       }
       for (const [key,x,y] of scrolls) { const element = locate(root,key); if (element) { element.scrollLeft = x; element.scrollTop = y; } }
-      const nextFocus = locate(root,focus);
+      const nextFocus = focused && root.contains(focused) ? focused : locate(root,focus);
       if (nextFocus && !nextFocus.disabled) {
         nextFocus.focus({preventScroll:true});
         if (selection && nextFocus.setSelectionRange) nextFocus.setSelectionRange(...selection);
       }
-      const nextAnchor = locate(root,anchorKey);
+      const nextAnchor = anchor && root.contains(anchor) ? anchor : locate(root,anchorKey);
       window.scrollTo({left,top:Math.max(0,top + (nextAnchor ? nextAnchor.getBoundingClientRect().top - anchorTop : 0)),behavior:"instant"});
       requestAnimationFrame(() => requestAnimationFrame(() => { delete root.dataset.uiRefresh; root.style.overflowAnchor = overflowAnchor; }));
     };
   }
-  globalThis.DashboardUI = {keepView,whenIdle,save,busy,saved,bindDates,applyDates,cancelDates,resetDate,pendingDate,confirmedValue,retryDate:stage};
+  // A refresh of the current view must not replace the page or throw away live controls.
+  // Stable keys belong to records, never to their positions in a filtered list.
+  function nodeKey(node) {
+    if (node.nodeType !== 1) return "";
+    if (node.id) return "id:" + node.id;
+    const d = node.dataset;
+    if (!d) return "";
+    if (d.auditId != null) return "audit:" + d.auditId;
+    if (d.kpiCode) return "kpi:" + d.kpiCode;
+    if (d.code && d.kind) return JSON.stringify([d.code,d.kind]);
+    if (d.ref) return JSON.stringify([node.tagName,d.kind,d.table,d.field,d.ref]);
+    if (d.auditFilter) return "filter:" + d.auditFilter;
+    if (d.wlLogin) return "wl:"+d.wlLogin;
+    if (node.tagName === "DETAILS" && node.classList.contains("hr-pick")) {
+      return "hr:" + (node.querySelector("summary")?.textContent || "").split(" · ")[0];
+    }
+    if (node.tagName === "TR") {
+      const field = node.querySelector("[data-ref],[data-lead-approval],[data-client-approval],[data-pick]");
+      const id = d.id ?? d.iid ?? d.pid ?? d.rid ?? d.edit ?? field?.dataset.ref ??
+        field?.dataset.leadApproval ?? field?.dataset.clientApproval ?? field?.dataset.pick;
+      if (id != null) return JSON.stringify(["tr",id,field?.dataset.kind,field?.dataset.table]);
+    }
+    return "";
+  }
+
+  function syncNode(node, next, options) {
+    if (node.nodeType !== 1) {
+      if (node.nodeValue !== next.nodeValue) node.nodeValue = next.nodeValue;
+      return;
+    }
+    if (options.keep?.(node,next)) return;
+    const details = node.tagName === "DETAILS";
+    const expandedPayment = node.classList.contains("mdetail") && !node.hidden;
+    const field = node.matches("input,textarea,select");
+    const editingField = field && (pendingDate(node) || pendingNumbers.has(node) ||
+      node === document.activeElement && node.matches(editing) || dirty(node));
+    // Preserve unsaved input, including a second edit made while the first write was in flight.
+    if (editingField && node.type !== "password" && node.type !== "file") return;
+    for (const attr of Array.from(node.attributes)) {
+      if (details && attr.name === "open") continue;
+      if (!next.hasAttribute(attr.name)) node.removeAttribute(attr.name);
+    }
+    for (const attr of next.attributes) {
+      if (details && attr.name === "open") continue;
+      if (node.getAttribute(attr.name) !== attr.value) node.setAttribute(attr.name,attr.value);
+    }
+    if (expandedPayment && node.classList.contains("mdetail")) node.hidden=false;
+    if (!node.isEqualNode(next)) syncChildren(node, next, options);
+    if (!field || node.type === "file") return;
+    if (node.type === "radio" || node.type === "checkbox") node.checked = next.checked;
+    else if (node.multiple && node.options) {
+      Array.from(node.options).forEach((opt,i)=>opt.selected = next.options[i].selected);
+    } else if (node.value !== next.value) node.value = next.value;
+  }
+
+  function syncChildren(parent, source, options) {
+    const wanted = Array.from(source.childNodes);
+    const keyed = new Map();
+    for (const child of parent.children) {
+      const key = nodeKey(child);
+      if (key) keyed.set(key,child);
+    }
+    if (keyed.size) {
+      const retain = new Set(wanted.map(nodeKey));
+      for (const [k,v] of keyed) if (!retain.has(k)) v.remove();
+    }
+    let cursor = parent.firstChild;
+    for (const incoming of wanted) {
+      const key = nodeKey(incoming);
+      let old = key ? keyed.get(key) : cursor;
+      if (!old || old.nodeName !== incoming.nodeName || (!key && nodeKey(old)) ||
+          old.nodeType === 1 && old.tagName === "INPUT" && old.type !== incoming.type) {
+        parent.insertBefore(incoming.cloneNode(true),cursor);
+        continue;
+      }
+      if (old !== cursor) parent.insertBefore(old,cursor);
+      if (key) keyed.delete(key);
+      if (!old.isEqualNode(incoming) || old.matches?.("input,select,textarea")) syncNode(old,incoming,options);
+      cursor = old.nextSibling;
+    }
+    while (cursor) {
+      const removed = cursor;
+      cursor = cursor.nextSibling;
+      removed.remove();
+    }
+  }
+
+  function patch(target, markup, options = {}) {
+    // Parse in the target context so table rows and SVG content are interpreted correctly.
+    const source = target.cloneNode(false);
+    source.innerHTML = markup;
+    syncChildren(target, source, options);
+  }
+
+  const bindings = new WeakMap();
+  function drawView(root, markup, scope) {
+    const previous = bindings.get(root);
+    previous?.controller.abort();
+    const controller = new AbortController();
+    bindings.set(root,{controller,scope});
+    if (previous?.scope === scope && root.children.length) patch(root, markup, {
+      keep: node => node.classList.contains("audit-panel") && !!node._auditData
+    });
+    else root.innerHTML = markup;
+  }
+  function events() {
+    const binding = bindings.get(document.getElementById("main"));
+    return binding && {signal:binding.controller.signal};
+  }
+
+  function holdPlace(row, container, update) {
+    const visible = node => {
+      if (!node?.isConnected) return false;
+      const rect = node.getBoundingClientRect();
+      return rect.bottom > 0 && rect.top < window.innerHeight;
+    };
+    const anchor = visible(row) ? row : Array.from(container.children).find(visible);
+    const sibling = anchor?.nextElementSibling, prior = anchor?.previousElementSibling;
+    const top = anchor?.getBoundingClientRect().top;
+    const focus = anchor?.contains(document.activeElement);
+    const root = document.documentElement;
+    const original = root.style.overflowAnchor;
+    root.style.overflowAnchor = "none";
+    try {
+      update();
+      if (!anchor) return;
+      const retained = [anchor,sibling,prior].find(node => node?.isConnected);
+      const next = retained || container;
+      if (focus && !anchor.isConnected) {
+        const input = next.querySelector("select:not(:disabled),button:not(:disabled)");
+        input?.focus({preventScroll:true});
+      }
+      const delta = next.getBoundingClientRect().top - top;
+      if (Math.abs(delta) > .5) window.scrollBy({top:delta,behavior:"instant"});
+    } finally { root.style.overflowAnchor = original; }
+  }
+  globalThis.DashboardUI = {patch,draw:drawView,events,holdPlace,keepView,whenIdle,save,busy,saved,bindDates,applyDates,cancelDates,resetDate,pendingDate,confirmedValue,retryDate:stage};
 })();

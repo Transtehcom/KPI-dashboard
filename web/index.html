@@ -1,7 +1,7 @@
 <title>TTK | Dashboard</title>
 <script src="/assets/theme.js?v=2"></script>
 <script src="/assets/staff-presence.js?v=1"></script>
-<script src="/assets/view-state.js?v=3"></script>
+<script src="/assets/view-state.js?v=4"></script>
 <style>
 @font-face {
   font-family: 'IBM Plex Mono';
@@ -2153,6 +2153,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   function renderSide(ov) {
     const side = document.getElementById("side");
     if (!side) return;
+    side._overview = ov;
     const b = state.boot;
     const byLogin = {};
     if (ov) ov.groups.forEach((g) => g.employees.forEach((e) => (byLogin[e.login] = e)));
@@ -2264,10 +2265,27 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     }
   }
 
-  function refreshKpi(data) {
-    if (state.view !== "emp" || state.login !== data.login || state.month !== data.month) return;
-    state.quietLoad = true;
-    return load();
+  let kpiRevision = 0;
+  async function refreshKpi(data) {
+    const root = document.getElementById("main"), generation = loadGeneration;
+    const here = () => state.view === "emp" && state.login === data.login && state.month === data.month &&
+      generation === loadGeneration && root === document.getElementById("main");
+    if (!here()) return;
+    const revision = ++kpiRevision;
+    const current = () => here() && revision === kpiRevision;
+    try {
+      let fresh = await api("/api/employee?" + new URLSearchParams({login:data.login,month:data.month}));
+      if (!current()) return;
+      if (fresh.marketing_trial || fresh.marketing_evidence) {
+        const module = await import("/assets/marketing.js?v=10");
+        fresh = fresh.marketing_evidence ? module.liveCard(fresh) : module.trial(fresh);
+      }
+      if (!current()) return;
+      updateEmployeeSide(fresh);
+      renderEmp(fresh);
+    } catch (error) {
+      if (current() && error.message !== "auth") toast("Изменения сохранены. Не удалось получить новый расчёт: " + error.message);
+    }
   }
 
   function refreshFunnel() {
@@ -2363,14 +2381,14 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         tip.innerHTML = `${mLabel(t.month)}${t.month === currentMonth ? " (идёт)" : ""}<br>${value}`;
         tip.style.left = bb.left - pb.left + bb.width / 2 + "px"; tip.style.top = "8px"; tip.hidden = false;
       };
-      r.addEventListener("mouseenter", show); r.addEventListener("focus", show);
+      r.addEventListener("mouseenter", show, globalThis.DashboardUI?.events?.()); r.addEventListener("focus", show, globalThis.DashboardUI?.events?.());
       const choose = () => metric ? metric.select(t.month) : selectKpiMonth(t.month);
-      r.addEventListener("click", choose);
+      r.addEventListener("click", choose, globalThis.DashboardUI?.events?.());
       r.addEventListener("keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") { event.preventDefault(); choose(); }
-      });
-      r.addEventListener("mouseleave", () => (tip.hidden = true));
-      r.addEventListener("blur", () => (tip.hidden = true));
+      }, globalThis.DashboardUI?.events?.());
+      r.addEventListener("mouseleave", () => (tip.hidden = true), globalThis.DashboardUI?.events?.());
+      r.addEventListener("blur", () => (tip.hidden = true), globalThis.DashboardUI?.events?.());
     });
   }
 
@@ -2407,7 +2425,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       } finally {
         if (el.isConnected && request === revision) chart.setAttribute("aria-busy", "false");
       }
-    });
+    }, globalThis.DashboardUI?.events?.());
   }
 
   // ---------- команда
@@ -2640,11 +2658,15 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   }
 
   function kpiReviewList(position, item) {
-    const reviewedInCriteria = (position === "pm" && item.code === "operational_activity")
-      || (position === "tender" && item.code === "base_development");
+    const reviewedInCriteria = hasActivityReview(position, item.code);
     const hrInline = position==="hr" && ["hr_vacancy_time","hr_probation","hr_productivity","hr_automation"].includes(item.code);
     if (hrInline || reviewedInCriteria || (position === "marketing" && item.details?.lead_approval) || !item.review_rows?.length) return "";
     return `<details class="more" data-review-list><summary>Согласование записей · ${nf(item.review_rows.length)}</summary><div class="more-b"><input type="search" placeholder="Найти запись" aria-label="Поиск по записям KPI"><div data-review-page></div></div></details>`;
+  }
+
+  function hasActivityReview(position, code) {
+    return (position === "pm" && code === "operational_activity")
+      || (position === "tender" && code === "base_development");
   }
 
   function kpiDecisionControl(row, isMgr) {
@@ -2667,7 +2689,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const tone = duplicate || r.counted == null ? "unknown" : r.counted ? "pass" : "fail";
     const when = r.when ? ruDay(r.when.slice(0, 10)) + (r.when.length > 10 ? " " + r.when.slice(11, 16) : "") : "Дата не указана";
     const title = crmLink(r.title, r.url);
-    return `<article class="audit-record"><div class="audit-record-head"><div class="audit-record-title"><b>${crmLink(r.client, r.client_url)}</b><div>${title}</div><div class="muted small">${esc(when)} · ${esc(r.source)}</div></div>
+    return `<article class="audit-record" data-audit-id="${esc(r.id)}"><div class="audit-record-head"><div class="audit-record-title"><b>${crmLink(r.client, r.client_url)}</b><div>${title}</div><div class="muted small">${esc(when)} · ${esc(r.source)}</div></div>
       <div class="audit-checks" aria-label="Условия учёта">${r.checks.map((c) => {
         const state = Object.hasOwn(words, c.state) ? c.state : "unknown";
         return `<span class="audit-check ${state}" role="img" aria-label="${esc(c.label)}: ${words[state]}" title="${esc(c.detail)}"><b aria-hidden="true">${icons[state]}</b>${esc(c.label)}</span>`;
@@ -2679,22 +2701,96 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         <ul>${r.checks.map((c) => `<li><b>${esc(c.label)}: ${words[c.state] || words.unknown}.</b> ${esc(c.detail)}${c.action ? `<div>${esc(c.action)}</div>` : ""}</li>`).join("")}</ul></details></article>`;
   }
 
-  function paintAudit(panel, data) {
+  function reconcileAudit(list, previous, rows) {
+    // Match by activity id: a change in one decision must not replace its neighbours.
+    const before = new Map(previous.map(row => [String(row.id), row]));
+    const retained = new Set(rows.map(row => String(row.id)));
+    const nodes = new Map();
+    for (const node of [...list.children]) {
+      const id = node.dataset.auditId;
+      if (retained.has(id)) nodes.set(id, node);
+      else node.remove();
+    }
+    let cursor = list.firstElementChild;
+    for (const row of rows) {
+      const id = String(row.id);
+      let node = nodes.get(id);
+      if (!node) {
+        const template = document.createElement("template");
+        template.innerHTML = auditRecord(row);
+        node = template.content.firstElementChild;
+      } else if (JSON.stringify(before.get(id)) !== JSON.stringify(row)) {
+        const template = document.createElement("template");
+        template.innerHTML = auditRecord(row);
+        DashboardUI.patch(node, template.content.firstElementChild.innerHTML);
+      }
+      if (node !== cursor) list.insertBefore(node, cursor);
+      cursor = node.nextElementSibling;
+    }
+  }
+
+  function updateEmployeeSide(d) {
+    const cached = document.getElementById("side")?._overview;
+    const overview = sideCache[d.month] || (cached?.month === d.month ? cached : null);
+    const old = overview?.groups.flatMap(g => g.employees).find(e => e.login === d.login);
+    const side = document.getElementById("side");
+    const link = [...(side?.querySelectorAll("[data-login]") || [])].find(el => el.dataset.login === d.login);
+    if (link) {
+      link.querySelector(".pct").textContent = pct(d.share);
+      const bar = link.querySelector(".mini i");
+      if (bar) bar.style.width = Math.min(100, d.share * 100) + "%";
+    }
+    if (!old) return;
+    if (!old.absent && !old.draft && !old.outside_fund) {
+      overview.totals.payout += d.payout - old.payout;
+      const total = side?.querySelector("[data-team] .pct");
+      if (total && overview.totals.fund) total.textContent = pct(overview.totals.payout / overview.totals.fund);
+    }
+    Object.assign(old, {payout:d.payout,share:d.share,met_count:d.met_count});
+  }
+
+  function paintAudit(panel, data, view, employee) {
     panel._auditData = data;
-    panel._auditFilter = "all";
-    panel.innerHTML = `<b>Засчитано в KPI: ${nf(data.fact)} · норма ${nf(data.target)}</b><div class="muted small">Всего загруженных записей: ${nf(data.summary.total)} · повторов: ${nf(data.summary.duplicates)}</div>
+    const shortCalls = !!view && data.kind === "calls";
+    panel._auditFilter = view?.mode || "all";
+    const header = () => `<b>Засчитано в KPI: ${nf(data.fact)} · норма ${nf(data.target)}</b><div class="muted small">Всего загруженных записей: ${nf(data.summary.total)} · повторов: ${nf(data.summary.duplicates)}</div>
       ${data.summary.unallocated ? `<p>По суммарному правилу учтено ${nf(data.summary.unallocated)} КП, но в источнике нет данных, чтобы определить конкретные записи.</p>` : ""}
+      `;
+    panel.innerHTML = `<div data-audit-header>${header()}</div>
       <details class="audit-rules"><summary>Как добиться выполнения этого показателя</summary><ol>${data.rules.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>
-      <div class="audit-tools" role="group" aria-label="Фильтр записей"><button type="button" class="btn" data-audit-filter="all" aria-pressed="true">Все</button><button type="button" class="btn" data-audit-filter="counted" aria-pressed="false">Засчитаны</button><button type="button" class="btn" data-audit-filter="excluded" aria-pressed="false">Не засчитаны</button>${data.records.some((r) => r.counted == null) ? `<button type="button" class="btn" data-audit-filter="unknown" aria-pressed="false">Не определено</button>` : ""}</div>
+      <div class="audit-tools" role="group" aria-label="Фильтр записей"><button type="button" class="btn" data-audit-filter="all" aria-pressed="true">Все</button><button type="button" class="btn" data-audit-filter="counted" aria-pressed="false">Засчитаны</button><button type="button" class="btn" data-audit-filter="excluded" aria-pressed="false">Не засчитаны</button>${shortCalls ? `<button type="button" class="btn" data-audit-filter="short" aria-pressed="false" title="Все звонки от 30 до 60 секунд включительно, независимо от зачёта">00:30-01:00</button>` : ""}${data.records.some((r) => r.counted == null) ? `<button type="button" class="btn" data-audit-filter="unknown" aria-pressed="false">Не определено</button>` : ""}</div>
       <input class="audit-search" type="search" placeholder="Поиск: клиент, дата, тема, условие" aria-label="Поиск по записям KPI"><div class="muted small" data-audit-count></div><div data-audit-list></div>`;
-    const redraw = () => {
-      const query = panel.querySelector(".audit-search").value.trim().toLocaleLowerCase("ru");
+    const search = panel.querySelector(".audit-search");
+    search.value = view?.query || "";
+    const redraw = (previous) => {
+      const query = search.value.trim().toLocaleLowerCase("ru");
       const mode = panel._auditFilter;
-      const records = data.records.filter((r) => (mode === "all" || (mode === "counted" ? r.counted === true : mode === "excluded" ? r.counted === false : r.counted == null)) &&
+      if (view) Object.assign(view, {mode, query:search.value});
+      const matches = r => {
+        if (mode === "short") return shortCalls && r.duration_seconds >= 30 && r.duration_seconds <= 60;
+        if (mode === "counted") return r.counted === true;
+        if (mode === "excluded") return r.counted === false;
+        if (mode === "unknown") return r.counted == null;
+        return true;
+      };
+      const records = data.records.filter((r) => matches(r) &&
         (!query || [r.client, r.title, r.when, r.source, r.note, ...r.checks.map((c) => c.label + " " + c.detail)].join(" ").toLocaleLowerCase("ru").includes(query)));
       panel.querySelector("[data-audit-count]").textContent = `Показано ${nf(records.length)} из ${nf(data.records.length)}`;
-      panel.querySelector("[data-audit-list]").innerHTML = records.length ? records.map(auditRecord).join("") : `<p class="muted">${data.records.length ? "Нет записей, подходящих под фильтр." : "За этот месяц записи не загружены. Проверьте дату и ответственного в источнике; обновите данные."}</p>`;
+      const list = panel.querySelector("[data-audit-list]");
+      if (previous && records.length) reconcileAudit(list, previous, records);
+      else list.innerHTML = records.length ? records.map(auditRecord).join("") : `<p class="muted">${data.records.length ? "Нет записей, подходящих под фильтр." : "За этот месяц записи не загружены. Проверьте дату и ответственного в источнике; обновите данные."}</p>`;
       panel.querySelectorAll("[data-audit-filter]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.auditFilter === mode)));
+    };
+    panel._updateAudit = next => {
+      const previous = data.records;
+      data = panel._auditData = next;
+      panel.querySelector("[data-audit-header]").innerHTML = header();
+      const tools = panel.querySelector(".audit-tools");
+      const unknown = tools.querySelector('[data-audit-filter="unknown"]');
+      const pending = data.records.some(r=>r.counted == null);
+      if (pending && !unknown) tools.insertAdjacentHTML("beforeend", '<button type="button" class="btn" data-audit-filter="unknown" aria-pressed="false">Не определено</button>');
+      if (!pending && unknown && panel._auditFilter !== "unknown") unknown.remove();
+      redraw(previous);
     };
     panel.oninput = (ev) => { if (ev.target.matches(".audit-search")) redraw(); };
     panel.onclick = (ev) => { const button = ev.target.closest("[data-audit-filter]"); if (button && panel.contains(button)) { panel._auditFilter = button.dataset.auditFilter; redraw(); } };
@@ -2707,7 +2803,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       try {
         const raw = form.elements.moves.value.trim();
         await api("/api/tender-followup-moves", { id: form.dataset.followupId, value: raw === "" ? null : raw });
-        sideCache = {}; toast("Число переносов сохранено, KPI пересчитан"); load();
+        sideCache = {}; toast("Число переносов сохранено, KPI пересчитан"); await refreshKpi(employee);
       } catch (error) { if (error.message !== "auth") toast(error.message); }
       finally { button.disabled = false; }
     };
@@ -2717,22 +2813,30 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   function bindAudits(main, employee) {
     main.querySelectorAll("details.kpi-audit").forEach((details) => {
       const panel = details.querySelector(".audit-panel");
-      const loadAudit = async () => {
-        if (!details.open || panel._auditData || details._auditLoading) return;
+      const loadAudit = async (recheck=false) => {
+        if (!details.open || (panel._auditData && recheck !== true) || details._auditLoading) return;
         details._auditLoading = true;
-        panel.textContent = "Загружаю записи и условия…";
+        const previous = panel._auditData;
+        if (!previous) panel.textContent = "Загружаю записи и условия…";
         try {
           const query = new URLSearchParams({ login: employee.login, month: employee.month, code: details.dataset.code, kind: details.dataset.kind });
           const data = await api(`/api/kpi-records?${query}`);
-          if (main.contains(details)) paintAudit(panel, data);
+          if (!main.contains(details) || panel._auditData !== previous) return;
+          const view = hasActivityReview(employee.position, details.dataset.code)
+            ? (state.kpiReviewPages[details.dataset.code + ":" + details.dataset.kind] ||= {}) : null;
+          if (previous && panel._updateAudit) panel._updateAudit(data);
+          else paintAudit(panel, data, view, employee);
         } catch (e) {
+          if (previous) { if (main.contains(details)) toast(e.message); return; }
           if (main.contains(details)) {
             panel.innerHTML = `<p>${esc(e.message)}</p><button class="btn" type="button" data-audit-retry>Повторить загрузку</button>`;
             panel.querySelector("[data-audit-retry]").onclick = loadAudit;
           }
         } finally { details._auditLoading = false; }
       };
-      details.addEventListener("toggle", loadAudit);
+      details.addEventListener("toggle", loadAudit, globalThis.DashboardUI?.events?.());
+      if (details.open && panel._auditData) loadAudit(true);
+      else if (!details.open) panel._auditData = null;
     });
   }
 
@@ -3033,11 +3137,18 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const group=(title,rows,open=false,previous=false)=>rows.length?`<details class="manual hr-pick" ${open?"open":""}>
       <summary>${esc(title)} · ${nf(rows.length)}</summary>${rows.map(r=>person(r,previous)).join("")}</details>`:"";
     const active=state=>q.rows.filter(r=>!r.excluded && r.state===state);
-    const empty=!q.plan?'<p class="small muted">В плане на этот месяц нет сотрудников.</p>':"";
-    if (!people.length) return empty;
+    const empty=!q.plan?'<p class="small muted">На дату отчёта в плане нет сотрудников.</p>':"";
+    const upcoming=q.upcoming?.length?`<details class="manual hr-pick" open data-hr-upcoming>
+      <summary>Войдут в оценку в этом месяце · ${nf(q.upcoming.length)}</summary>
+      <p class="small muted">До указанной даты сотрудники не влияют на план и премию.</p>
+      ${q.upcoming.map(row=>`<div class="hr-match"><strong>${esc(row.name || "Имя не загружено")}</strong>
+        <div class="small muted">${esc(row.position || "Должность не указана")}</div>
+        <div class="small">Приём ${esc(hrDate(row.hire))} · В плане с <b>${esc(hrDate(row.eligible_on))}</b></div></div>`).join("")}</details>`:"";
+    if (!people.length) return empty+upcoming;
     return `<div class="hr-pick"><form data-hr-adaptation>
       <p class="small muted">На ${esc(hrDate(q.at))}. Укажите дату прохождения. Со следующего месяца сотрудник выйдет из плана. Испытательный срок в KPI 2 сохранится.</p>
       ${empty}
+      ${upcoming}
       ${group("Адаптация не отмечена",active("expired"),true)}
       ${group("Уволены без отметки",active("dismissed"),true)}
       ${group("Идёт адаптация",active("pending"),true)}
@@ -3078,11 +3189,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       }
     };
     for (const field of dates) {
-      field.addEventListener("input",edit);
-      field.addEventListener("change",edit);
+      field.addEventListener("input",edit, globalThis.DashboardUI?.events?.());
+      field.addEventListener("change",edit, globalThis.DashboardUI?.events?.());
       field.closest(".hr-approval").querySelector("[data-adaptation-clear]").addEventListener("click",()=>{
         field.value=""; edit();
-      });
+      }, globalThis.DashboardUI?.events?.());
     }
     form.addEventListener("submit",async event=>{
       event.preventDefault();
@@ -3103,7 +3214,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         edit();
         if (e.message!=="auth") status.textContent=e.message;
       }
-    });
+    }, globalThis.DashboardUI?.events?.());
   }
 
   function hrIT(project, item) {
@@ -3143,7 +3254,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     if (!d.hr_controls || PREVIEW) return;
     bindHRAdaptation(main,d);
     main.querySelectorAll("[data-hr-month]").forEach(button=>{
-      button.addEventListener("click",()=>selectKpiMonth(button.dataset.hrMonth));
+      button.addEventListener("click",()=>selectKpiMonth(button.dataset.hrMonth), globalThis.DashboardUI?.events?.());
     });
     const form = main.querySelector('form[data-hr-source="hiring"]');
     if (!form) return;
@@ -3168,21 +3279,21 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         editor.hidden = !editor.hidden;
         toggle.setAttribute("aria-expanded",String(!editor.hidden));
         if (!editor.hidden) offer.focus();
-      });
+      }, globalThis.DashboardUI?.events?.());
       select.addEventListener("change",()=>{
         if (record.take) {
           approved.value=record.take.previous;
           record.take=null;
         }
         panel.querySelector("[data-hr-time]").innerHTML = hrTaskInfo(row,selectedTask(),select.value,offer.value,offers,h.levels[level.value],!editor.hidden);
-      });
+      }, globalThis.DashboardUI?.events?.());
       const updateDuration = ()=>{
         panel.querySelector("[data-hr-duration]").innerHTML=hrDuration(row,selectedTask(),offer.value,offers,!editor.hidden,h.levels[level.value]);
         panel.querySelector("[data-hr-task-rule]").textContent=hrTaskRule(row,offer.value,offers);
         panel.querySelector("[data-hr-hint]").textContent=hrSelectionText(row,offer.value,offers);
       };
-      offer.addEventListener("change",updateDuration);
-      level.addEventListener("change",updateDuration);
+      offer.addEventListener("change",updateDuration, globalThis.DashboardUI?.events?.());
+      level.addEventListener("change",updateDuration, globalThis.DashboardUI?.events?.());
       return record;
     });
     const datesFor = panel => [...panel.querySelectorAll("[data-hr-candidate]")].map(el=>el.value).filter(Boolean).sort();
@@ -3273,17 +3384,17 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         record.take=null;
       }
       edit();
-    });
+    }, globalThis.DashboardUI?.events?.());
     form.addEventListener("input",event=>{
       const input=event.target;
       if (!input.matches("[data-hr-candidate],[data-hr-approved]")) return;
       const record=records.find(r=>r.approved===input);
       if (record) record.take=null;
       edit();
-    });
+    }, globalThis.DashboardUI?.events?.());
     form.addEventListener("change",evt=>{
       if (evt.target.matches("[data-hr-task],[data-hr-match],[data-hr-confirm],[data-hr-candidate],[data-hr-approved],[data-hr-level]")) edit();
-    });
+    }, globalThis.DashboardUI?.events?.());
     form.addEventListener("submit",async event=>{
       event.preventDefault();
       if (button.disabled || state.login!==d.login || state.month!==d.month) return;
@@ -3303,7 +3414,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         edit();
         if (e.message!=="auth") feedback.textContent=e.message;
       }
-    });
+    }, globalThis.DashboardUI?.events?.());
   }
 
   function manualBlock(d, it) {
@@ -3448,9 +3559,10 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const ending = new Intl.PluralRules("ru-RU").select(n);
       return nf(n) + " " + (ending === "one" ? "запись" : ending === "few" ? "записи" : "записей");
     };
-    const restoreView = globalThis.DashboardUI?.keepView(document.getElementById("main"), d.position==="hr"?`hr:${d.login}:${d.month}`:"renderEmp") || (() => {});
+    const restoreView = globalThis.DashboardUI?.keepView(document.getElementById("main"), JSON.stringify(["emp",d.login,d.month])) || (() => {});
     const main = document.getElementById("main");
-    const save = (path, body) => api(path, body, [path,body.table,body.ref,body.field,body.emp,body.week,body.criterion].join("|"));
+    const save = (path, body) => api(path, body, body.return_audit ?
+      JSON.stringify(["review",d.login,d.month]) : [path,body.table,body.ref,body.field,body.emp,body.week,body.criterion].join("|"));
     const b = state.boot, isMgr = b.me.role === "manager", inProg = d.in_progress;
     const rememberedYear = state.payoutYear?.login === d.login && state.payoutYear?.month === d.month ? state.payoutYear : null;
     const chartYear = rememberedYear?.year || d.month.slice(0, 4);
@@ -3473,19 +3585,13 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
               </tbody></table></div>` : `<div class="muted small">Поручений за период нет в загруженных данных.</div>`}
             </div></details>` : ""}</div></article>`).join("")}</section>`;
       const back = document.getElementById("backBtn");
-      if (back) back.addEventListener("click", () => { state.view = "team"; location.hash = "team"; load(); });
+      if (back) back.addEventListener("click", () => { state.view = "team"; location.hash = "team"; load(); }, globalThis.DashboardUI?.events?.());
       bindKpiExtra(main, d);
       restoreView(); return;
     }
     const scored=d.items.filter(i=>i.pct!=null);
     const zeroed = d.zero_all.length > 0;
-    main.innerHTML = `
-      <div class="head"><div><div class="eyebrow">${esc(d.department)} · ${esc(d.position_title)}</div><h1>${crmLink(d.name, d.url)}</h1>
-        <div class="sub">${mLabel(d.month)} · ${inProg ? `идёт ${d.working_days_elapsed}-й рабочий день из ${d.working_days}` : `${d.working_days} рабочих дней`}</div></div>
-        ${isMgr ? `<div class="kpi-head-actions">${!trial?kpiDeletedButton(d):""}<button class="btn" type="button" id="backBtn">← Вся команда</button></div>` : kpiRulesButton()}</div>
-      ${d.position === "hr" && !d.absent ? hrSummary(d) : ""}
-      ${d.marketing_evidence ? `<div class="trial-banner"><span>Данные Битрикс24 на ${esc(operationsMoment(d.marketing_evidence.asof))}. ${d.items.some(i=>i.status==="awaiting") ? "В сумму входят только оценённые показатели." : ""}</span>${b.marketing_funnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}</div>` : ""}
-      ${trial?`<div class="trial-banner"><span><b>Пробный расчёт</b> · Данные Битрикс24 на ${esc(operationsMoment(d.marketing_trial.asof))}. На премию и итоги команды не влияет.</span>${b.marketing_funnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}</div>`:""}
+    const heroMarkup = () => `
       <section class="panel hero">
         <div><div class="eyebrow">${trial?"Показатели с расчётом":d.outside_fund ? "Расчёт за месяц" : inProg ? "Начислено на сегодня" : "KPI к выплате"}</div>
           <div class="big" style="margin-top:8px;${zeroed ? "color:var(--bad)" : ""}">${trial?`${scored.length} <small>из ${d.items.length} KPI</small>`:`${nf(d.payout)} <small>₽ из ${nf(d.kpi_bonus)}</small>`}</div>
@@ -3503,8 +3609,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         </div>
         ${trial ? trialTrend(d) : `<div id="payTrend"><div class="chart-heading"><div class="eyebrow">Выплата KPI за год, ₽</div><label class="muted small">Год <input type="number" data-chart-year aria-label="Год диаграммы выплат KPI" min="1" max="9999" step="1" value="${esc(chartYear)}"></label></div>
           <div class="payout-scroll" tabindex="0" role="region" aria-label="Диаграмма выплат за год, прокрутка вправо и влево"><div class="chart" id="payChart">${payoutChart(annualTrend(chartTrend, chartYear, b.current_month), d.kpi_bonus, b.current_month)}</div></div></div>`}
-      </section>
-      <section class="cards">${d.items.map((i) => {
+      </section>`;
+    const cardMarkup = (i) => {
         const st = i.code==="hr_vacancy_time" && i.status==="awaiting" ? ["На проверке","s-awaiting"] : STATUS[i.status] || STATUS.nodata;
         const hasAudits = !PREVIEW && i.components.some((c) => c.audit);
         const criterionCount = Math.max(1, i.components.filter((c) => !c.informative).length);
@@ -3536,7 +3642,59 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             ${hasAudits ? `<div class="muted small">Нажмите на название звонков, встреч или КП выше: там все загруженные записи, условия и объяснения.</div>` : i.details && i.details.rows.length ? `<div class="dt-wrap"><table class="dt"><thead><tr>${i.details.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>
               ${i.details.rows.map((r, ri) => `<tr>${r.map((v, ci) => `<td class="${typeof v === "number" ? "n" : ""}">${detailCell(i.details, ri, ci, v, isMgr)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : `<div class="muted small">Записей за период нет.</div>`}
           </div></details></article>`;
-      }).join("")}</section>`;
+    };
+    const employeeHtml = `
+      <div class="head"><div><div class="eyebrow">${esc(d.department)} · ${esc(d.position_title)}</div><h1>${crmLink(d.name, d.url)}</h1>
+        <div class="sub">${mLabel(d.month)} · ${inProg ? `идёт ${d.working_days_elapsed}-й рабочий день из ${d.working_days}` : `${d.working_days} рабочих дней`}</div></div>
+        ${isMgr ? `<div class="kpi-head-actions">${!trial?kpiDeletedButton(d):""}<button class="btn" type="button" id="backBtn">← Вся команда</button></div>` : kpiRulesButton()}</div>
+      ${d.position === "hr" && !d.absent ? hrSummary(d) : ""}
+      ${d.marketing_evidence ? `<div class="trial-banner"><span>Данные Битрикс24 на ${esc(operationsMoment(d.marketing_evidence.asof))}. ${d.items.some(i=>i.status==="awaiting") ? "В сумму входят только оценённые показатели." : ""}</span>${b.marketing_funnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}</div>` : ""}
+      ${trial?`<div class="trial-banner"><span><b>Пробный расчёт</b> · Данные Битрикс24 на ${esc(operationsMoment(d.marketing_trial.asof))}. На премию и итоги команды не влияет.</span>${b.marketing_funnel?'<a class="btn" href="#funnel-marketing">Воронка маркетинга</a>':''}</div>`:""}
+      ${heroMarkup()}
+      <section class="cards">${d.items.map(cardMarkup).join("")}</section>`;
+    if (globalThis.DashboardUI?.draw) DashboardUI.draw(main,employeeHtml,JSON.stringify(["emp",d.login,d.month]));
+    else main.innerHTML=employeeHtml;
+    const updateAudit = (result, panel, ref) => {
+      if (!panel.isConnected || state.login !== d.login || state.month !== d.month || state.view !== "emp") return;
+      const {item,summary,audit} = result;
+      const currentItem = d.items.find(i => i.code === item.code);
+      Object.assign(currentItem,item);
+      Object.assign(d,{payout:summary.payout,share:summary.share,met_count:result.met_count,deleted_count:result.deleted_count});
+      const point = d.trend.find(row => row.month === summary.month);
+      if (point && !point.future) Object.assign(point,summary);
+      const list = panel.querySelector("[data-audit-list]");
+      const row = [...list.children].find(node => node.dataset.auditId === ref);
+      const label = audit.records.find(r => String(r.id) === ref);
+      DashboardUI.holdPlace(row,list,()=>{
+        panel._updateAudit(audit);
+        const fragment = document.createElement("template");
+        fragment.innerHTML = heroMarkup() + cardMarkup(currentItem);
+        const fresh = fragment.content;
+        const card = panel.closest("[data-kpi-code]");
+        DashboardUI.patch(card, fresh.querySelector("[data-kpi-code]").innerHTML, {
+          keep: node => node.classList.contains("audit-panel")
+        });
+        bindKpiExtra(card,d);
+        DashboardUI.patch(main.querySelector(".hero > div"), fresh.querySelector(".hero > div").innerHTML);
+        const deleted = main.querySelector("#kpiDeleted");
+        if (deleted) {
+          const badge = document.createElement("template");
+          badge.innerHTML = kpiDeletedButton(d);
+          DashboardUI.patch(deleted, badge.content.firstElementChild.innerHTML);
+        }
+        const chart = main.querySelector("#payChart");
+        if (chart && main.querySelector("[data-chart-year]")?.value === d.month.slice(0,4)) {
+          const trend = annualTrend(d.trend, d.month.slice(0,4), b.current_month);
+          chart.innerHTML = payoutChart(trend,d.kpi_bonus,b.current_month);
+          bindChart(chart,trend,b.current_month);
+        }
+        updateEmployeeSide(d);
+      });
+      const departed = row && !row.isConnected;
+      toast(!label ? "Запись перемещена в удалённые" : departed && label.counted != null
+        ? "Решение сохранено · теперь в «" + (label.counted ? "Засчитаны" : "Не засчитаны") + "»"
+        : "Решение сохранено, KPI пересчитан");
+    };
     main.querySelectorAll("[data-kpi-jump]").forEach((button) => button.addEventListener("click", () => {
       const card = document.getElementById(button.getAttribute("aria-controls"));
       if (!card || !main.contains(card)) return;
@@ -3545,7 +3703,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       window.scrollTo({top, behavior: reduced ? "auto" : "smooth"});
       card.focus({preventScroll: true});
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     bindChart(document.getElementById("payChart"), annualTrend(chartTrend, chartYear, b.current_month), b.current_month);
     if (d.position === "hr" && chartYear === d.month.slice(0,4)) {
       const strip = document.querySelector("#payTrend .payout-scroll");
@@ -3557,7 +3715,6 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     }
     if(trial)bindTrialTrend(document.getElementById("trialTrend"),d);
     else bindPayoutYear(document.getElementById("payTrend"), d);
-    bindAudits(main, d);
     bindKpiExtra(main, d);
     if (d.position === "hr") bindHRSources(main, d);
     const reviewScope = JSON.stringify([d.login,d.month]);
@@ -3565,6 +3722,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       state.kpiReviewScope = reviewScope;
       state.kpiReviewPages = {};
     }
+    bindAudits(main, d);
     main.querySelectorAll("[data-kpi-code]").forEach(card => {
       const code = card.dataset.kpiCode;
       const list = card.querySelector("[data-review-list]");
@@ -3583,6 +3741,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           pgBind(body, pager, draw);
         };
         list.ontoggle = draw;
+        if (list.open) draw();
         search.oninput = () => { pager.query = search.value; pager.page = 0; draw(); };
       }
       card.addEventListener("click", async event => {
@@ -3591,30 +3750,36 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         if (!window.confirm(`Удалить «${button.dataset.label}» из этого KPI за ${mLabel(d.month)}? Вернуть запись можно в разделе «Удалённые записи».`)) return;
         button.disabled = true;
         try {
-          await save("/api/kpi-exclusion", {emp:d.login, month:d.month, code, kind:button.dataset.kind, ref:button.dataset.ref, value:true});
+          const panel = button.closest(".audit-panel");
+          const result = await save("/api/kpi-exclusion", {emp:d.login, month:d.month, code, kind:button.dataset.kind,
+            ref:button.dataset.ref, value:true, return_audit:!!panel && !!globalThis.DashboardUI?.patch});
+          if (panel && result?.audit) { updateAudit(result,panel,button.dataset.ref); return; }
           sideCache = {}; toast("Запись удалена из KPI"); await refreshKpi(d);
         } catch (error) { if (error.message !== "auth") toast(error.message); }
         finally { button.disabled = false; }
-      });
+      }, globalThis.DashboardUI?.events?.());
       card.addEventListener("change", async event => {
         const select = event.target.closest("[data-review-kind]");
         if (!select || !isMgr) return;
         const previous = [...select.options].find(option => option.defaultSelected)?.value ?? "";
         select.disabled = true;
         try {
-          await save("/api/kpi-decision", {emp:d.login, month:d.month, code, kind:select.dataset.reviewKind,
-            ref:select.dataset.ref, value:select.value === "" ? null : Number(select.value)});
-          globalThis.DashboardUI?.saved(select, select.value);
+          const panel = select.closest(".audit-panel");
+          const submitted = select.value;
+          const result = await save("/api/kpi-decision", {emp:d.login, month:d.month, code, kind:select.dataset.reviewKind,
+            ref:select.dataset.ref, value:submitted === "" ? null : Number(submitted), return_audit:!!panel && !!globalThis.DashboardUI?.patch});
+          globalThis.DashboardUI?.saved(select, submitted);
+          if (panel && result?.audit) { updateAudit(result,panel,select.dataset.ref); return; }
           sideCache = {}; toast("Решение сохранено"); refreshKpi(d);
         } catch (error) { select.value = previous; if (error.message !== "auth") toast(error.message); }
         finally { select.disabled = false; }
-      });
+      }, globalThis.DashboardUI?.events?.());
     });
     main.querySelectorAll("details[data-lot-candidates]").forEach((details) => details.addEventListener("toggle", () => {
       state.lotCandidatesOpen ??= new Set();
       if (details.open) state.lotCandidatesOpen.add(details.dataset.lotKey);
       else state.lotCandidatesOpen.delete(details.dataset.lotKey);
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-client-approval], [data-lead-approval]").forEach((select) => select.addEventListener("change", async () => {
       const previous = [...select.options].find((option) => option.defaultSelected)?.value || "";
       select.disabled = true;
@@ -3622,10 +3787,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         const kind = select.hasAttribute("data-lead-approval") ? "lead" : "client";
         await save(`/api/${kind}-approval`, {emp:d.login,month:d.month,ref:select.dataset.ref,
           value:select.value === "" ? null : Number(select.value)});
+        globalThis.DashboardUI?.saved(select,select.value);
         sideCache = {}; toast("Согласование сохранено, KPI пересчитан"); refreshKpi(d);
       } catch (e) { select.value = previous; if (e.message !== "auth") toast(e.message); }
       finally { select.disabled = false; }
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-logistics-budget-inclusion]").forEach((select) => select.addEventListener("change", async () => {
       const previous = [...select.options].find((option) => option.defaultSelected)?.value || "1";
       const submittedValue = select.value;
@@ -3636,11 +3802,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         sideCache = {}; toast("Учёт заказа сохранён, KPI пересчитан"); refreshKpi(d);
       } catch (e) { select.value = previous; if (e.message !== "auth") toast(e.message); }
       finally { select.disabled = false; }
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     const deleted = document.getElementById("kpiDeleted");
-    if (deleted) deleted.addEventListener("click", () => openKpiDeleted(d,deleted,save));
+    if (deleted) deleted.addEventListener("click", () => openKpiDeleted(d,deleted,save), globalThis.DashboardUI?.events?.());
     const back = document.getElementById("backBtn");
-    if (back) back.addEventListener("click", () => { state.view = "team"; location.hash = "team"; load(); });
+    if (back) back.addEventListener("click", () => { state.view = "team"; location.hash = "team"; load(); }, globalThis.DashboardUI?.events?.());
     main.querySelectorAll("form[data-month-assessment]").forEach((form) => form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const value = form.querySelector("[data-month-score]").value;
@@ -3659,14 +3825,14 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         await save(path, body);
         if (!PREVIEW) {toast("Оценка за месяц сохранена");sideCache={};refreshKpi(d);}
       } catch (e) {toast(e.message);}
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("select[data-score]").forEach((s) => s.addEventListener("change", async () => {
       const row = s.closest("tr"), cm = row.querySelector("[data-comment]");
       try {
         await save("/api/score", { emp: d.login, week: s.dataset.week, criterion: s.dataset.crit, score: s.value === "" ? null : +s.value, comment: cm ? cm.value : "" });
         if (!PREVIEW) { toast("Оценка сохранена, KPI пересчитан"); sideCache = {}; refreshKpi(d); }
       } catch (e) { toast(e.message); }
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("input[data-comment]").forEach((inp) => inp.addEventListener("change", async () => {
       const row = inp.closest("tr");
       const sels = row.querySelectorAll("select[data-score]");
@@ -3674,7 +3840,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         for (const s of sels) if (s.value !== "") await save("/api/score", { emp: d.login, week: s.dataset.week, criterion: s.dataset.crit, score: +s.value, comment: inp.value });
         if (!PREVIEW) toast("Комментарий сохранён");
       } catch (e) { toast(e.message); }
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     const penalty = async (body, msg) => {
       try { await save("/api/penalty", { emp: d.login, month: d.month, ...body }); if (!PREVIEW) { toast(msg); sideCache = {}; refreshKpi(d); } }
       catch (e) { toast(e.message); }
@@ -3683,12 +3849,12 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ev.preventDefault();
       penalty({ action: "add", dt: f.querySelector("#pen-dt").value, amount: f.querySelector("#pen-sum").value,
                 reason: f.querySelector("#pen-why").value }, "Штраф добавлен, KPI пересчитан");
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-pen-del]").forEach((b) => b.addEventListener("click", () => {
       if (confirm("Удалить штраф?")) penalty({ action: "delete", id: b.dataset.penDel }, "Штраф удалён, KPI пересчитан");
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-pen-check]").forEach((c) => c.addEventListener("change", () =>
-      penalty({ action: "check", checked: c.checked }, c.checked ? "Отмечено: штрафов нет" : "Отметка снята")));
+      penalty({ action: "check", checked: c.checked }, c.checked ? "Отмечено: штрафов нет" : "Отметка снята"), globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-delivery-toggle]").forEach((button) => button.addEventListener("click", () => {
       const open = button.getAttribute("aria-expanded") !== "true";
       button.setAttribute("aria-expanded", String(open));
@@ -3697,7 +3863,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       state.deliveryOpen ||= new Set();
       if (open) state.deliveryOpen.add(button.dataset.deliveryToggle);
       else state.deliveryOpen.delete(button.dataset.deliveryToggle);
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-entry]").forEach((el) => el.addEventListener("change", async () => {
       try {
         // Native date editors emit change while the year is still being typed.
@@ -3729,7 +3895,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           }
         }
       } catch (e) { if (el.isConnected) globalThis.DashboardUI?.retryDate?.(el); toast(e.message); }
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     const resetDate = input => {
       if (globalThis.DashboardUI?.resetDate) return DashboardUI.resetDate(input);
       input.value = ""; input.dispatchEvent(new Event("change", { bubbles:true }));
@@ -3737,27 +3903,27 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     main.querySelectorAll("[data-date-reset]").forEach((button) => button.addEventListener("click", () => {
       const input = button.closest("td").querySelector("[data-date-override]");
       resetDate(input);
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-payment-mode]").forEach((select) => select.addEventListener("change", () => {
       const input = select.closest("td").querySelector("[data-payment-date]");
       input.hidden = select.value === "unpaid";
       if (input.hidden) resetDate(input);
       else input.focus();
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-payment-reset]").forEach((button) => button.addEventListener("click", () => {
       const input = button.closest("td").querySelector("[data-payment-date]");
       input.dataset.restoreSource = "1"; resetDate(input);
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("form[data-plan]").forEach((f) => f.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       try { await save("/api/plan", { emp: d.login, month: d.month, metric: f.dataset.plan, value: +f.querySelector("input").value }); if (!PREVIEW) { toast("План сохранён"); sideCache = {}; refreshKpi(d); } }
       catch (e) { toast(e.message); }
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("form[data-baseline]").forEach((f) => f.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       try { await save("/api/baseline", { emp: d.login, metric: "conversion_last_year", value: +f.querySelector("input").value / 100 }); if (!PREVIEW) { toast("Базовый уровень сохранён"); sideCache = {}; refreshKpi(d); } }
       catch (e) { toast(e.message); }
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     restoreView();
   }
 
@@ -4220,10 +4386,11 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       const login = state.cLogin ?? "";
       const deal = (state.cDeal || "").trim();
       if (!state.cPer) state.cPer = { mode: "month", month: state.boot.current_month };
-      if (state.cPg) state.cPg.page = 0;  // новые фильтры или данные — снова с первой страницы
+      const previousFilter = state.cQs;
       const [a, b] = periodRange(state.cPer);
       const per = a || b ? `&date_from=${a}&date_to=${b}` : "&all=1";
       state.cQs = `login=${encodeURIComponent(login)}${per}${deal ? "&deal=" + encodeURIComponent(deal) : ""}${isMgr && state.cFeedback ? "&feedback=pending" : ""}`;
+      if (state.cPg && previousFilter !== state.cQs) state.cPg.page = 0;
       const d = await api(`/api/calls?${state.cQs}`);
       const log = isMgr && state.cLogOpen ? await api(`/api/listen-log?date_from=${state.cLogFrom || ""}&date_to=${state.cLogTo || ""}`) : null;
       if (!current()) return;
@@ -4676,10 +4843,31 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           <div class="muted small">Расшифровка автоматическая (GigaAM v3): возможны ошибки в отдельных словах. ${roles ? "Кто говорит — определил Codex по смыслу." : "Реплики не размечены: разбора ещё нет."} Разбор — Codex по обезличенному тексту.</div>`;
         row.querySelectorAll("[data-at]").forEach((b) => b.addEventListener("click", () => player(btn.dataset.text, +b.dataset.at)));
         row.querySelectorAll("[data-secr]").forEach((sel) => sel.addEventListener("change", async () => {
+          const id=sel.dataset.secr, value=sel.value==="" ? null : +sel.value;
+          const previous=t.analysis.secretary_manual;
+          sel.disabled=true;
           try {
-            await api("/api/call-secretary", { id: sel.dataset.secr, value: sel.value === "" ? null : +sel.value });
-            toast("Отметка сохранена — KPI с октября 2026 учитывает её"); sideCache = {}; loadCalls();
-          } catch (e) { if (e.message !== "auth") toast(e.message); }
+            await api("/api/call-secretary", {id,value}, "call-secretary|"+id);
+            sideCache = {};
+            t.analysis.secretary_manual=value;
+            const call=d.calls.find(c=>String(c.id)===id);
+            if (call?.analysis) {
+              call.analysis.secretary=value ?? t.analysis.secretary_ai;
+              call.analysis.secretary_manual=value!=null;
+            }
+            if (!sel.isConnected) return;
+            globalThis.DashboardUI?.saved(sel,sel.value);
+            if (globalThis.DashboardUI?.patch) {
+              const nextTable = document.createElement("template");
+              nextTable.innerHTML = analysisHtml(t.analysis,id);
+              DashboardUI.patch(row.querySelector(".an-table"),nextTable.content.firstElementChild.innerHTML);
+              if (call) DashboardUI.patch(tr.querySelector(".an-cell"),anCell(call,canProcess));
+            }
+            const aggregate=main.querySelector(".ares");
+            if (aggregate) aggregate.outerHTML=codexResults();
+            toast("Отметка сохранена — KPI с октября 2026 учитывает её");
+          } catch (e) { sel.value = previous ?? ""; if (e.message !== "auth") toast(e.message); }
+          finally {sel.disabled=false;}
         }));
       } catch (e) { if (e.message !== "auth") row.firstElementChild.innerHTML = `<div style="color:var(--bad)">${esc(e.message)}</div>`; }
     }));
@@ -4910,7 +5098,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       .filter(([key]) => results[key] != null).map(([key, title]) => tiles.some((tile) => tile.key === key)
         ? `<button type="button" class="link-btn" data-op-tile="${key}">${title} · ${esc(nf(results[key]))}</button>`
         : `<span>${title} · ${esc(nf(results[key]))}</span>`).join("");
-    main.innerHTML = `<div class="head"><div><div class="eyebrow">Метрики · Битрикс24 и 1С</div><h1>${d.kind === "sales" ? "День менеджера" : "Снабжение"}</h1><div class="sub">${esc(periodLabel(d.date_from, d.date_to))} · Очередь на ${operationsMoment(d.cutoff)} · Екатеринбург, UTC+5</div></div></div>
+    const sectionHtml = `<div class="head"><div><div class="eyebrow">Метрики · Битрикс24 и 1С</div><h1>${d.kind === "sales" ? "День менеджера" : "Снабжение"}</h1><div class="sub">${esc(periodLabel(d.date_from, d.date_to))} · Очередь на ${operationsMoment(d.cutoff)} · Екатеринбург, UTC+5</div></div></div>
       ${d.kind === "sales" ? `<div class="sp-seg" role="tablist">${[["day", "День менеджера"], ["reg", "Реестр"], ["act", "Действия"]].map(([key, title]) => `<button class="btn${key === "day" ? " primary" : ""}" type="button" data-op-tab="${key}" role="tab" aria-selected="${key === "day"}">${title}</button>`).join("")}</div>` : ""}
       <section class="panel"><div class="panel-h"><div class="filters">${periodHtml(s.per, "op", false)}<label>Сотрудник<select id="opEmp"><option value="Все">Все</option>${employees.map((employee) => `<option value="${esc(employee.login || employee.id)}" ${s.emp === (employee.login || employee.id) ? "selected" : ""}>${esc(employee.name || employee.title || employee.login)}</option>`).join("")}</select></label><label>Канал<select id="opChannel">${[["Все", "Все"], ["Тендеры", "Тендеры"], ["Прямые", "Прямые продажи"]].map(([key, title]) => `<option value="${key}" ${s.channel === key ? "selected" : ""}>${title}</option>`).join("")}</select></label></div><button class="btn" type="button" id="opRefresh">Обновить отчёт</button></div><div class="panel-b small"><div class="op-meta">${[["onec", "1С"], ["bitrix", "Б24"]].map(([key, title]) => { const source = sources[key] || {}; return `<span class="${source.stale || !source.updated_at ? "late" : ""}"><b>${title}</b> ${operationsMoment(source.updated_at)} · ${!source.updated_at ? "загрузка отсутствует" : source.stale ? "данные устарели · более 90 минут" : "актуальные данные"}${source.age_minutes != null ? " · " + esc(nf(source.age_minutes)) + " мин" : ""}${source.error ? " · " + esc(source.error) : ""}</span>`; }).join("")}</div><div>История с ${operationsMoment(d.history_start)}. Данные устаревают через 90 минут после успешной загрузки каждого источника.</div>${(d.warnings || []).map((warning) => `<p class="late">${esc(typeof warning === "string" ? warning : warning.message || warning.title || "")}</p>`).join("")}</div></section>
       <section class="stats">${tiles.map((tile) => `<button class="panel stat op-stat" type="button" data-op-tile="${esc(tile.key)}" aria-expanded="${s.drill === tile.key}"><span class="eyebrow">${esc(tile.title)}</span><div class="v">${operationsTileValue(tile)}</div><span class="h">Документы и события ↗</span></button>`).join("")}</section>
@@ -4919,6 +5107,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       <section class="panel"><div class="panel-h"><h2>Результаты отдела за период</h2></div><div class="panel-b">${results.on_time_rate != null ? `<p><button type="button" class="link-btn" data-op-tile="on_time_rate">В срок ${esc(nf(results.on_time_rate * 100))}% · ${esc(nf(results.on_time ?? 0))} из ${esc(nf(results.known_timeliness ?? 0))} закрытых заявок с известными сроком и фактом</button></p>` : '<p class="muted">Доля своевременных — нет закрытых заявок с известными сроком и фактом</p>'}${reviewResults ? `<div class="op-meta small">${reviewResults}</div>` : ""}<details><summary>Все документы выбранного периода · ${esc(nf((d.records || []).length))}</summary><div id="opRecords">${operationsPage(d.records || [], s.pages.records, operationsRecordList, "документов")}</div></details></div></section>
       <section class="panel"><div class="panel-h"><h2>По сотрудникам и отделам</h2></div><div class="panel-b">${(d.people || []).length ? `<div class="scroll"><table class="mt"><thead><tr><th>Сотрудник / группа</th>${peopleFields.map(([, title]) => `<th class="n">${title}</th>`).join("")}</tr></thead><tbody>${d.people.map((person, index) => `<tr><th>${esc(person.name || person.login || "Не назначен")}<div class="small muted">${esc([person.department, person.group].filter(Boolean).join(" · "))}</div></th>${peopleFields.map(([key]) => `<td class="n"><button type="button" class="link-btn" data-op-person="${index}" data-op-metric="${key}">${esc(nf(person[key] ?? 0))}</button></td>`).join("")}</tr>`).join("")}</tbody></table></div>` : '<div class="muted">Данных по сотрудникам нет</div>'}</div></section>
       <section class="panel"><div class="panel-h"><h2>Действия и события за период</h2></div><div class="panel-b" id="opEvents">${operationsPage(d.events || [], s.pages.events, operationsEvents, "событий")}</div></section>`;
+    if (globalThis.DashboardUI?.draw) DashboardUI.draw(main, sectionHtml, "operations:"+d.kind);
+    else main.innerHTML = sectionHtml;
     bindOperations(d, current);
     restoreView();
   }
@@ -5051,13 +5241,13 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     });
     for (const [id, field] of [["opEmp", "emp"], ["opChannel", "channel"]]) {
       const input = document.getElementById(id);
-      if (input) input.addEventListener("change", () => { s[field] = input.value; reload(); });
+      if (input) input.addEventListener("change", () => { s[field] = input.value; reload(); }, globalThis.DashboardUI?.events?.());
     }
     const refresh = document.getElementById("opRefresh");
     if (refresh) refresh.addEventListener("click", () => {
       const input = main.querySelector("#opDay,#opMonth,#opYear,#opFrom");
       if (!input || !globalThis.DashboardUI?.applyDates(input)) reload();
-    });
+    }, globalThis.DashboardUI?.events?.());
     for (const id of ["opFrom", "opTo"]) {
       document.getElementById(id)?.addEventListener("keydown", event => {
         if (event.key === "Enter") {
@@ -5065,16 +5255,16 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           event.target.blur();
           queueMicrotask(() => refresh.click());
         }
-      });
+      }, globalThis.DashboardUI?.events?.());
     }
-    main.querySelectorAll("[data-op-tab]").forEach((button) => button.addEventListener("click", () => { state.sp.tab = button.dataset.opTab; loadMetrics(); }));
+    main.querySelectorAll("[data-op-tab]").forEach((button) => button.addEventListener("click", () => { state.sp.tab = button.dataset.opTab; loadMetrics(); }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-op-tile]").forEach((button) => button.addEventListener("click", () => {
       s.drill = s.drill === button.dataset.opTile ? null : button.dataset.opTile;
       s.pages.drill.page = 0;
       operationsShowDrill(d, d.tiles.find((tile) => tile.key === s.drill), current);
       if (s.drill) showReportSection(document.getElementById("opDrill"));
       main.querySelectorAll("[data-op-tile]").forEach((tile) => tile.setAttribute("aria-expanded", String(tile.dataset.opTile === s.drill)));
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     main.querySelectorAll("[data-op-person]").forEach((button) => button.addEventListener("click", () => {
       const person = d.people[Number(button.dataset.opPerson)], key = button.dataset.opMetric;
       const metric = d.tiles.find((tile) => tile.key === key), members = new Set(metric?.record_ids || []);
@@ -5088,7 +5278,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       s.pages.drill.page = 0;
       operationsShowDrill(d, tile, current);
       showReportSection(document.getElementById("opDrill"));
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     bindOperationsContent(main, d, current);
     bindOperationsPage(document.getElementById("opQueue"), d.queue || [], s.pages.queue, operationsRecordList, "документов", d, current);
     bindOperationsPage(document.getElementById("opRecords"), d.records || [], s.pages.records, operationsRecordList, "документов", d, current);
@@ -5098,9 +5288,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
   }
   function bindOperationsContent(container, d, current) {
     bindOperationsSources(container, d, current);
-    container.querySelectorAll("[data-op-scope]").forEach((form) => form.addEventListener("submit", (event) => { event.preventDefault(); operationsSaveScope(form, current); }));
-    container.querySelectorAll("[data-op-deadline]").forEach((form) => form.addEventListener("submit", (event) => { event.preventDefault(); operationsSaveDeadline(form, current); }));
-    container.querySelectorAll("[data-op-approve]").forEach((button) => button.addEventListener("click", () => operationsApprove(button, current)));
+    container.querySelectorAll("[data-op-scope]").forEach((form) => form.addEventListener("submit", (event) => { event.preventDefault(); operationsSaveScope(form, current); }, globalThis.DashboardUI?.events?.()));
+    container.querySelectorAll("[data-op-deadline]").forEach((form) => form.addEventListener("submit", (event) => { event.preventDefault(); operationsSaveDeadline(form, current); }, globalThis.DashboardUI?.events?.()));
+    container.querySelectorAll("[data-op-approve]").forEach((button) => button.addEventListener("click", () => operationsApprove(button, current), globalThis.DashboardUI?.events?.()));
     container.querySelectorAll("[data-op-history]").forEach((details) => details.addEventListener("toggle", async () => {
       if (!details.open || details._loaded || details._loading) return;
       details._loading = true;
@@ -5118,7 +5308,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         details._loaded = true;
       } catch (e) { if (current() && e.message !== "auth") toast(e.message); }
       finally { details._loading = false; }
-    }));
+    }, globalThis.DashboardUI?.events?.()));
   }
   // даты поручения экспедитору: ДОП/ДОФ/просрочка отгрузки и ДПП/ДФП/просрочка поставки (план − факт, «−1» — позже плана)
   const foDates = (r) => {
@@ -5254,24 +5444,26 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     // страница перерисовывается сама (идёт загрузка из 1С, смена периода…): курсор и набранный текст остаются на месте
     const ae = document.activeElement, keep = ae && (ae.id === "supQ" || ae.id === "supCardQ")
       ? { id: ae.id, value: ae.value, start: ae.selectionStart, end: ae.selectionEnd } : null;
-    main.innerHTML = head + body;
+    const sectionHtml = head + body;
+    if (globalThis.DashboardUI?.draw) DashboardUI.draw(main, sectionHtml, "suppliers:"+(s.mode||""));
+    else main.innerHTML = sectionHtml;
     const go = (patch) => { Object.assign(state.sup, patch); loadSuppliers(false, patch.partner ? "supPartnerDetail" : patch.item ? "supItemDetail" : null); };
-    main.querySelectorAll("[data-sup]").forEach((r) => r.addEventListener("click", () => go({ partner: r.dataset.sup, inn: "", item: "" })));
-    main.querySelectorAll("[data-item]").forEach((r) => r.addEventListener("click", () => go({ item: state.sup.item === r.dataset.item ? "" : r.dataset.item })));
+    main.querySelectorAll("[data-sup]").forEach((r) => r.addEventListener("click", () => go({ partner: r.dataset.sup, inn: "", item: "" }), globalThis.DashboardUI?.events?.()));
+    main.querySelectorAll("[data-item]").forEach((r) => r.addEventListener("click", () => go({ item: state.sup.item === r.dataset.item ? "" : r.dataset.item }), globalThis.DashboardUI?.events?.()));
     const back = document.getElementById("supBack");
-    if (back) back.addEventListener("click", () => go({ partner: "", inn: "", item: "" }));
+    if (back) back.addEventListener("click", () => go({ partner: "", inn: "", item: "" }), globalThis.DashboardUI?.events?.());
     const from = document.getElementById("supFrom"), to = document.getElementById("supTo");
     const applyDates = (refresh=false) => {
       Object.assign(state.sup,{date_from:from.value, date_to:to.value, page:0});
       loadSuppliers(refresh===true);
     };
     if (globalThis.DashboardUI?.bindDates) DashboardUI.bindDates([from,to],applyDates);
-    else for (const input of [from,to]) input.addEventListener("change",applyDates);
+    else for (const input of [from,to]) input.addEventListener("change",applyDates, globalThis.DashboardUI?.events?.());
     document.getElementById("supRefresh").addEventListener("click", () => {
       if (!globalThis.DashboardUI?.applyDates(from,true)) loadSuppliers(true);
-    });
+    }, globalThis.DashboardUI?.events?.());
     const nb = document.getElementById("supNotBought");
-    if (nb) nb.addEventListener("change", (e) => go({ notBought: e.target.checked, page: 0 }));
+    if (nb) nb.addEventListener("change", (e) => go({ notBought: e.target.checked, page: 0 }), globalThis.DashboardUI?.events?.());
     pgBind(main, state.sup, loadSuppliers);
     const sq = document.getElementById("supQ");
     if (sq) {  // список обновляется на месте: строка ввода не пересоздаётся, поэтому набор и вставка не сбиваются
@@ -5289,7 +5481,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             supBindList(box);
           } catch (e) { if (e.message !== "auth") toast(e.message); }
         }, 300);
-      });
+      }, globalThis.DashboardUI?.events?.());
     }
     const cq = document.getElementById("supCardQ");  // карточка: строки номенклатуры и истории скрываются сразу, без запроса
     if (cq) {
@@ -5297,7 +5489,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         const w = cq.value.toLowerCase().replace(/ё/g, "е").split(/\s+/).filter(Boolean); state.sup.cq = cq.value;
         main.querySelectorAll("table.sup-t tbody tr:not([data-sup])").forEach((tr) => { const t = tr.textContent.toLowerCase().replace(/ё/g, "е"); tr.hidden = !w.every((x) => t.includes(x)); });
       };
-      cq.addEventListener("input", apply);
+      cq.addEventListener("input", apply, globalThis.DashboardUI?.events?.());
       if (cq.value) apply();
     }
     if (keep) {
@@ -5446,7 +5638,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const restoreView = globalThis.DashboardUI?.keepView(main, "renderSupplierDirectory") || (() => {});
     const focused = document.activeElement?.id === "supplierDirectorySearch";
     const selection = focused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-    main.innerHTML = `<section class="panel"><div class="panel-h"><h2>База поставщиков</h2>
+    const sectionHtml = `<section class="panel"><div class="panel-h"><h2>База поставщиков</h2>
       <div class="sp-add" style="gap:8px;align-items:center">
         <button class="btn primary" id="supplierDirectoryRefresh" type="button" ${d.refreshing ? "disabled" : ""}>${d.refreshing ? "Загружаю из 1С…" : "Обновить из 1С"}</button>
         ${meta.synced_at ? `<button class="btn" id="supplierDirectoryDownload" type="button" ${state.supplierExportStarting ? "disabled" : ""}>Скачать Excel</button>` : ""}</div>
@@ -5455,6 +5647,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${meta.error ? `<p class="small" style="color:var(--bad)">Не удалось обновить из 1С: ${esc(meta.error)}. ${meta.synced_at ? "Показана последняя успешная загрузка." : "Повторите загрузку кнопкой выше."}</p>` : ""}
       <label class="small">Поиск по базе <input type="search" id="supplierDirectorySearch" value="${esc(s.search || "")}" placeholder="Название, ИНН, контакт или тег" style="width:min(100%,420px)"></label>
       <div id="supplierDirectoryList"></div></div></section>`;
+    if (globalThis.DashboardUI?.draw) DashboardUI.draw(main, sectionHtml, "supplierDirectory");
+    else main.innerHTML = sectionHtml;
     const draw = () => {
       const rows = supplierDirectoryFiltered(d.list || [], s.search);
       const page = pgInfo(s, rows.length), box = document.getElementById("supplierDirectoryList");
@@ -5470,10 +5664,10 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     document.getElementById("supplierDirectoryDownload")?.addEventListener("click", event => {
       if (state.boot.me.role === "manager") startSupplierExport(event.currentTarget);
       else location.href = "/api/supplier-directory.xlsx?search=" + encodeURIComponent(s.search || "");
-    });
-    document.getElementById("supplierDirectoryRefresh").addEventListener("click", () => loadSuppliers(true));
+    }, globalThis.DashboardUI?.events?.());
+    document.getElementById("supplierDirectoryRefresh").addEventListener("click", () => loadSuppliers(true), globalThis.DashboardUI?.events?.());
     const input = document.getElementById("supplierDirectorySearch");
-    input.addEventListener("input", () => { s.search = input.value; s.page = 0; draw(); });
+    input.addEventListener("input", () => { s.search = input.value; s.page = 0; draw(); }, globalThis.DashboardUI?.events?.());
     if (focused) { input.focus(); input.setSelectionRange(...selection); }
     restoreView();
   }
@@ -5496,8 +5690,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     root.querySelectorAll(".pg-size").forEach((sel) => sel.addEventListener("change", () => {
       try { localStorage.setItem("kpi_list_size", sel.value); } catch (e) { /* без сохранения выбора */ }
       st.size = Number(sel.value); st.page = 0; again();
-    }));
-    root.querySelectorAll("[data-pg]").forEach((b) => b.addEventListener("click", () => { st.page = (st.page || 0) + Number(b.dataset.pg); again(); }));
+    }, globalThis.DashboardUI?.events?.()));
+    root.querySelectorAll("[data-pg]").forEach((b) => b.addEventListener("click", () => { st.page = (st.page || 0) + Number(b.dataset.pg); again(); }, globalThis.DashboardUI?.events?.()));
   }
   // тело списка поставщиков (пейджер и таблица): отдельно, чтобы поиск обновлял только его и не пересоздавал строку ввода
   function supListInner(d, isReq) {
@@ -5507,7 +5701,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         ${d.list.slice(pg.from, pg.to).map((x) => `<tr class="mrow" data-sup="${esc(x.key)}" style="cursor:pointer"><td>${esc(x.name)}${supFound(x)}</td><td>${esc(x.inn || "—")}</td><td class="n">${nf(x.amount, 2)}</td><td class="n">${nf(x.items)}</td><td class="n">${nf(x.docs)}</td><td>${day(x.last)}</td></tr>`).join("")}</tbody></table></div>${d.list.length > 20 ? supPagerHtml(d.list.length) : ""}` : `<span class="muted">${s.search ? "По запросу ничего не найдено" : "Закупок за период нет"}</span>`}`;
   }
   function supBindList(root) {
-    root.querySelectorAll("[data-sup]").forEach((r) => r.addEventListener("click", () => { Object.assign(state.sup, { partner: r.dataset.sup, inn: "", item: "" }); loadSuppliers(false, "supPartnerDetail"); }));
+    root.querySelectorAll("[data-sup]").forEach((r) => r.addEventListener("click", () => { Object.assign(state.sup, { partner: r.dataset.sup, inn: "", item: "" }); loadSuppliers(false, "supPartnerDetail"); }, globalThis.DashboardUI?.events?.()));
     pgBind(root, state.sup, loadSuppliers);
   }
   const supCountText = (d) => `${nf(d.list.length)} ${state.sup.search ? "найдено" : "за период"} · нажмите на строку`;
@@ -5833,7 +6027,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         </tbody></table></div>${selected.length ? "" : `<div class="muted">Документов нет</div>`}</div></section>`;
     }
     const sel = (id, label, cur, opts) => `<label for="${id}">${label}<select id="${id}"><option value="">Все</option>${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(cur) === String(v) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
-    document.getElementById("main").innerHTML = `
+    const sectionHtml = `
       <div class="head"><div><div class="eyebrow">Битрикс24 и 1С</div><h1>Загрузка сотрудников</h1>
         <div class="sub">Период ${periodLabel(a,b)}. Открытые задачи и документы — срез на ${ruMoment(d.generated)}. Время — Екатеринбург.</div></div></div>
       ${onecErrors.length ? `<div class="panel"><div class="panel-b" role="status">Часть данных 1С не обновлена. Показаны последние доступные сведения.<details><summary>Источники с ошибками · ${onecErrors.length}</summary>${onecErrors.map(error => `<div class="muted small">${esc(error)}</div>`).join("")}</details></div></div>` : ""}
@@ -5848,10 +6042,12 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         <div class="panel-b"><div class="scroll"><table class="dt wl-table"><thead>${head}</thead><tbody>${people.map(row).join("")}${people.length > 1 ? totals : ""}</tbody></table></div>
         <div class="muted small" style="margin-top:8px">Нажмите на число для просмотра задач или документов. Просрочки включают открытые и завершённые с опозданием в периоде. «Сдано в срок» считается отдельно по завершённым с известным сроком и датой выполнения. В 1С «Поступило» = «В работе» + «Закрыто». «Закрыто» отбирается по дате документа за выбранный период. У тендеров «Черновик» и «Подготавливается» означают «В работе». «Действует» и все остальные статусы означают «Закрыто». У заявок снабжения «Поступила», «В работе» и «Запрос проектной документации» означают «В работе», «Отменена» и «Отработана» — «Закрыто». У поручений экспедитору заполненный ДФП означает «Закрыто», пустой ДФП — «В работе». Срок берётся из ДПП, завершение — из ДФП. При пустом ДПП своевременность ожидает заполнения срока. У транспортных заявок «Поступила», «В работе» и «Запрос информации» означают «В работе», «Отработана» — «Закрыто». Завершение берётся из последнего перехода в «Отработана», срок — из «Отработать до» или срока действия документа-основания. У заказов поставщику срок — «Дата готовности скорректированная», при её отсутствии — «Дата готовности плановая». Заказ закрыт при 100% оплаты и 100% поступления. Проценты рассчитываются по остаткам регистра расчётов с поставщиками в валюте заказа. Для расчётов по общему договору оплата выделяется по заказу из регистра плановых оплат, поступление — по остаткам его строк. При нулевой сумме заказа проценты не определены. Завершение — дата последнего связанного приобретения, затем ДФП последнего связанного ПЭ, затем дата последнего списания. При пустой ДФП используется списание. Документ-источник указан в подсказке даты завершения. У коммерческих предложений срок — «Срок подачи КП до», пустое поле остаётся пустым. «Действует» и «Отменено» означают «Закрыто», «Черновик» и «Не согласовано» — «В работе». Завершение КП — последний подтверждённый переход в «Действует» из журнала «ТТК состояния документов». При отсутствии такой истории дата завершения неизвестна. У заявок на расходование ДС срок берётся из «Дата платежа». «Отклонена» или наличие связанного списания безналичных ДС означает «Закрыто», остальные заявки — «В работе». Завершение — дата и время последнего связанного списания. У отклонённой заявки без списания дата завершения остаётся пустой. Приобретение, реализация, поступление и списание безналичных ДС, ожидаемое поступление ДС, счёт на оплату клиенту и доверенность выданная сразу закрыты. Время завершения равно дате и времени документа, оценка своевременности и просрочки к ним не применяется. У остальных документов закрытие определяется проведением. «Сдано в срок» — закрытые документы, завершённые не позднее установленного срока. «Ближайший срок» — самый ранний предстоящий срок открытого документа. В списке показана длительность просрочки в днях, часах, минутах и секундах. У закрытых заявок снабжения разница «Срок − Завершён» положительна при выполнении раньше срока (зелёный), отрицательна при опоздании (красный), при равенстве — прочерк. Фильтры проекта, тегов, приоритета, статуса и отбора применяются к Битрикс24.${d.onec?.since ? ` Документы 1С загружены с ${ruDay(d.onec.since)}, более ранние открытые документы также учитываются.` : ""}${d.onec?.updated ? ` Обновление 1С ${ruMoment(d.onec.updated)}.` : ""}</div></div></section>
       ${workloadEfficiencyHtml(people.find(p => String(p.uid) === (st.uid || st.effUid)),st,d,tasks,documents,a,b)}${dirBlock}${listHtml}`;
+    if (globalThis.DashboardUI?.draw) DashboardUI.draw(document.getElementById("main"), sectionHtml, "workload");
+    else document.getElementById("main").innerHTML = sectionHtml;
     if (d.configuration) {
       const form = document.getElementById("wlMembersForm");
       form.querySelectorAll("[data-wl-login]").forEach(row => {
-        row.querySelector("[data-wl-included]").addEventListener("change", () => workloadUpdateDirectionRequired(row));
+        row.querySelector("[data-wl-included]").addEventListener("change", () => workloadUpdateDirectionRequired(row), globalThis.DashboardUI?.events?.());
       });
       form.addEventListener("submit", async event => {
         event.preventDefault();
@@ -5873,31 +6069,31 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           toast("Состав таблицы сохранён");
         } catch (e) { if (e.message !== "auth") error.textContent = e.message; }
         finally { controls.forEach(control => { control.disabled = false; }); }
-      });
+      }, globalThis.DashboardUI?.events?.());
     }
     const rerender = () => renderWorkload(d);
     document.querySelectorAll("#wlEfficiency [data-wl-eff]").forEach(btn => btn.addEventListener("click", () => {
       st[btn.dataset.wlEff] = btn.value; rerender();
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     bindPeriod("w", () => st.per, (v) => { st.per = v; }, rerender);
     [["wDept", "dept"], ["wUid", "uid"], ["wProject", "project"], ["wTag", "tag"], ["wPrio", "prio"], ["wStatus", "status"], ["wOnly", "only"]].forEach(([id, k]) => {
       const el = document.getElementById(id);
-      if (el) el.addEventListener("change", () => { st[k] = el.value; rerender(); });
+      if (el) el.addEventListener("change", () => { st[k] = el.value; rerender(); }, globalThis.DashboardUI?.events?.());
     });
-    document.getElementById("wReset").addEventListener("click", () => { state.wl = null; rerender(); });
+    document.getElementById("wReset").addEventListener("click", () => { state.wl = null; rerender(); }, globalThis.DashboardUI?.events?.());
     document.querySelectorAll("#main [data-wl-list]").forEach((btn) => btn.addEventListener("click", () => {
       const [uid, key] = btn.dataset.wlList.split("|");
       if (key === "card") st.effUid = uid;
       st.list = { uid, key }; rerender();
       showReportSection(document.getElementById(key === "card" ? "wlEfficiency" : "wlList"));
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     document.querySelectorAll("#main [data-wl-docs]").forEach(btn => btn.addEventListener("click", () => {
       const [uid,key] = btn.dataset.wlDocs.split("|");
       st.list = {uid,key,source:"onec"}; rerender();
       showReportSection(document.getElementById("wlList"));
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     const cl = document.getElementById("wlClose");
-    if (cl) cl.addEventListener("click", () => { st.list = null; rerender(); });
+    if (cl) cl.addEventListener("click", () => { st.list = null; rerender(); }, globalThis.DashboardUI?.events?.());
     restoreView();
     if (d.configuration) document.getElementById("wlMembersForm").querySelectorAll("[data-wl-login]").forEach(workloadUpdateDirectionRequired);
   }
@@ -5980,7 +6176,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         <tr class="mdetail" hidden><td colspan="10" class="muted small">${esc(p.detail || "")}</td></tr>`;
     };
     const payHead = `<thead><tr><th>Получатель</th><th>Основание</th><th>Назначение</th><th class="n">К оплате</th><th>По договору</th><th>План оплаты</th><th>Согласование</th><th>Приоритет</th><th>Учёт</th><th></th></tr></thead>`;
-    document.getElementById("main").innerHTML = `
+    const sectionHtml = `
       <div class="head"><div><div class="eyebrow">Деньги · данные 1С</div><h1>Денежное состояние</h1>
         <div class="sub">Платёжный календарь за ${periodLabel(d.asof, d.calendar[d.calendar.length - 1].date)}. Суммы в рублях с копейками; другие валюты — отдельно, без пересчёта.</div></div></div>
       <section class="panel"><div class="panel-h"><div class="filters sp-add" style="margin:0">
@@ -6036,6 +6232,8 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       ${d.foreign.length ? `<section class="panel"><div class="panel-h"><h2>Другие валюты</h2><span class="muted small">без пересчёта в рубли, в календарь не входят</span></div><div class="panel-b"><table class="mt"><thead><tr><th>Валюта</th><th class="n">Остаток</th><th class="n">К получению</th><th class="n">К оплате</th></tr></thead><tbody>
         ${d.foreign.map((f) => `<tr><th>${esc(f.currency)}</th><td class="n">${nf(f.cash, 2)}</td><td class="n">${nf(f.in, 2)}</td><td class="n">${nf(f.out, 2)}</td></tr>`).join("")}</tbody></table></div></section>` : ""}
       <div class="muted small" style="margin:4px 0 16px">Поступления периода — безналичные платежи ООО «ТрансТехКом» с операцией «Поступление оплаты от клиента», проведённые банком, по дате «Проведено банком». Поступления в календаре — ожидаемые платежи по графикам заказов клиентов. Выплаты периода — полностью оплаченные или закрытые заявки на расходование ДС; плановые выплаты — заявки в статусах «Согласована», «Не согласована» и «К оплате».</div>`;
+    if (globalThis.DashboardUI?.draw) DashboardUI.draw(document.getElementById("main"), sectionHtml, "money");
+    else document.getElementById("main").innerHTML = sectionHtml;
     document.querySelectorAll("#main .dt-wrap").forEach((w, i) => { if (scroll[i]) { w.scrollTop = scroll[i][0]; w.scrollLeft = scroll[i][1]; } });
     document.querySelectorAll("#main details[data-keep]").forEach((x, i) => { x.open = !!open[i]; });
     const post = async (body, controls = []) => {
@@ -6045,6 +6243,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         submitted.forEach(({input,value,checked}) => globalThis.DashboardUI?.saved(input,value,checked));
         if (globalThis.DashboardUI) await DashboardUI.whenIdle(loadMoney, () => state.view === "money");
         else loadMoney();
+        if (body.action!=="refresh" && state.view==="money") toast("Изменения сохранены");
       } catch (e) {
         for (const {input} of submitted) if (input.isConnected) globalThis.DashboardUI?.retryDate?.(input);
         if (e.message !== "auth") toast(e.message);
@@ -6060,30 +6259,30 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       main.querySelectorAll("[data-expect],[data-f],#mAdjust").forEach(el => el.disabled = true);
       main.querySelectorAll("[data-mdel],.sp-addwrap,#mRefresh").forEach(el => el.hidden = true);
     }
-    document.getElementById("mAdjust").addEventListener("change", settings);
-    document.getElementById("mRefresh").addEventListener("click", () => post({ action: "refresh" }));
+    document.getElementById("mAdjust").addEventListener("change", settings, globalThis.DashboardUI?.events?.());
+    document.getElementById("mRefresh").addEventListener("click", () => post({ action: "refresh" }), globalThis.DashboardUI?.events?.());
     for (const [id, kind] of [["mAddIn", "in"], ["mAddOut", "out"]]) {
-      document.getElementById(id).addEventListener("submit", (ev) => { ev.preventDefault(); post({ action: "item", kind, ...Object.fromEntries(new FormData(ev.target)) }, ev.target.querySelectorAll("input,select,textarea")); });
+      document.getElementById(id).addEventListener("submit", (ev) => { ev.preventDefault(); post({ action: "item", kind, ...Object.fromEntries(new FormData(ev.target)) }, ev.target.querySelectorAll("input,select,textarea")); }, globalThis.DashboardUI?.events?.());
     }
     document.querySelectorAll("#main tr[data-iid]").forEach((tr) => tr.querySelectorAll("[data-f]").forEach((el) => el.addEventListener("change", () => {
       const body = { action: "item", id: tr.dataset.iid, kind: tr.dataset.kind };
       tr.querySelectorAll("[data-f]").forEach((x) => { body[x.dataset.f] = globalThis.DashboardUI?.confirmedValue?.(x) ?? x.value; });
       post(body, tr.querySelectorAll("[data-f]"));
-    })));
+    }, globalThis.DashboardUI?.events?.())));
     document.querySelectorAll("#main tr[data-pid]").forEach((tr) => tr.querySelectorAll("[data-f]").forEach((el) => el.addEventListener("change", () => {
       const f = n => { const x=tr.querySelector(`[data-f=${n}]`); return x ? (globalThis.DashboardUI?.confirmedValue?.(x) ?? x.value) : ""; };
       if (tr.dataset.src === "1c") { post({ action: "override", id: tr.dataset.pid, plan: f("plan"), approval: f("approval") }, tr.querySelectorAll("[data-f]")); return; }
       const body = { action: "item", id: tr.dataset.pid, kind: "out" };
       tr.querySelectorAll("[data-f]").forEach((x) => { body[x.dataset.f] = globalThis.DashboardUI?.confirmedValue?.(x) ?? x.value; });
       post(body, tr.querySelectorAll("[data-f]"));
-    })));
+    }, globalThis.DashboardUI?.events?.())));
     document.querySelectorAll("#main tr[data-rid] [data-expect]").forEach((el) => el.addEventListener("change", () =>
-      post({ action: "expect", id: el.closest("tr").dataset.rid, expected: el.value }, [el])));
-    document.querySelectorAll("#main [data-mdel]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); if (confirm("Удалить строку?")) post({ action: "delete", id: b.dataset.mdel }); }));
+      post({ action: "expect", id: el.closest("tr").dataset.rid, expected: el.value }, [el]), globalThis.DashboardUI?.events?.()));
+    document.querySelectorAll("#main [data-mdel]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); if (confirm("Удалить строку?")) post({ action: "delete", id: b.dataset.mdel }); }, globalThis.DashboardUI?.events?.()));
     document.querySelectorAll("#main tr.mrow").forEach((tr) => tr.addEventListener("click", (ev) => {  // раскрыть источник строки (документ 1С)
       if (ev.target.closest("input, select, button")) return;
       const nx = tr.nextElementSibling; if (nx && nx.classList.contains("mdetail")) nx.hidden = !nx.hidden;
-    }));
+    }, globalThis.DashboardUI?.events?.()));
     restoreView();
   }
 
@@ -6100,11 +6299,13 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     if (!["reg", "act"].includes(s.tab)) s.tab = "reg";
     const scroll = [...document.querySelectorAll("#main .dt-wrap")].map((w) => [w.scrollTop, w.scrollLeft]);
     const tabs = [...(state.boot.operations_enabled ? [["day", "День менеджера"]] : []), ["reg", `Реестр · ${nf(d.objects.length)}`], ["act", `Действия · ${nf(d.actions.length)}`]];
-    document.getElementById("main").innerHTML = `
+    const sectionHtml = `
       <div class="head"><div><div class="eyebrow">Метрики · Битрикс24 и 1С</div><h1>Продажи</h1>
         <div class="sub">Срез на ${ruMoment(P.now)} · данные реестра и действий вводятся здесь, долг — из 1С</div></div></div>
       <div class="sp-seg" role="tablist">${tabs.map(([k, t]) => `<button class="btn${s.tab === k ? " primary" : ""}" data-sptab="${k}">${t}</button>`).join("")}</div>
       ${s.tab === "act" ? spActions(d) : spRegistry(d)}`;
+    if (globalThis.DashboardUI?.draw) DashboardUI.draw(document.getElementById("main"), sectionHtml, "sales:"+state.sp.tab);
+    else document.getElementById("main").innerHTML = sectionHtml;
     document.querySelectorAll("#main .dt-wrap").forEach((w, i) => { if (scroll[i]) { w.scrollTop = scroll[i][0]; w.scrollLeft = scroll[i][1]; } });
     bindSales(d);
     restoreView();
@@ -6176,19 +6377,20 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       main.querySelectorAll("[data-spdel],#spAddAct,#spAddObj").forEach(el => el.hidden = true);
     }
     const again = () => { sideCache = {}; if (state.view === salesView) loadMetrics(); };
-    main.querySelectorAll("[data-sptab]").forEach((b) => b.addEventListener("click", () => { s.tab = b.dataset.sptab; if (s.tab === "day") loadMetrics(); else renderSales(d); }));
-    main.querySelectorAll("[data-spch]").forEach((b) => b.addEventListener("click", () => { s.channel = b.dataset.spch; s.drill = null; again(); }));
+    main.querySelectorAll("[data-sptab]").forEach((b) => b.addEventListener("click", () => { s.tab = b.dataset.sptab; if (s.tab === "day") loadMetrics(); else renderSales(d); }, globalThis.DashboardUI?.events?.()));
+    main.querySelectorAll("[data-spch]").forEach((b) => b.addEventListener("click", () => { s.channel = b.dataset.spch; s.drill = null; again(); }, globalThis.DashboardUI?.events?.()));
     const cl = document.getElementById("spClosed");
-    if (cl) cl.addEventListener("change", () => { s.showClosed = cl.checked; spPg("obj").page = 0; renderSales(d); });
+    if (cl) cl.addEventListener("change", () => { s.showClosed = cl.checked; spPg("obj").page = 0; renderSales(d); }, globalThis.DashboardUI?.events?.());
     if (s.tab === "reg" || s.tab === "act") pgBind(main, spPg(s.tab === "reg" ? "obj" : "act"), () => renderSales(d));
     const emp = document.getElementById("spEmp");
-    if (emp) emp.addEventListener("change", () => { s.emp = emp.value; s.drill = null; again(); });
-    main.querySelectorAll("[data-spdrill]").forEach((r) => r.addEventListener("click", () => { s.drill = s.drill === r.dataset.spdrill ? null : r.dataset.spdrill; renderSales(d); }));
+    if (emp) emp.addEventListener("change", () => { s.emp = emp.value; s.drill = null; again(); }, globalThis.DashboardUI?.events?.());
+    main.querySelectorAll("[data-spdrill]").forEach((r) => r.addEventListener("click", () => { s.drill = s.drill === r.dataset.spdrill ? null : r.dataset.spdrill; renderSales(d); }, globalThis.DashboardUI?.events?.()));
     const save = async (path, body, controls = []) => {
       const submitted = [...controls].filter(input => !globalThis.DashboardUI?.pendingDate?.(input)).map((input) => ({input,value:input.value,checked:input.checked}));
       try {
         await api(path, body, `${path}|${body.id || "new"}`);
         submitted.forEach(({input,value,checked}) => globalThis.DashboardUI?.saved(input,value,checked));
+        if (state.view === salesView) toast("Изменения сохранены");
         again();
       } catch (e) {
         for (const {input} of submitted) if (input.isConnected) globalThis.DashboardUI?.retryDate?.(input);
@@ -6197,7 +6399,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     };
     for (const [form, path] of [["spAddObj", "/api/sales-object"], ["spAddAct", "/api/sales-action"]]) {
       const f = document.getElementById(form);
-      if (f) f.addEventListener("submit", (ev) => { ev.preventDefault(); save(path, Object.fromEntries(new FormData(f)), f.querySelectorAll("input,select,textarea")); });
+      if (f) f.addEventListener("submit", (ev) => { ev.preventDefault(); save(path, Object.fromEntries(new FormData(f)), f.querySelectorAll("input,select,textarea")); }, globalThis.DashboardUI?.events?.());
     }
     main.querySelectorAll(".sp-edit tbody tr").forEach((tr) => {
       const path = tr.closest("table").dataset.path;
@@ -6208,12 +6410,12 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         }
         tr.querySelectorAll("[data-f]").forEach((x) => { body[x.dataset.f] = globalThis.DashboardUI?.confirmedValue?.(x) ?? x.value; });
         save(path, body, tr.querySelectorAll("[data-f]"));
-      }));
+      }, globalThis.DashboardUI?.events?.()));
     });
     main.querySelectorAll("[data-spdel]").forEach((b) => b.addEventListener("click", () => {
       if (!confirm(`Удалить ${b.dataset.kind === "object" ? "объект" : "действие"} ${b.dataset.spdel}?`)) return;
       save(b.dataset.kind === "object" ? "/api/sales-object" : "/api/sales-action", { action: "delete", id: b.dataset.spdel });
-    }));
+    }, globalThis.DashboardUI?.events?.()));
   }
   function renderLogistics(d) {  // лист «Логистика» из Dashboard_TTK.xlsx; этапы без источника — «нет данных»
     const restoreView = globalThis.DashboardUI?.keepView(document.getElementById("main"), "renderLogistics") || (() => {});
@@ -6325,7 +6527,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
           ${per.mode === "range" ? `<label for="${pfx}From">с<input type="date" id="${pfx}From" value="${esc(per.from || "")}"></label><label for="${pfx}To">по<input type="date" id="${pfx}To" value="${esc(per.to || "")}"></label>` : ""}`;
   }
   function bindPeriod(pfx, get, set, reload, defer) {
-    const on = (id, fn) => { const el = document.getElementById(pfx + id); if (el) el.addEventListener("change", () => { fn(el.value); if (!defer?.(id)) reload(); }); };
+    const on = (id, fn) => { const el = document.getElementById(pfx + id); if (el) el.addEventListener("change", () => { fn(el.value); if (!defer?.(id)) reload(); }, globalThis.DashboardUI?.events?.()); };
     const fields = ["Day","Month","Year","From","To"].map(id=>[id,document.getElementById(pfx+id)]).filter(([,el])=>el);
     on("Mode", (v) => {
       if (fields.length) globalThis.DashboardUI?.cancelDates(fields[0][1]);
@@ -6977,7 +7179,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     const showPresence = !PREVIEW && globalThis.StaffPresence && d.employees.some(e => e.presence);
     const mailboxOwner = !PREVIEW && d.mail_setup?.find(e => e.login === editLogin);
     const surname = (s) => (s || "").trim().split(/\s+/);
-    main.innerHTML = `
+    const sectionHtml = `
       <div class="head"><div><div class="eyebrow">${isMgr ? "Администрирование" : "Команда"}</div><h1>Сотрудники</h1>
         <div class="sub">${isMgr ? "Кто входит в дашборд, чей KPI считается и кто видит всю команду" : "Отделы, должности и профили сотрудников в Битрикс24"}</div></div>
         ${isMgr ? `<button class="btn primary" type="button" id="addEmp">+ Добавить сотрудника</button>` : ""}</div>
@@ -7000,7 +7202,9 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
             <td>${e.has_password ? "задан" : `<span style="color:var(--bad)">не задан</span>`}</td>` : ""}</tr>`).join("")}
         </tbody></table></div>
         ${isMgr ? `<div class="panel-b muted small">Открытый — сотрудник виден в «KPI сотрудников», и его KPI считается, если KPI выбран. Закрытый — не виден (например, руководитель без своего KPI). Администратор видит всю команду, ставит оценки, слушает все звонки и управляет этим списком. Доступ к звонкам отдела и доступ к KPI коллег задаются отдельно. Нажмите на строку, чтобы изменить сотрудника.</div>` : ""}</section>`;
-    document.getElementById("addEmp")?.addEventListener("click", () => { renderStaff(d, ""); document.getElementById("f_name").focus(); });
+    if (globalThis.DashboardUI?.draw) DashboardUI.draw(main, sectionHtml, "staff:"+(editLogin??"list"));
+    else main.innerHTML = sectionHtml;
+    document.getElementById("addEmp")?.addEventListener("click", () => { renderStaff(d, ""); document.getElementById("f_name").focus(); }, globalThis.DashboardUI?.events?.());
     globalThis.StaffPresence?.watch(showPresence ? document.getElementById("staffTable") : null, d.employees, document.getElementById("staffOnlineCount"));
     if (isMgr && d.section_labels) bindSectionEditor(d);
     const mailForm = document.getElementById("workmailSetup");
@@ -7010,15 +7214,16 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       select.disabled = true;
       try {
         await api("/api/staff", {action:"help-recipient", login:select.value});
-        renderStaff(await api("/api/staff"), editLogin);
+        d.help_recipient=select.value;
+        globalThis.DashboardUI?.saved(select,select.value);
         toast("Получатель обращений сохранён");
       } catch (err) { select.value = d.help_recipient || ""; toast(err.message); }
       finally { select.disabled = false; }
-    });
+    }, globalThis.DashboardUI?.events?.());
     main.querySelectorAll("[data-edit]").forEach((tr) => {
       const open = () => { renderStaff(d, tr.dataset.edit); window.scrollTo(0, 0); };
-      tr.addEventListener("click", (ev) => { if (!ev.target.closest("a")) open(); });
-      tr.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target === tr) open(); });
+      tr.addEventListener("click", (ev) => { if (!ev.target.closest("a")) open(); }, globalThis.DashboardUI?.events?.());
+      tr.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target === tr) open(); }, globalThis.DashboardUI?.events?.());
     });
     if (editing) bindStaffForm(d, editing);
   }
@@ -7093,19 +7298,19 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
     $("absAdd").addEventListener("click", () => {
       rows.insertAdjacentHTML("beforeend", absRow(d, {}, rows.children.length));
       rows.lastElementChild.querySelector("input").focus();
-    });
-    rows.addEventListener("click", (ev) => { const b = ev.target.closest("[data-abs-del]"); if (b) b.closest("[data-abs]").remove(); });
+    }, globalThis.DashboardUI?.events?.());
+    rows.addEventListener("click", (ev) => { const b = ev.target.closest("[data-abs-del]"); if (b) b.closest("[data-abs]").remove(); }, globalThis.DashboardUI?.events?.());
     const absences = () => [...rows.querySelectorAll("[data-abs]")].map((r) =>
       Object.fromEntries([...r.querySelectorAll("[data-k]")].map((x) => [x.dataset.k, x.value])));
     const dep = $("f_dep");
-    dep.addEventListener("change", () => { $("f_dep_new_l").hidden = dep.value !== "__new"; if (dep.value === "__new") $("f_dep_new").focus(); });
+    dep.addEventListener("change", () => { $("f_dep_new_l").hidden = dep.value !== "__new"; if (dep.value === "__new") $("f_dep_new").focus(); }, globalThis.DashboardUI?.events?.());
     $("f_pos").addEventListener("change", () => {  // подсказать должность и отдел по выбранному KPI
       const p = d.positions.find((x) => x.key === $("f_pos").value);
       if (!p) return;
       if (!$("f_title").value.trim()) $("f_title").value = p.title;
       if (!dep.value) dep.value = p.department;
-    });
-    $("empCancel").addEventListener("click", () => renderStaff(d));
+    }, globalThis.DashboardUI?.events?.());
+    $("empCancel").addEventListener("click", () => renderStaff(d), globalThis.DashboardUI?.events?.());
     const del = $("empDelete");
     if (del) del.addEventListener("click", async () => {
       if (!del.classList.contains("armed")) {
@@ -7116,7 +7321,7 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
       }
       try { renderStaff(await api("/api/staff", { action: "delete", login: e.login })); toast(`${e.name} — удалён(а) из дашборда`); refreshBoot(); }
       catch (err) { if (err.message !== "auth") $("empErr").textContent = err.message; }
-    });
+    }, globalThis.DashboardUI?.events?.());
     $("empForm").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const body = {
@@ -7126,11 +7331,17 @@ details[data-motion-native][open] > :not(summary) { animation: motion-menu 140ms
         visible: $("f_vis1").checked, admin: $("f_admin").checked, listen_dept: $("f_listen").checked, sellbird_mail: $("f_sellbird_mail").checked, workmail_revision: $("f_sellbird_mail").dataset.revision, view_dept_kpi: $("f_dept_kpi").checked, view_personnel: $("f_personnel").checked, password: $("f_pwd").value, absences: absences(),
       };
       try {
-        renderStaff(await api("/api/staff", body));
+        const updated=await api("/api/staff", body);
+        if (state.view!=="staff" || !ev.target.isConnected) return;
+        for (const field of ev.target.elements) {
+          if (field.type==="password") field.value="";
+          if (field.matches("input,textarea,select")) globalThis.DashboardUI?.saved(field,field.value,field.checked);
+        }
+        renderStaff(updated,body.login);
         toast(isNew ? "Сотрудник добавлен. Его данные из Битрикс24 и 1С появятся после «Обновить данные»" : "Изменения сохранены");
         refreshBoot();
       } catch (err) { if (err.message !== "auth") $("empErr").textContent = err.message; }
-    });
+    }, globalThis.DashboardUI?.events?.());
   }
 
   async function refreshBoot() {  // обновить список сотрудников в меню и кэш KPI команды

@@ -103,7 +103,7 @@ class Adaptation(unittest.TestCase):
 
     def test_one_out_of_five_is_four_hundred_and_departures_are_failed(self):
         self.hires=[hire(1,"2026-09-10"),hire(2),hire(3,"2026-10-12"),hire(4,"2026-11-01"),
-                    hire(5,"2026-12-08"),hire(6,"2026-12-03",0)]
+                    hire(5,"2026-11-08"),hire(6,"2026-12-03",0)]
         self.leave=[source.Leave("demo-office","3",date(2026,12,11),"excluded")]
         self.observe()
         self.mark("2026-12","2026-12-15",index=1)
@@ -162,17 +162,50 @@ class Adaptation(unittest.TestCase):
         self.assertNotIn("Сотрудник 1",str(list(map(tuple,self.db.execute("SELECT * FROM hr_adaptations")))))
 
     def test_empty_plan_is_distinct_from_missing_data_and_five_still_adapting(self):
-        self.hires=[hire(i,"2026-12-01") for i in range(5)]
+        self.hires=[hire(i,"2026-11-01") for i in range(5)]
         self.observe("2026-12-23")
         self.assertEqual(self.roster()["plan"],5)
         self.assertEqual((self.view()["items"][2]["pct"],self.view()["items"][2]["payout"]),(0,0))
-        self.assertEqual(self.view("2026-11")["items"][2]["payout"],2000)
+        self.assertEqual(self.view("2026-11")["items"][2]["payout"],0)
         self.mark("2026-12","2026-12-16")
         self.assertEqual(self.view()["items"][2]["payout"],400)
         with self.db:
             self.db.execute("DELETE FROM hr_probation_months WHERE month='2026-11'")
         self.assertEqual(self.view("2026-11")["items"][2]["payout"],0)
         self.assertEqual(self.view("2026-11")["items"][2]["status"],"nodata")
+
+    def test_first_month_is_a_preview_only_until_the_exact_anniversary(self):
+        self.hires=[hire(i,"2026-12-"+day) for i,day in enumerate(("21","22","25"),1)]
+        self.observe("2026-12-29")
+        december=self.roster()
+        self.assertEqual((december["plan"],december["rows"],december["upcoming"]),(0,[],[]))
+        self.assertEqual(self.view()["items"][2]["payout"],2000)
+        self.assertEqual(self.view()["hr_controls"]["quality"]["watch"],3)
+        self.observe("2027-01-01")
+        january=self.roster("2027-01")
+        self.assertEqual([x["eligible_on"] for x in january["upcoming"]],
+                         ["2027-01-21","2027-01-22","2027-01-25"])
+        self.assertEqual(january["plan"],0)
+        self.assertEqual(self.view("2027-01")["items"][2]["review_rows"],[])
+        self.app.user("other")["view_dept_kpi"]=True
+        self.assertNotIn("hr_controls",self.view("2027-01","other"))
+        self.assertNotIn("Сотрудник 1",json.dumps(self.view("2027-01","other"),ensure_ascii=False))
+        for day,count in (("20",0),("21",1),("22",2),("25",3)):
+            self.observe("2027-01-"+day)
+            q=self.roster("2027-01")
+            self.assertEqual((q["plan"],len(q["upcoming"])),(count,3-count))
+        self.mark("2027-01","2027-01-24")
+        self.assertEqual(self.view("2027-01")["items"][2]["payout"],660)
+
+    def test_no_first_month_result_after_early_departure_and_month_end_clamping(self):
+        self.hires=[hire(1,"2027-01-31"),hire(2,"2027-01-20")]
+        self.leave=[source.Leave("demo-office","2",date(2027,2,2),"excluded")]
+        self.observe("2027-02-14")
+        q=self.roster("2027-02")
+        self.assertEqual((q["plan"],len(q["upcoming"])),(0,1))
+        self.assertEqual(q["upcoming"][0]["eligible_on"],"2027-02-28")
+        self.observe("2027-02-28")
+        self.assertEqual(self.roster("2027-02")["plan"],1)
 
     def test_end_of_month_and_longer_probation_use_three_calendar_months(self):
         self.hires=[hire(1,"2026-11-30",6)]
