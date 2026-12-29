@@ -9,6 +9,32 @@ from app.sellbird_search import Prospecting
 
 
 class ProspectingTests(unittest.TestCase):
+    def test_russian_city_forms_and_subject_not_just_generic_goods(self):
+        self.assertTrue(worker.matches("Кондитерские изделия","Кондитерская фабрика"))
+        self.assertFalse(worker.matches("Кондитерские изделия","Изделия из металла и пластика"))
+        for value in ("г. Пермь","Адрес в Перми","Пермская кондитерская фабрика","привезли из Перми",
+                      "доставка по Перми","Пермью","пермских предприятий"):
+            self.assertTrue(worker.city_matches("Пермь",value),value)
+        for value in ("Перманентный макияж","Пермаллоевые сердечники","город Тюмень","пермут"):
+            self.assertFalse(worker.city_matches("Пермь",value),value)
+        self.assertTrue(worker.city_matches("Казань","Казанская фабрика"))
+        self.assertTrue(worker.city_matches("Нижний Новгород","производство в Нижнем Новгороде"))
+        self.assertFalse(worker.city_matches("Нижний Новгород","Великий Новгород"))
+        self.assertTrue(worker.city_matches("","Выберите город"))
+
+    def test_out_of_town_results_do_not_prevent_searching_other_engines(self):
+        scout=Mock()
+        scout._extract_domain.side_effect=lambda url:worker.urlsplit(url).hostname
+        scout._is_noise_domain.return_value=False
+        search=AsyncMock(side_effect=[
+            [("https://far.example","Кондитерские изделия в Калининграде")],
+            [("https://factory.example","Кондитерская фабрика в Перми")]])
+        with patch.object(worker,"search_page",search):
+            output=asyncio.run(worker.search_sites(scout,{"phrase":"Кондитерские изделия",
+                                                          "city":"Пермь","ru":False}))
+        self.assertEqual(search.await_count,2)
+        self.assertEqual([x["web"] for x in output["hits"]],[["factory.example"]])
+
     def test_russian_relevance_and_subdomain_noise(self):
         phrase="Производство металлоконструкций"
         self.assertTrue(worker.matches(phrase,"Завод металлоконструкций в Екатеринбурге"))
@@ -56,6 +82,14 @@ class ProspectingTests(unittest.TestCase):
         for bad in (prefix+"bad",link("javascript:alert(0)"),link("file:///notes"),
                     link("https://user@site.example/"),link("http://127.0.0.1:8081/")):
             self.assertEqual(destination(bad),"")
+
+    def test_generic_hits_do_not_hide_a_local_result_from_refined_query(self):
+        self.provider.side_effect=[{"status":"unlocated","hits":[{"web":["far.test"]}]},
+            {"status":"ok","hits":[{"web":["near.test"],"city_match":True}]},
+            [{"web":["near.test"],"industry_match":True}]]
+        result=self.engine.find("11","изделия из металла","Пермь",lambda:True)
+        self.assertEqual(result["added"],1)
+        self.assertEqual(self.provider.call_args.args[1]["hosts"],["near.test"])
 
     def setUp(self):
         db=sqlite3.connect(":memory:")

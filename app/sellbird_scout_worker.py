@@ -31,7 +31,8 @@ def matches(value, text):
     if not tokens:
         return not value.strip()
     common={"производство","изготовление","производитель","производители","поставка","поставки",
-            "продажа","продажи","услуги","компания","завод","предприятия","магазин","для","ооо"}
+            "продажа","продажи","услуги","компания","завод","предприятия","магазин","для","ооо",
+            "изделия","изделий","продукция","продукции","фабрика","фабрики"}
     subjects=[w for w in tokens if w not in common] or tokens
     corpus=set(words(text))
     def found(w):
@@ -42,6 +43,33 @@ def matches(value, text):
         stem=w[:max(5,len(w)-3)]
         return any(word.startswith(stem) for word in corpus)
     return sum(map(found,subjects)) >= (len(subjects)+1)//2
+
+
+def city_matches(value,text):
+    """Match complete city words, including Russian cases and adjective endings."""
+    if not value.strip():
+        return True
+    def words(s):
+        return re.findall(r"[a-zа-я0-9]+",s.casefold().replace("ё","е"))
+    parts=[w for w in words(value) if w not in ("г","город","на")]
+    corpus=set(words(text))
+    adjectives=r"(?:ск|инск|овск)(?:ий|ой|ая|ое|ие|ого|ом|им|их|ую|ому|ими)"
+    def found(part):
+        if part in corpus:
+            return True
+        if len(part)<4 or not re.fullmatch("[а-я]+",part):
+            return False
+        if part.endswith(("ий","ый","ой")):
+            base=part[:-2]
+            case=r"(?:ого|его|ом|ем|ому|ему|им|ым|ая|яя|ой|ей)"
+        elif part.endswith(("ь","й","я","а")):
+            base=part[:-1]
+            case=r"(?:и|е|у|ю|я|ы|ью|ем|ой|ей|"+adjectives+r")"
+        else:
+            base=part
+            case=r"(?:е|а|у|ом|"+adjectives+r")"
+        return any(re.fullmatch(base+case,word) for word in corpus if word.startswith(base))
+    return bool(parts) and all(found(w) for w in parts)
 
 
 async def search_page(scout, engine, query):
@@ -84,6 +112,7 @@ async def search_sites(scout, data):
     phrase,city=data["phrase"],data["city"]
     query=(phrase+" "+city).strip()+(" site:ru" if data.get("ru") else "")
     status="unavailable"
+    unlocated={}
     for engine in ("DuckDuckGo","Bing","Google"):
         try:
             results=await asyncio.wait_for(search_page(scout,engine,query),7)
@@ -104,13 +133,16 @@ async def search_sites(scout, data):
                     or not matches(phrase,snippet)):
                 continue
             company=re.search(r'(?:ООО|АО|ОАО|ПАО|ЗАО)\s*["«“]([^"»”]{2,100})["»”]',snippet,re.I)
-            item=dict(web=[host],name=company[1] if company else "",city_match=matches(city,snippet),
+            item=dict(web=[host],name=company[1] if company else "",city_match=city_matches(city,snippet),
                       **evidence(snippet))
             if host not in hits or (item["city_match"] and not hits[host]["city_match"]):
                 hits[host]=item
-        if hits:
+        if any(item["city_match"] for item in hits.values()):
             ranked=sorted(hits.values(),key=lambda item:not item["city_match"])
             return {"status":"ok","hits":ranked}
+        unlocated.update(hits)
+    if unlocated:
+        return {"status":"unlocated","hits":list(unlocated.values())[:10]}
     return {"status":status,"hits":[]}
 
 
@@ -178,7 +210,7 @@ async def run(action,data):
         if site and (directory_domain(site) or scout._is_noise_domain(site)):
             return
         return dict(name=info.get("name",""),web=list(dict.fromkeys([host,site or host])),
-                    city_match=matches(data["city"],text),industry_match=matches(data["phrase"],text),
+                    city_match=city_matches(data["city"],text),industry_match=matches(data["phrase"],text),
                     **evidence(text))
     return [r for r in await asyncio.gather(*(inspect(h) for h in data["hosts"])) if r]
 

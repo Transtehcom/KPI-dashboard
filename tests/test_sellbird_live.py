@@ -114,6 +114,24 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(json.loads(self.request(other+"directory/page",admin,{"kind":"new"})[2])["total"],0)
         self.assertEqual(self.request(path+"personal/dispatch",token,{})[0],403)
 
+    def test_codex_search_is_explicit_scoped_and_requests_cannot_change_worker_settings(self):
+        token,path=self.sign_in("sales")
+        denied,_=self.sign_in("denied")
+        finder=self.app.sellbird_clients.search
+        finder.peers=lambda:set()
+        calls=[]
+        finder.codex=lambda sector,city:calls.append((sector,city)) or {"status":"ok","sites":[{"name":"Сладости","url":"https://cakes.test"}]}
+        finder.provider=lambda action,data:[dict(name="Сладости",web=["cakes.test"],industry_match=True,city_match=True)]
+        args={"city":"Пермь","phrase":"Кондитерские изделия","engine":"codex"}
+        self.assertEqual(self.request(path+"directory/find",denied,args)[0],403)
+        self.assertEqual(self.request(path+"directory/find",token,dict(args,model="unknown"))[0],400)
+        self.assertEqual(self.request(path+"directory/find",token,dict(args,engine="other"))[0],400)
+        self.assertEqual(calls,[])
+        code,_,data=self.request(path+"directory/find",token,args)
+        self.assertEqual(code,200)
+        self.assertEqual(json.loads(data)["engine"],"codex")
+        self.assertEqual(calls,[("Кондитерские изделия","Пермь")])
+
     def test_live_preserves_codex_and_exchange_and_existing_key(self):
         body=(b'<button id="agent-chip">Codex</button><section id="kpi-codex-box" hidden></section>'
               b'<button type="button" data-source="manual"></button>')

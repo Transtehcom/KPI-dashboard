@@ -18,7 +18,7 @@ PUBLIC = set(("mail.ru inbox.ru bk.ru list.ru internet.ru mail.ua yandex.ru yand
               "yahoo.com proton.me protonmail.com vk.com ok.ru t.me telegram.me whatsapp.com wa.me "
               "facebook.com instagram.com linkedin.com youtube.com google.com dzen.ru 2gis.ru "
               "vk.ru avito.ru ozon.ru wildberries.ru").split())
-MULTIPART = set("co.uk com.au co.nz co.jp com.cn com.ua net.ua org.ua com.kz com.uz co.in com.tr com.br com.ru net.ru org.ru pp.ru spb.ru msk.ru".split())
+MULTIPART = set("co.uk com.au co.nz co.jp com.cn com.ua net.ua org.ua com.kz com.uz co.in com.tr com.br com.ru net.ru org.ru pp.ru spb.ru msk.ru perm.ru".split())
 FORM = re.compile(r"\b(?:ооо|пао|оао|зао|ао|ип|нко|гуп|муп|фгуп|кфх|тоо|llc|ltd|inc)\b")
 EMAIL = re.compile(r"[\w.+%-]+@[\w-]+(?:\.[\w-]+)+", re.I)
 

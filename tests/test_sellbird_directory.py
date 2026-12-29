@@ -52,6 +52,15 @@ class DirectoryTests(unittest.TestCase):
         self.assertFalse(self.directory.excluded({"web":["notsever.example"]}))
         self.assertTrue(identifiers({"web":["пример.рф"]}) & identifiers({"web":["https://www.xn--e1afmkfd.xn--p1ai"]}))
 
+    def test_independent_perm_ru_sites_are_not_the_same_company(self):
+        s=sample()
+        s.exclude({"web":["https://other.perm.ru/"]})
+        self.directory.publish(s)
+        self.assertFalse(self.directory.excluded({"emails":["info@factory.perm.ru"]}))
+        self.assertTrue(self.directory.excluded({"emails":["info@sales.other.perm.ru"]}))
+        s.exclude({"web":["www.factory.perm.ru"]})
+        self.assertTrue(self.directory.excluded({"emails":["info@factory.perm.ru"]}))
+
     def test_new_results_are_claimed_once_and_removed_if_crm_catches_up(self):
         d=self.directory
         barrier=threading.Barrier(2)

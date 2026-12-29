@@ -44,6 +44,12 @@ html[data-directory-mode="pilot"] :is([data-tab="exchange"],[data-sbl-open="exch
 .sb-discover input{min-width:0;width:100%;font-weight:400}
 .sb-discover input,.sb-discover button{height:40px}
 .sb-discover p{grid-column:1/-1;margin:0}
+.sb-search-actions{display:flex;flex-wrap:wrap;gap:8px}
+.sb-search-actions button{white-space:nowrap;flex:1}
+@media(min-width:721px) and (max-width:980px){
+  .sb-discover{grid-template-columns:1fr 1fr}
+  .sb-search-actions{grid-column:1/-1}
+}
 @media(max-width:720px){
   .sb-line{grid-template-columns:minmax(0,1fr) max-content 10px;gap:8px;padding:14px}
   .sb-preview{grid-column:1/-1;grid-row:2}

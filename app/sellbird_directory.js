@@ -84,7 +84,7 @@ const directoryView = (()=>{
       (kind==="contacts"?"Нет компании в вашем списке":"Дополнительные данные не указаны")));
     const preview=el("span","sb-preview");
     preview.append(el("span","",row.phones?.[0]||""),el("span","sb-muted",row.emails?.[0]||""));
-    const badge=kind==="companies"?"Контактов · "+(row.contacts?.length||0):kind==="new"?"Sellbird":"Б24";
+    const badge=kind==="companies"?"Контактов · "+(row.contacts?.length||0):kind==="new"?(row.source==="Codex"?"Codex":"Sellbird"):"Б24";
     line.append(label,preview,el("span","sb-badge",badge),el("span","sb-chevron","›"));
     const body=el("div","sb-body");
     body.append(channels(row));
@@ -134,7 +134,11 @@ const directoryView = (()=>{
     const stamp=el("div","sb-stamp"),list=el("div","sb-list"),pager=el("div","sb-pager");
     const state=el("div","sb-state");state.setAttribute("role","status");
     bar.append(term,stamp);
-    let offset=0,sequence=0,last="",timer,run;
+    let offset=0,sequence=0,last="",timer,run,ai;
+    const enableSearch=ready=>{
+      if(run)run.disabled=!ready||run.dataset.busy==="yes";
+      if(ai)ai.disabled=run.disabled;
+    };
     const reload=async(quiet=false)=>{
       if(!section.classList.contains("active"))return;
       const ticket=++sequence;
@@ -142,7 +146,7 @@ const directoryView = (()=>{
       try{
         const result=await post("page",{kind,query:term.value.trim(),offset});
         if(ticket!==sequence||!section.classList.contains("active"))return;
-        if(run)run.disabled=!result.ready||run.dataset.busy==="yes";
+        enableSearch(result.ready);
         const opts={hour:"2-digit",minute:"2-digit",timeZone:"Asia/Yekaterinburg"};
         const when=ts=>new Date(ts*1000).toLocaleTimeString("ru-RU",opts);
         stamp.textContent=result.ready?"Обновлено в "+when(result.updated)+" · каждый час":
@@ -180,7 +184,7 @@ const directoryView = (()=>{
       }catch(e){
         if(ticket===sequence){
           last="";list.replaceChildren();pager.replaceChildren();stamp.textContent="";
-          if(run)run.disabled=true;
+          enableSearch(false);
           state.textContent=e.message||"Не удалось получить данные.";
         }
       }
@@ -194,28 +198,41 @@ const directoryView = (()=>{
       const city=makeInput("Например, Екатеринбург",64),note=el("p","sb-muted");
       phrase.required=true;phrase.minLength=3;
       run=el("button","btn btn-primary","Найти новых");run.disabled=true;
+      const actions=el("div","sb-search-actions");
+      actions.append(run);
+      if(document.documentElement.dataset.directoryMode==="live"){
+        ai=el("button","btn","Найти с Codex");ai.disabled=true;
+        actions.append(ai);
+      }
       note.setAttribute("role","status");
-      note.textContent="По кнопке Sellbird отправит поисковику только отрасль и город. Не указывайте данные клиентов.";
+      note.textContent="Укажите только отрасль и город, без данных клиентов."+
+        (ai?" «Найти с Codex» использует лимит Sellbird.":"");
       const what=el("label","","Отрасль"),where=el("label","","Город");
       what.append(phrase);where.append(city);
-      form.append(what,where,run,note);
+      form.append(what,where,actions,note);
       form.onsubmit=async e=>{
         e.preventDefault();
         if(run.disabled)return;
-        run.dataset.busy="yes";run.disabled=true;run.textContent="Ищем…";
-        note.textContent="Ищем сайты и проверяем найденные компании. Это может занять до двух минут.";
+        const useCodex=!!ai&&e.submitter===ai;
+        const active=useCodex?ai:run,caption=active.textContent;
+        run.dataset.busy="yes";enableSearch(false);active.textContent="Ищем…";
+        note.textContent=useCodex?"Codex ищет сайты. Sellbird проверит их по вашим базам. Это может занять до трёх минут.":
+          "Ищем сайты и проверяем найденные компании. Это может занять до двух минут.";
         try{
-          const answer=await post("find",{phrase:phrase.value.trim(),city:city.value.trim()});
-          const parts=["Проверено "+answer.checked,"Добавлено "+answer.added];
+          const answer=await post("find",{phrase:phrase.value.trim(),city:city.value.trim(),engine:useCodex?"codex":"web"});
+          const parts=[useCodex?"Codex":"Обычный поиск","Проверено "+answer.checked,"Добавлено "+answer.added];
           if(answer.duplicates)parts.push("Уже известны "+answer.duplicates);
           if(answer.unavailable)parts.push("Сайты не открылись "+answer.unavailable);
           if(answer.unrelated)parts.push("Не совпали отрасль или город "+answer.unrelated);
           if(answer.cached)parts.push("Использована недавняя выдача с повторной проверкой сайтов");
           note.textContent=answer.checked?parts.join(" · "):"Запрос совпал с существующей записью. Повторный поиск не запущен.";
           offset=0;term.value="";
-        }catch(e){note.textContent=e.message||"Не удалось выполнить поиск."}
+        }catch(e){
+          const hint=ai&&!useCodex&&/По этому запросу нет результатов|Сайтов компаний|Поисковые сервисы/.test(e.message||"");
+          note.textContent=(e.message||"Не удалось выполнить поиск.")+(hint?" Попробуйте «Найти с Codex».":"");
+        }
         finally{
-          run.dataset.busy="";run.textContent="Найти новых";await reload();
+          run.dataset.busy="";active.textContent=caption;await reload();
         }
       };
       root.append(form);

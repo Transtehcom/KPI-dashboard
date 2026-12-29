@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import section_access, sellbird_profiles
 from .sellbird_directory import Directory, NotReady
-from .sellbird_search import Prospecting
+from .sellbird_search import Prospecting, codex_search
 from .sellbird_sources import Hourly, source
 
 HERE=Path(__file__).resolve().parent
@@ -34,9 +34,9 @@ class ClientRoutes:
                 raise NotReady("Справочник временно недоступен. Повторите позже.")
             uid=str(actor["b24_user_id"])
             if route=="/api/directory/find":
-                if set(body)!={"phrase","city"} or not all(isinstance(v,str) for v in body.values()):
+                if set(body) not in ({"phrase","city"},{"phrase","city","engine"}) or not all(isinstance(v,str) for v in body.values()):
                     raise ValueError
-                result=self.search.find(uid,body["phrase"],body["city"],authorized)
+                result=self.search.find(uid,body["phrase"],body["city"],authorized,engine=body.get("engine","web"))
             else:
                 letters=route.startswith("/api/kpi-letters/")
                 if set(body)-({"query","offset"} if letters else {"query","offset","kind"}):
@@ -144,7 +144,7 @@ class LiveDirectory(ClientRoutes):
                 con.close()
                 raise
             self.con=con
-            self.search=Prospecting(directory)
+            self.search=Prospecting(directory,codex=codex_search)
             self.directory=directory
             self.sync.directory=directory
         except (sqlite3.Error,OSError):
