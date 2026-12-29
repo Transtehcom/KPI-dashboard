@@ -31,6 +31,58 @@ class History(unittest.TestCase):
         m.save(self.db,self.who,{"2026-12":(recent,self.trial)},stamp or self.stamp,
                archive={"before":"2026-11","rows":old})
 
+    def test_closing_milestone_and_amounts_survive_stage_changes_and_deduplicate(self):
+        old=self.rows(lead(10))
+        recent=self.rows(lead(11,"2026-12-01T10:00:00",owner="13",company="99"))
+        def deal(i,lead="10",owner="12",won=False,company="88"):
+            return dict(id=str(i),lead=lead,company=company,created="2026-12-02T10:00:00",owner=owner,won=won)
+        old[0]["deals"]=[deal(1),deal(1),deal(2,won=True),deal(3),deal(4,owner="13")]
+        recent[0]["check"]=[deal(5,lead=None,owner="13",company="99")]
+        self.store(old,recent)
+        with self.db:
+            for i,amount,stage in [(1,100.10,"Ожидает оплаты"),(2,20.2,"Сделка успешна"),
+                                   (3,15.25,"Подготовка"),(4,33,"Закрывающие документы"),(5,12,"Ожидает оплаты")]:
+                self.db.execute("""INSERT INTO fact_records(id,entity,amount,stage,stage_since)
+                                   VALUES(?, 'deal', ?, ?, '2026-12-11T12:00:00')""",("deal"+str(i),amount,stage))
+            for idx,(rid,day) in enumerate([("deal1",10),("deal1",15),("deal2",13),("deal3",21),("deal5",14)]):
+                self.db.execute("""INSERT INTO stage_moves(id,rid,entity,stage_id,stage,ts)
+                                   VALUES(?,?,'deal','C6:FINAL_INVOICE','Закрывающие документы',?)""",
+                                ("move"+str(idx),rid,f"2026-12-{day}T08:00:00"))
+        full=m.report(self.db,self.cfg)
+        self.assertEqual((full["steps"]["created"],full["steps"]["won"],full["won_leads"]),(5,4,2))
+        self.assertEqual(full["created_amounts"],{"RUB":"180.55"})
+        self.assertEqual(full["won_amounts"],{"RUB":"165.30"})
+        by_id={d["id"]:d for r in full["rows"] for d in r["deals"]}
+        self.assertEqual(by_id["1"]["closing_at"],"2026-12-10T08:00:00")
+        self.assertEqual(by_id["1"]["stage"],"Ожидает оплаты")
+        self.assertFalse(by_id["3"]["won"])
+        self.assertTrue(by_id["5"]["via_company"])
+        self.assertEqual(m.report(self.db,self.cfg,start="2026-12-01")["won_amounts"],{"RUB":"12.00"})
+        scoped=m.report(self.db,self.cfg,people=self.team[:2])
+        self.assertEqual((scoped["created_amounts"],scoped["won_amounts"]),({"RUB":"135.55"},{"RUB":"120.30"}))
+        self.assertEqual((scoped["won_leads"],scoped["steps"]["won"]),(1,2))
+
+    def test_unconfirmed_deal_is_never_in_amount_or_success_even_at_closing_stage(self):
+        rows=self.rows(lead(10),lead(11))
+        for r in rows:
+            r["check"]=[dict(id="99",lead=None,company="88",created="2026-12-02T10:00:00",owner="12",won=False)]
+        self.store(rows,[])
+        self.db.execute("""INSERT INTO fact_records(id,entity,amount,stage_id,stage_since)
+                           VALUES('deal99','deal',900,'C6:FINAL_INVOICE','2026-12-04T10:00:00')""")
+        data=m.report(self.db,self.cfg)
+        self.assertEqual((data["steps"]["created"],data["steps"]["won"],data["unmatched"]),(0,0,1))
+        self.assertEqual((data["created_amounts"],data["won_amounts"]),({},{}))
+
+    def test_known_zero_unknown_value_and_different_currencies(self):
+        old=self.rows(lead(10))
+        old[0]["deals"]=[dict(id=str(i),lead="10",company="88",created="2026-12-02T10:00:00",
+                              owner="12",won=True,amount=price,currency=currency)
+                        for i,(price,currency) in enumerate([("0","RUB"),("2.30","USD"),(None,"RUB")],1)]
+        self.store(old,[])
+        report=m.report(self.db,self.cfg)
+        self.assertEqual(report["created_amounts"],{"RUB":"0.00","USD":"2.30"})
+        self.assertEqual(report["created_missing_amount"],1)
+
     def test_ambiguity_survives_filters_access_and_old_single_company_origin(self):
         old=self.rows(lead(10,semantic="S",owner="13",title="Скрытый лид"))
         recent=self.rows(lead(11,"2026-12-01T15:00:00",tags=["Другой"]))
@@ -163,7 +215,7 @@ class ArchiveReader:
                   dict(ID="42",CREATED_BY_ID="7",ASSIGNED_BY_ID="12",STATUS_ID="NEW",
                   DATE_CREATE="2025-01-02T09:00:00+05:00",TITLE="Без тега",COMPANY_ID="89",T=[])]
         elif method=="crm.deal.list":
-            data=[dict(ID="85",LEAD_ID="41",COMPANY_ID="88",ASSIGNED_BY_ID="12",
+            data=[dict(ID="85",LEAD_ID="41",COMPANY_ID="88",ASSIGNED_BY_ID="12",OPPORTUNITY="0.2500",CURRENCY_ID="RUB",
                        DATE_CREATE="2024-02-11T09:00:00+05:00",STAGE_SEMANTIC_ID="S")]
         else:
             raise AssertionError(method)
@@ -210,6 +262,7 @@ class Acquisition(unittest.TestCase):
         self.assertEqual(row["seconds"],120)
         self.assertEqual(row["first"]["kind"],"Попытка звонка")
         self.assertEqual([d["id"] for d in row["deals"] if d["won"]],["85"])
+        self.assertEqual((row["deals"][0]["amount"],row["deals"][0]["currency"]),("0.2500","RUB"))
 
     def test_incomplete_activities_do_not_replace_history_with_false_negatives(self):
         class Incomplete(ArchiveReader):

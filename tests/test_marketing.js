@@ -54,6 +54,31 @@ for (const view of ["funnel","bars"]){
   assert.match(detail("check"),/03\.11\.2026 11:03/);
   assert.equal((detail("check").match(/№ 83/g)||[]).length,1);
 }
+// The two totals refer to different sets. The milestone remains visible after a stage change.
+{
+  const deal={id:'91',lead:'3',created:'2026-12-01T10:00:00',amount:'12345.60',currency:'RUB',
+    won:true,crm_won:false,reached_closing:true,closing_at:'2026-12-08T11:00:00',stage:'Ожидает оплаты'};
+  const lead={id:'3',manager:'Имя',tags:['EPC'],deals:[deal],check:[],title:'Проект',company:'100'};
+  const report={...data,rows:[lead],steps:{...data.steps,total:1,created:2,won:1},created_leads:1,won_leads:1,
+    created_pct:100,won_pct:100,created_amounts:{RUB:'98765.43'},won_amounts:{RUB:'12345.60'}};
+  ctx.funnel(box,report,{selected:'won'},()=>{},{drawFunnel:()=>"",periodHtml:()=>"",bindPeriod(){},hbars:()=>""});
+  const strip=s=>s.replace(/[\u00a0\u202f ]/g,'');
+  const cards=strip(box.element.innerHTML);
+  assert.match(cards,/98765,43₽/);
+  assert.match(cards,/12345,60₽/);
+  const detail=box.element.querySelector('.mk-detail').querySelector('.mk-scroll').innerHTML;
+  assert.match(strip(detail),/12345,60₽/);
+  assert.match(detail,/Закрывающие документы/);
+  assert.match(detail,/08\.12\.2026/);
+  assert.match(detail,/Ожидает оплаты/);
+  ctx.funnel(box,{...report,created_amounts:{RUB:'0.00',USD:'5.25'},created_missing_amount:1},
+    {selected:'createdLead'},()=>{},{drawFunnel:()=>"",periodHtml:()=>"",bindPeriod(){},hbars:()=>""});
+  assert.match(strip(box.element.innerHTML),/0₽·5,25USD/);
+  assert.match(box.element.innerHTML,/без суммы или валюты · 1/);
+  const perLead=box.element.querySelector('.mk-detail').querySelector('.mk-scroll').innerHTML;
+  assert.match(perLead,/Сделки и суммы/);
+  assert.match(strip(perLead),/12345,60₽/);
+}
 // A single known assignment must not hide other managers or replace their distribution times.
 {
   const first={owner:"11",name:"Анна",at:"2026-12-01T10:10:00",kind:"Попытка звонка"};

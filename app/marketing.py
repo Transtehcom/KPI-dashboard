@@ -1,6 +1,7 @@
 """Cohorts of tagged leads created by the configured marketing profile."""
 from collections import defaultdict
 import datetime as dt
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
 import re
 import threading
@@ -11,6 +12,8 @@ from .crm_links import object_url
 from .marketing_kpi import inbound_overdue, norm
 
 _refresh_lock = threading.Lock()
+_CLOSING_STAGE = "C6:FINAL_INVOICE"
+_CLOSING_NAME = "Закрывающие документы"
 
 
 def author(config):
@@ -142,6 +145,54 @@ def _resolve_deals(rows, excluded):
         yield dict(r,deals=linked.get(r["id"],[]),check=pending.get(r["id"],[]))
 
 
+def _deal_details(con, rows, stamp):
+    """Use the local history for reached stages, including deals that since moved on."""
+    deals=[d for r in rows for key in ("deals","check") for d in r[key]]
+    if not deals:
+        return
+    ids={"deal"+d["id"] for d in deals}
+    facts={rid:(amount,stage_id,stage,since) for rid,amount,stage_id,stage,since in con.execute(
+        "SELECT id,amount,stage_id,stage,stage_since FROM fact_records WHERE entity='deal'") if rid in ids}
+    closing=dict(con.execute("""SELECT rid,min(ts) FROM stage_moves
+        WHERE entity='deal' AND (stage_id=? OR stage=?) AND ts<=? GROUP BY rid""",
+        (_CLOSING_STAGE,_CLOSING_NAME,stamp)))
+    for d in deals:
+        rid="deal"+d["id"]
+        amount,stage_id,stage,since=facts.get(rid,(None,None,None,None))
+        # Older marketing snapshots relied on the dashboard's ruble-valued deal records.
+        if "amount" not in d:
+            d.update(amount=amount,currency="RUB")
+        if d.get("stage_id"):
+            if d["stage_id"]!=stage_id:
+                stage=None
+            stage_id=d["stage_id"]
+            since=d.get("stage_since") or since
+        at=closing.get(rid)
+        if at and at<d["created"]:
+            at=None
+        current=(stage_id==_CLOSING_STAGE or stage==_CLOSING_NAME) and (not since or since<=stamp)
+        if current and since and since>=d["created"]:
+            at=min(at,since) if at else since
+        d.update(stage=stage,closing_at=at,reached_closing=bool(at or current),crm_won=d["won"],
+                 won=bool(d["won"] or at or current))
+
+
+def _deal_totals(deals):
+    """Sum each visible deal once, separately per currency, preserving unknown amounts."""
+    sums=defaultdict(Decimal)
+    missing=0
+    for deal in deals.values():
+        currency=str(deal.get("currency") or "").upper()
+        try:
+            price=Decimal(str(deal.get("amount")))
+            if not price.is_finite() or not re.fullmatch("[A-Z]{3}",currency):
+                raise InvalidOperation
+            sums[currency]+=price.quantize(Decimal("0.01"),rounding=ROUND_HALF_UP)
+        except InvalidOperation:
+            missing+=1
+    return {unit:format(value,".2f") for unit,value in sorted(sums.items())},missing
+
+
 def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end="", department=None):
     """Apply the access boundary before totals, filters, conversions or employee details."""
     rows, times, managers_seen, tags = [], defaultdict(list), {}, set()
@@ -199,18 +250,22 @@ def summarize(raw, cfg, *, permitted=None, managers=None, tag="", start="", end=
                     times[(first["owner"],first["name"])].append(r["seconds"])
         rows.append(item)
     rows.sort(key=lambda r:(r["created"],int(r["id"])),reverse=True)
-    deal_ids = {d["id"] for r in rows for d in r["deals"]}
-    won_ids = {d["id"] for r in rows for d in r["deals"] if d["won"]}
+    deals = {d["id"]:d for r in rows for d in r["deals"]}
+    wins = {key:d for key,d in deals.items() if d["won"]}
+    created_amounts,created_missing=_deal_totals(deals)
+    won_amounts,won_missing=_deal_totals(wins)
     pending_ids = {d["id"] for r in rows for d in r["check"]}
     total=len(rows)
     created=sum(bool(r["deals"]) for r in rows)
     won=sum(any(d["won"] for d in r["deals"]) for r in rows)
-    steps=dict(total=total,taken=0,meeting=0,request=0,created=len(deal_ids),won=len(won_ids))
+    steps=dict(total=total,taken=0,meeting=0,request=0,created=len(deals),won=len(wins))
     for k in ("taken","meeting","request"):
         steps[k]=sum(bool(r[k]) for r in rows)
     def pct(n):
         return round(n*100/total,2) if total else None
     return dict(steps=steps,created_leads=created,won_leads=won,created_pct=pct(created),won_pct=pct(won),
+                created_amounts=created_amounts,won_amounts=won_amounts,
+                created_missing_amount=created_missing,won_missing_amount=won_missing,
                 no_touch=sum(r["no_touch"] for r in rows),unknown_touch=sum(r["unknown_touch"] for r in rows),
                 unmatched=len(pending_ids),missing_assignment=sum(not r["distributed"] for r in rows),
                 assignments=sum(bool(r.get("assignment")) for r in rows),
@@ -314,6 +369,7 @@ def report(con, config, *, start="", end="", tag="", managers=None, people=None,
         start=min((r["created"][:10] for r in rows),default=available[0]+"-01")
         end=stamp[:10]
     selected=[month for month in available if (not start or month>=start[:7]) and (not end or month<=end[:7])]
+    _deal_details(con,timeline.values(),stamp)
     result=summarize(timeline.values(),config,permitted=roster,managers=managers,tag=tag,start=start,end=end,
                      department=department)
     result.update(available=True,months=available,selected=selected,

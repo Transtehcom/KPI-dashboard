@@ -696,7 +696,8 @@ def lead_movements(reader, leads):
 
 def deal_links(reader, leads):
     """Keep the original LEAD_ID separate from mere company coincidence."""
-    fields = ["ID","LEAD_ID","COMPANY_ID","DATE_CREATE","STAGE_SEMANTIC_ID","ASSIGNED_BY_ID"]
+    fields = ["ID","LEAD_ID","COMPANY_ID","DATE_CREATE","STAGE_SEMANTIC_ID","ASSIGNED_BY_ID",
+              "OPPORTUNITY","CURRENCY_ID","STAGE_ID","MOVED_TIME"]
     eligible = {x["id"] for x in leads}
     companies = {x["company"] for x in leads if x.get("company")}
     out={}
@@ -726,6 +727,8 @@ def deal_links(reader, leads):
                 if rid in out and out[rid]["lead"] and not lead:
                     continue
                 out[rid]=dict(id=rid,lead=lead,company=positive_id(row.get('COMPANY_ID')),
+                              amount=row.get("OPPORTUNITY"),currency=row.get("CURRENCY_ID"),
+                              stage_id=row.get("STAGE_ID"),stage_since=_valid_time(row.get("MOVED_TIME")),
                               created=date,won=semantic=="S",owner=str(row.get('ASSIGNED_BY_ID') or ''))
     return list(out.values())
 

@@ -2,6 +2,12 @@
 const esc = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => n==null ? '—' : Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2});
 const percent = n => n==null ? '—' : fmt(n)+'%';
+const money = (value,currency) => {
+  if(value==null||value===''||!Number.isFinite(Number(value))||!/^[A-Z]{3}$/.test(currency||''))return '—';
+  const n=Number(value);
+  return n.toLocaleString('ru-RU',{minimumFractionDigits:Number.isInteger(n)?0:2,maximumFractionDigits:2})+
+    ' '+(currency==='RUB'?'₽':currency);
+};
 const date = stamp => stamp ? stamp.slice(0,10).split('-').reverse().join('.')+(stamp.length>10?' '+stamp.slice(11,16):'') : '—';
 const duration = n => {
   if(n==null)return '—';
@@ -29,7 +35,10 @@ const style = `<style>
 .mk :is(.mk-step,.mk-card,.mk-inline,.mk-chip,.mk-manager):active{transform:translateY(1px)}
 .mk .mk-card{display:flex;align-items:center;gap:12px;justify-content:space-between;background:linear-gradient(105deg,var(--surface),var(--accent-soft));border-color:var(--line);border-radius:11px;padding:17px 20px;min-width:0}
 .mk .mk-card .eyebrow{color:var(--accent);line-height:1.55}
-.mk .mk-value{font:600 clamp(26px,2.4vw,36px)/1.2 Oswald,sans-serif;color:var(--accent);font-variant-numeric:tabular-nums}
+.mk .mk-card>div{min-width:0}
+.mk .mk-amount{display:block;color:var(--fg);font-size:clamp(16px,1.3vw,20px);font-weight:700;line-height:1.35;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;margin-top:8px}
+.mk .mk-price{white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums}
+.mk .mk-value{flex-shrink:0;font:600 clamp(26px,2.4vw,36px)/1.2 Oswald,sans-serif;color:var(--accent);font-variant-numeric:tabular-nums}
 .mk .mk-caption{font-size:12px;color:var(--fg-2);margin-top:5px}
 .mk .mk-step{background:none;display:grid;grid-template-columns:minmax(174px,24%) 1fr minmax(46px,6%) 74px;gap:16px;align-items:center;width:100%;padding:13px;border-radius:7px}
 .mk .mk-step+.mk-step{border-top:1px solid var(--line)}
@@ -60,6 +69,7 @@ const style = `<style>
 .mk .mk-assigned .mk-people{grid-template-columns:repeat(auto-fill,minmax(min(205px,100%),1fr))}
 @media(min-width:1450px){.mk.mk-trial .mk-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:850px){.mk .mk-grid,.mk .mk-pairs{grid-template-columns:minmax(0,1fr)}.mk .mk-step{gap:8px;grid-template-columns:1fr 50px 66px}.mk .mk-step .mk-track{grid-row:2;grid-column:1/-1}.mk .mk-value{font-size:25px}}
+@media(max-width:359px){.mk .mk-card{padding:14px 12px;gap:6px}.mk .mk-amount{font-size:15px}.mk .mk-value{font-size:22px}}
 @media(prefers-reduced-motion:no-preference){.mk .mk-track i{animation:mk-in .52s cubic-bezier(.15,.76,.38,1) both}@keyframes mk-in{from{transform:scaleX(0)}}}
 .mk .mk-deal-stack,.mk .mk-attention{display:grid;min-width:0;gap:14px}
 .mk .mk-summary{margin:0 0 16px}.mk .mk-summary .eyebrow{margin-bottom:8px}
@@ -126,8 +136,22 @@ export function funnel(container,data,filters,change,ui){
   for(const key of ['taken','meeting','request'])groups[key]=base(title[key],rows.filter(r=>r[key]),key);
   groups.assigned=base(title.assigned,rows.filter(r=>r.assignment));
   groups.no_touch=base(title.no_touch,rows.filter(r=>r.no_touch));
-  groups.createdLead=base(title.createdLead,rows.filter(r=>r.deals.length));
-  groups.wonLead=base(title.wonLead,rows.filter(r=>r.deals.some(d=>d.won)));
+  const price=d=>'<span class="mk-price">'+money(d.amount,d.currency)+'</span>';
+  const result=d=>{
+    const reason=d.reached_closing?'Закрывающие документы'+(d.closing_at?' · '+esc(date(d.closing_at)):''):
+      d.won?'Выиграна в Б24':'Успех не зафиксирован';
+    const stage=d.stage&&d.stage!=='Закрывающие документы'?'<br><span class="muted small">Сейчас · '+esc(d.stage)+'</span>':'';
+    return reason+stage;
+  };
+  for(const key of ['createdLead','wonLead']){
+    const include=d=>key==='createdLead'||d.won;
+    const leads=rows.filter(r=>r.deals.some(include));
+    const group=base(title[key],leads);
+    group.head.splice(1,0,'Сделки и суммы');
+    group.rows.forEach((cells,i)=>cells.splice(1,0,leads[i].deals.filter(include)
+      .map(d=>link(d.url,'№ '+d.id)+' · '+price(d)).join('<br>')));
+    groups[key]=group;
+  }
   for(const key of ['created','won','check']){
     const byId=new Map();
     for(const lead of rows)for(const d of key==='check'?lead.check:lead.deals){
@@ -135,16 +159,22 @@ export function funnel(container,data,filters,change,ui){
       if(!byId.has(d.id))byId.set(d.id,{d,leads:[]});
       byId.get(d.id).leads.push(lead);
     }
-    groups[key]={title:title[key],head:['Сделка','Дата создания','Связь','Лид','Компания','Результат'],
-      rows:[...byId.values()].map(({d,leads})=>[link(d.url,'№ '+d.id),date(d.created),
+    groups[key]={title:title[key],head:['Сделка','Дата создания','Сумма','Связь','Лид','Компания','Результат'],
+      rows:[...byId.values()].map(({d,leads})=>[link(d.url,'№ '+d.id),date(d.created),price(d),
         key==='check'?'До сделки у компании было несколько маркетинговых лидов. В конверсию не входит.':
           d.via_company?'Через компанию. Единственный маркетинговый лид до сделки.':'Прямая связь по ID лида',
         leads.map(r=>record(r)+'<br><span class="muted small">Создан '+esc(date(r.created))+'</span>').join('<br>'),
-        link(leads[0].company_url,'№ '+leads[0].company),d.won?'Успешная':'Успех не зафиксирован'])};
+        link(leads[0].company_url,'№ '+leads[0].company),result(d)])};
   }
   function conversion(key,label,pct,count){
+    const kind=key==='createdLead'?'created':'won';
+    const amounts=Object.entries(data[kind+'_amounts']||{}).map(([currency,value])=>money(value,currency));
+    const total=amounts.join(' · ')||(steps[kind]?'—':'0 ₽');
+    const missing=data[kind+'_missing_amount']||0;
     return `<button type="button" class="mk-card" data-group="${key}"><div><div class="eyebrow">${label}</div>
-      <div class="mk-caption">Лидов с тегами · ${fmt(count)} из ${fmt(steps.total)}</div></div><b class="mk-value">${percent(pct)}</b></button>`;
+      <div class="mk-caption">Лидов с тегами · ${fmt(count)} из ${fmt(steps.total)}</div>
+      <span class="mk-amount">${total}</span><div class="mk-caption">Сделок · ${fmt(steps[kind])}${missing?' · без суммы или валюты · '+fmt(missing):''}</div>
+      </div><b class="mk-value">${percent(pct)}</b></button>`;
   }
   const stepsByKind=[['total','taken','meeting','request'],['created','won']];
   const opts=filters.period||{mode:'all'};
@@ -237,7 +267,8 @@ export function funnel(container,data,filters,change,ui){
     <p>Учитываем лиды с тегами, которые создал маркетолог. Пропускаем лиды, за которые отвечает сам автор или сотрудник из списка исключений. На остальных лидах касания исключённых сотрудников учитываем без имени и времени. Для привязки достаточно компании. В «Взяты в работу» входят лиды, которые вышли из «Распределённых» и по которым была хотя бы одна попытка связи, включая недозвон. Для переговоров и ТКП нужен реальный переход на соответствующий этап. Повторный переход не увеличивает число лидов.</p>
     <p>Приоритет у прямой связи с лидом в сделке. Если её нет, смотрим все маркетинговые лиды компании, созданные до сделки, независимо от стадии. Один подходящий лид получает зачёт. Если их несколько, сделка остаётся в «Проверить связь» и не влияет на конверсию.</p>
     <p>Связь определяем по всей истории до применения фильтров. В списке видны только доступные вам лиды, подходящие под фильтры.</p>
-    <p>Каждую сделку считаем один раз. В конверсии считаем долю лидов хотя бы с одной сделкой, в успешной конверсии — хотя бы с одной выигранной сделкой. События прослеживаются до даты обновления.</p></div></details>`;
+    <p>Успех засчитываем, если сделка выиграна в Б24 или хотя бы раз дошла до этапа «Закрывающие документы». При смене этапа зачёт сохраняется.</p>
+    <p>Процент показывает долю лидов с подходящими сделками. Сумма складывается из сумм этих сделок в Б24. Каждый лид для процента и каждую сделку для суммы учитываем один раз. Разные валюты показываем отдельно.</p></div></details>`;
   paintFunnels();
   const apply=next=>change({...next,selected:'total'});
   let period=opts;
